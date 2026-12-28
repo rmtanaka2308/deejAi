@@ -1,5 +1,6 @@
 #pragma once
 
+#include "KeyEnergyAnalysis.h"
 #include "StemSeparator.h"
 
 #include <array>
@@ -75,6 +76,8 @@ struct CachedStems
     // What the files have, when it is not the whole song. Sample n of each one is then the sound of sample
     // part->startSample + n of the song, and durationSamples is still the length of the whole song.
     std::optional<SampleRange> part = std::nullopt;
+    // How loud the voice is alone. See measureVocals(). Only ProjectStems measures it, and it is empty when nobody did.
+    std::vector<EnergyPoint> vocals{};
 
     // What the files have, in samples of the song.
     SampleRange range() const noexcept

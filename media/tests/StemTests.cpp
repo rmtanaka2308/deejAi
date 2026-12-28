@@ -1067,6 +1067,47 @@ TEST_CASE("Only the part that was asked for is separated, and it lines up with t
     checkStems(*whole, song, rate, channels, session.separator->volumes, tolerance);
 }
 
+// The loudest sample of all that is separated together says how much the cache turns it down. It is often outside the
+// part, so nobody may compare the voice with its song before it gets that volume back (#536).
+TEST_CASE("The voice is as loud in a part as in the whole song, however much the cache turned each one down", "[stems]")
+{
+    const ScopedTempDir temp("stems_vocals");
+    const int rate = GENERATE(44100, 48000);
+    CAPTURE(rate);
+    Session session(temp.path() / "project");
+    session.separator->volumes = {4, 0.3f, -2.9f, -0.4f};
+    auto song = makeSong(rate, 2, 8 * rate, 440);
+    // All but the first second is four times quieter.
+    std::for_each(song.begin() + 2 * rate, song.end(), [](float &sample) { sample /= 4; });
+    std::vector<float> mono;
+    for (std::size_t i = 0; i < song.size(); i += 2)
+        mono.push_back((song[i] + song[i + 1]) / 2);
+    const auto ofSong = analyzeKeyEnergy(mono, rate).energy;
+
+    const auto media = session.addSong(song, rate);
+    // It has the windows from 3.5 s to 6 s.
+    const auto part = session.separate(media, SampleRange{3 * rate + 100, 6 * rate + 100}),
+               whole = session.separate(media);
+    REQUIRE(part->part);
+    CHECK(part->gainDb == 0);
+    REQUIRE(whole->gainDb < -5); // The voice reaches 4 * 0.5.
+    REQUIRE(whole->vocals.size() == 16);
+    REQUIRE(part->vocals.size() == 5);
+    const auto compare = [&](const std::vector<EnergyPoint> &vocals, std::size_t first) {
+        for (std::size_t i = 0; i < vocals.size(); ++i)
+        {
+            CAPTURE(i, vocals[i].rmsDbfs);
+            CHECK(vocals[i].startSample == ofSong[first + i].startSample);
+            // The voice is the song, four times louder.
+            CHECK(std::abs(vocals[i].rmsDbfs - ofSong[first + i].rmsDbfs - 20 * std::log10(4)) < 0.02);
+        }
+    };
+    compare(whole->vocals, 0);
+    compare(part->vocals, 7);
+    // Nothing of the measure stays.
+    CHECK(filesIn(session.folder / "cache" / "mashup").empty());
+}
+
 TEST_CASE("Each part of a song is kept by itself, and none of them is taken for the whole song", "[stems]")
 {
     const ScopedTempDir temp("stems_parts");

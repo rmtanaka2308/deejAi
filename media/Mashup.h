@@ -8,6 +8,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace deejai::media
 {
@@ -111,4 +112,11 @@ struct MashupResult
 // with the songs nor with the parts. The output appears atomically, and cancelling or failing leaves nothing behind.
 // Never throws, and must never be called on the audio thread.
 MashupResult renderMashup(const MashupOptions &options);
+
+// How loud the voice of a song is alone, for whoever chooses a part where somebody sings. In the windows of
+// KeyEnergyAnalysis::energy that the stems have whole, and as loud as in the song, whatever the cache did to them.
+// Empty when it was cancelled or the vocals could not be read. Works in a temporary folder inside `folder`, which is
+// gone when the call returns. Never throws, and must never be called on the audio thread.
+std::vector<EnergyPoint> measureVocals(const CachedStems &stems, const std::filesystem::path &folder,
+                                       const std::function<bool()> &isCancelled);
 } // namespace deejai::media

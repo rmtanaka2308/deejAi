@@ -2,9 +2,11 @@
 
 #include "JobManager.h"
 #include "Mashup.h"
+#include "ProjectFolder.h"
 
 #include <filesystem>
 #include <functional>
+#include <string>
 
 namespace deejai::media
 {
@@ -22,6 +24,13 @@ JobManager::Preparation prepareMashupJob(MashupOptions mashup, MashupRecipe reci
                                          std::function<MashupResult(const MashupOptions &)> render,
                                          const CommandBus &bus, const std::filesystem::path &projectDirectory);
 
+// Nobody sings in the parts of this song that would do.
+JobError nobodySings(const std::string &songTitle);
+
+// Deletes the file of a mashup that was made and that the project does not get.
+void discardMashup(const ImportMediaCommand &made, const ProjectFolder &files);
+// Where these jobs work, and whoever else needs to put something of a mashup on the disk for a moment.
+std::filesystem::path mashupFolder(const std::filesystem::path &projectDirectory);
 // Deletes what these jobs left when the app died. For when the project opens, before any of them starts.
 void removeUnfinishedMashups(const std::filesystem::path &projectDirectory);
 } // namespace deejai::media

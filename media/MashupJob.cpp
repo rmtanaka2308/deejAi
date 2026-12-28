@@ -16,11 +16,6 @@ namespace fs = std::filesystem;
 // Of the whole job. The rest is the import, which reads the new file once.
 constexpr double kMade = 0.9;
 
-fs::path workFolder(const fs::path &projectDirectory)
-{
-    return projectDirectory / "cache" / "mashup";
-}
-
 // A place for a file that nobody wants after the job.
 class WorkFile
 {
@@ -60,9 +55,7 @@ JobError jobError(MashupErrorCode code, const MashupOptions &mashup)
     switch (code)
     {
     case MashupErrorCode::SilentVoice:
-        return {ErrorCode::InvalidTarget, "job",
-                "Ninguém canta no trecho escolhido de “" + mashup.voice.songTitle +
-                    "”. Escolha outra música para a voz."};
+        return nobodySings(mashup.voice.songTitle);
     case MashupErrorCode::SilentBacking:
         return {ErrorCode::InvalidTarget, "job",
                 "Sem a voz, não sobra som no trecho escolhido de “" + mashup.backing.songTitle +
@@ -87,7 +80,7 @@ JobManager::Preparation prepareMashupJob(MashupOptions mashup, MashupRecipe reci
                                          std::function<MashupResult(const MashupOptions &)> render,
                                          const CommandBus &bus, const fs::path &projectDirectory)
 {
-    const auto file = workFolder(projectDirectory) / (generateId() + ".wav");
+    const auto file = mashupFolder(projectDirectory) / (generateId() + ".wav");
     auto prepared = prepareImportJob(ImportJob{detail::pathToUtf8(file)}, bus, projectDirectory);
     auto *job = std::get_if<JobDefinition>(&prepared);
     if (!job)
@@ -123,9 +116,26 @@ JobManager::Preparation prepareMashupJob(MashupOptions mashup, MashupRecipe reci
     return prepared;
 }
 
+JobError nobodySings(const std::string &songTitle)
+{
+    return {ErrorCode::InvalidTarget, "job",
+            "Ninguém canta no trecho escolhido de “" + songTitle + "”. Escolha outra música para a voz."};
+}
+
+void discardMashup(const ImportMediaCommand &made, const ProjectFolder &files)
+{
+    const auto file = detail::toNativeLongPath(files.find(made.path));
+    detail::retry([&](std::error_code &failure) { fs::remove(file, failure); });
+}
+
+fs::path mashupFolder(const fs::path &projectDirectory)
+{
+    return projectDirectory / "cache" / "mashup";
+}
+
 void removeUnfinishedMashups(const fs::path &projectDirectory)
 {
     std::error_code ignored;
-    fs::remove_all(detail::toNativeLongPath(workFolder(projectDirectory)), ignored);
+    fs::remove_all(detail::toNativeLongPath(mashupFolder(projectDirectory)), ignored);
 }
 } // namespace deejai::media

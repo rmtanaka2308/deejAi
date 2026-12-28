@@ -583,6 +583,58 @@ TEST_CASE("The voice gets the volume that was chosen, and the answer says how lo
     CHECK((base < -0.2) == turnedDown);
 }
 
+TEST_CASE("The voice alone is measured in the windows of the analysis, as loud as in its song", "[mashup]")
+{
+    const int channels = GENERATE(1, 2);
+    CAPTURE(channels);
+    constexpr double seconds = 9.3;
+    // Louder each second, and it starts and stops inside a window.
+    const Sound voice = [](double t) { return t < 1.7 || t >= 7.2 ? 0.0 : 0.02 * t * std::sin(tau * 440 * t); };
+    const auto song = wholeSong(seconds);
+    std::vector<float> mono;
+    for (auto i = song.startSample; i < song.endSample; ++i)
+        mono.push_back(static_cast<float>(voice(static_cast<double>(i) / rate)));
+    const auto ofSong = analyzeKeyEnergy(mono, rate).energy;
+    REQUIRE(ofSong.size() == 19);
+
+    struct Case
+    {
+        std::optional<SampleRange> part;
+        // The cache turned the voice down only to fit in its file, and each part by as much as it needed.
+        double gainDb;
+        // The windows that it has whole, counted from the start of the song.
+        std::size_t first, count;
+    };
+    const auto [part, gainDb, first, count] =
+        GENERATE(Case{{}, 0, 0, 19}, Case{{}, -6, 0, 19}, Case{SampleRange{2 * rate + 100, 5 * rate - 1}, 0, 5, 4},
+                 Case{SampleRange{2 * rate, 5 * rate}, -2.5, 4, 6},
+                 Case{SampleRange{6 * rate + 1, std::llround(seconds * rate)}, -9, 13, 6},
+                 Case{SampleRange{100, rate / 2}, 0, 0, 0});
+    CAPTURE(gainDb, first);
+    const ScopedTempDir temp{"vocals"};
+    const auto folder = temp.path() / "cache" / "mashup";
+    const auto stems = writeStems(temp.path() / "stems", voice, seconds, channels, gainDb, part);
+    const auto levels = measureVocals(*stems, folder, {});
+    CHECK(fs::is_empty(folder));
+    REQUIRE(levels.size() == count);
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        const auto &expected = ofSong[first + i];
+        CAPTURE(i, expected.rmsDbfs, levels[i].rmsDbfs);
+        CHECK(levels[i].startSample == expected.startSample);
+        // The 16 bits of the cache change the quietest second by less than this, and have nothing below -90 dB.
+        if (expected.rmsDbfs > -90)
+            CHECK(std::abs(levels[i].rmsDbfs - expected.rmsDbfs) < 0.05);
+        else
+            CHECK(levels[i].rmsDbfs < -80);
+    }
+
+    CHECK(measureVocals(*stems, folder, [] { return true; }).empty());
+    fs::remove(stems->files[0]);
+    CHECK(measureVocals(*stems, folder, {}).empty());
+    CHECK(fs::is_empty(folder));
+}
+
 TEST_CASE("The mashup starts and ends without a click, and the first beat keeps its strength", "[mashup]")
 {
     const int semitones = GENERATE(0, 1);

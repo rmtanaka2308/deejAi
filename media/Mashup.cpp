@@ -14,6 +14,7 @@
 #include <chrono>
 #include <cmath>
 #include <exception>
+#include <numeric>
 #include <span>
 #include <system_error>
 #include <thread>
@@ -443,6 +444,42 @@ MashupInfo makeMashup(const MashupOptions &options, Control &control)
     check(published == detail::PublishStatus::Ok, Code::WriteFailed, message);
     return info;
 }
+
+// The windows and the mono sound are the ones of analyzeKeyEnergy().
+std::vector<EnergyPoint> vocalsLevels(const CachedStems &stems, const fs::path &folder, Control &control)
+{
+    control.poll();
+    const WorkFolder work(folder);
+    detail::WavReader reader;
+    openWav(reader, readVocals(stems, work.path / "vocals.wav", control, 0, 1));
+    const auto [first, last] = stems.range();
+    const auto startOf = [&](std::int64_t window) { return window * stems.sampleRate / 2; };
+    auto window = first * 2 / stems.sampleRate;
+    while (startOf(window) < first)
+        ++window;
+    skip(reader, startOf(window) - first);
+    const auto channels = static_cast<std::size_t>(stems.channels);
+    const auto factor = volumeBack(stems);
+    std::vector<EnergyPoint> levels;
+    std::vector<float> block;
+    for (;; ++window)
+    {
+        control.poll();
+        const auto start = startOf(window), end = std::min(startOf(window + 1), stems.durationSamples);
+        if (start >= end || end > last)
+            return levels;
+        const auto frames = static_cast<std::size_t>(end - start);
+        block.resize(frames * channels);
+        read(reader, block);
+        double power = 0;
+        for (std::size_t frame = 0; frame < frames; ++frame)
+        {
+            const double mono = factor * std::midpoint(block[frame * channels], block[(frame + 1) * channels - 1]);
+            power += mono * mono;
+        }
+        levels.push_back({start, 10 * std::log10(std::max(1e-12, power / static_cast<double>(frames)))});
+    }
+}
 } // namespace
 
 SampleRange withVoiceMargin(const SampleRange &heard, int sampleRate)
@@ -476,6 +513,24 @@ MashupResult renderMashup(const MashupOptions &options)
     catch (...)
     {
         return fail(Code::InternalError, "Unknown error");
+    }
+}
+
+std::vector<EnergyPoint> measureVocals(const CachedStems &stems, const fs::path &folder,
+                                       const std::function<bool()> &isCancelled)
+{
+    try
+    {
+        std::error_code error;
+        fs::create_directories(detail::toNativeLongPath(folder), error);
+        MashupOptions options;
+        options.isCancelled = isCancelled;
+        Control control(options);
+        return vocalsLevels(stems, folder, control);
+    }
+    catch (...)
+    {
+        return {};
     }
 }
 } // namespace deejai::media

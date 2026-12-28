@@ -1,5 +1,8 @@
 #include "ProjectStems.h"
 
+#include "Mashup.h"
+#include "MashupJob.h"
+
 #include <algorithm>
 #include <mutex>
 #include <utility>
@@ -43,6 +46,14 @@ JobError jobError(StemErrorCode code)
     }
     return {ErrorCode::InternalError, "job",
             "Algo deu errado ao separar a voz e os instrumentos desta música. Tente de novo."};
+}
+
+// The same stems, which stay in the cache as long as the answer exists.
+std::shared_ptr<const CachedStems> withVocals(std::shared_ptr<const CachedStems> stems, std::vector<EnergyPoint> vocals)
+{
+    const auto measured = std::make_shared<std::pair<CachedStems, std::shared_ptr<const CachedStems>>>(*stems, stems);
+    measured->first.vocals = std::move(vocals);
+    return {measured, &measured->first};
 }
 } // namespace
 
@@ -91,10 +102,11 @@ JobManager::Preparation ProjectStems::prepare(const StemJob &request)
     job.id = song.jobId = generateId();
     // It may outlive this object, so it only has copies.
     const auto prepare =
-        [wanted, found = song.found, wav, waiting = waiting_, cache = options_.projectDirectory.directory() / "stems",
+        [wanted, found = song.found, wav, waiting = waiting_, project = options_.projectDirectory.directory(),
          separator = options_.separator, limit = options_.maxCacheBytes,
          prepareStems = options_.prepareStems](JobContext &context, bool onlyReady) -> std::optional<JobOutcome> {
-        StemCacheOptions options{wav, cache, separator, limit, {}, [&] { return context.cancelRequested(); }};
+        const auto isCancelled = [&] { return context.cancelRequested(); };
+        StemCacheOptions options{wav, project / "stems", separator, limit, {}, isCancelled};
         options.onlyReady = onlyReady;
         options.part = wanted.part;
         // Also for a song that is ready, because giving it may take others out of a full cache.
@@ -115,7 +127,11 @@ JobManager::Preparation ProjectStems::prepare(const StemJob &request)
             return std::nullopt;
         if (result.status == StemStatus::Error)
             return jobError(result.error->code);
-        *found = std::move(result.stems);
+        // Here, because it reads the whole file, and whoever makes a mashup chooses where somebody sings.
+        auto vocals = measureVocals(*result.stems, mashupFolder(project), isCancelled);
+        if (isCancelled())
+            return JobCancelled{};
+        *found = withVocals(std::move(result.stems), std::move(vocals));
         return JobSuccess{StemJobResult{wanted.mediaId}, {}, {}};
     };
     job.run = [prepare](JobContext &context) { return *prepare(context, false); };
