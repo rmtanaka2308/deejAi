@@ -27,6 +27,8 @@ O projeto é público sob **AGPLv3** e exige que toda dependência seja compatí
 5. **Reprodução no motor (RNF-02 e RNF-03)** (substituído pelo [ADR 0016](0016-musica-com-partes-separadas.md))**:** `Clip` ganha os campos opcionais `stem` (`vocals`, `drums`, `bass`, `other`) e `pitchSemitones` (`[-2, +2]`). Um coordenador fora da thread de áudio (`ProjectStems`, no molde de `ProjectStretches`) resolve `(mediaId, stem, speed, pitchSemitones)` para arquivos comuns. O `PlaybackEngine` só recebe caminhos prontos na thread de mensagens (`apply()`), mantendo zero alocações na thread de áudio. Uma música separada em 4 stems usa 4 faixas; uma troca por stems usa 8 faixas simultâneas — bem abaixo das 32 faixas da RNF-03. Como os 4 stems são arquivos distintos, não disparam o defeito da #40 (várias faixas lendo o mesmo arquivo).
 6. **Entrega dos pesos:** nenhum peso restrito do Demucs entra no repositório, na CI nem no instalador. O app faz o **download sob demanda do `.th` oficial, depois do aviso, e o lê com um leitor restrito em C++ (opção 4)** — ver [Licença dos pesos e alternativas](#licença-dos-pesos-e-alternativas).
 
+**Nota de 28/12/2026 sobre o item 4 (#537):** quem só precisa de um trecho, como o mashup, espera a separação só dele. O trecho fica em uma pasta própria, `stems/<sha256-do-wav>-<início>-<fim>/`, com o início e o fim em amostras do WAV, no mesmo formato e dentro do mesmo limite. A pasta sem esses números continua sendo só da música inteira. Assim, um trecho nunca passa por ela, nem em uma versão anterior do app, que ignora o nome novo.
+
 ## Comparação dos runtimes (para Demucs `htdemucs`)
 
 Os dados abaixo separam o que **verificamos**, o que **terceiros afirmam** e o que é **estimativa**.

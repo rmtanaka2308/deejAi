@@ -4,6 +4,7 @@
 #include "FolderLock.h"
 #include "PathUtils.h"
 #include "ProjectCodec.h"
+#include "StemsFolder.h"
 
 #include <algorithm>
 #include <atomic>
@@ -755,13 +756,8 @@ void bringAllStems(const std::filesystem::path &projectDir, const std::vector<st
                     folder = known.folders.emplace(song->id, *name).first;
                 }
                 std::erase_if(waiting, [&](const std::filesystem::path &item) {
-                    const auto name = tryPathToUtf8(item.filename()).value_or("");
-                    if (!name.starts_with(folder->second))
-                        return false;
-                    // The number of a song whose old folder could not be deleted.
-                    const auto rest = std::string_view(name).substr(folder->second.size());
-                    if (!rest.empty() && (rest.size() < 2 || rest[0] != '-' ||
-                                          rest.find_first_not_of("0123456789", 1) != std::string_view::npos))
+                    // Also the parts of the song.
+                    if (!readStemsFolderName(tryPathToUtf8(item.filename()).value_or(""), folder->second))
                         return false;
                     if (isFolder(item))
                         bring(item);

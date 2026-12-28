@@ -147,6 +147,37 @@ TEST_CASE_METHOD(Saving, "The first save takes what was separated from the songs
     }
 }
 
+// #537. The name of a part has where it starts and ends in the song.
+TEST_CASE_METHOD(Saving, "The first save also takes the parts of a song, and each one keeps its name",
+                 "[storage][savedStems]")
+{
+    add("a");
+    const Names parts{"stems-of-a-4800000-5976000", "stems-of-a-4800000-5976000-2", "stems-of-a-96000-1272000"};
+    for (const auto &part : parts)
+        separate(unsaved, part);
+    // Of a song that is not in the project, and what is not of this app.
+    separate(unsaved, "stems-of-b-96000-1272000");
+    separate(unsaved, "stems-of-a-96000-draft");
+
+    REQUIRE(session->saveProjectAs(saved).ok);
+    REQUIRE(std::filesystem::exists(saved / "stems"));
+    CHECK(stemsIn(saved) == parts);
+    for (const auto &part : parts)
+        CHECK(isWhole(saved, part));
+}
+
+TEST_CASE_METHOD(Saving, "The first save leaves what the cache would never take for stems", "[storage][savedStems]")
+{
+    add("a");
+    separate(unsaved, "stems-of-a");
+    for (const char *numbers :
+         {"-2026-12", "-2026", "-5-5", "-0100-0200", "-1", "-100-200-1", "-1-1234567890123456789"})
+        separate(unsaved, std::string("stems-of-a") + numbers);
+
+    REQUIRE(session->saveProjectAs(saved).ok);
+    CHECK(stemsIn(saved) == Names{"stems-of-a"});
+}
+
 TEST_CASE_METHOD(Saving, "Stems that cannot be copied do not stop the first save, and go along in the next one",
                  "[storage][savedStems]")
 {

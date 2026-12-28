@@ -10,6 +10,10 @@
 #include <cmath>
 #include <functional>
 #include <limits>
+#include <optional>
+#include <span>
+#include <stdexcept>
+#include <utility>
 
 using namespace deejai::separator;
 
@@ -41,13 +45,17 @@ struct Separated
     std::int64_t mostWaiting = 0; // frames read and not yet written
 };
 
-Separated run(const test::Song &song, SegmentModel &model)
+Separated run(const test::Song &song, SegmentModel &model, std::optional<deejai::SampleRange> part = {})
 {
     Separated result;
     std::size_t taken = 0;
     separate(
-        song.frames(), song.channels,
-        [&](std::span<float> block) {
+        song.frames(), song.channels, part.value_or(deejai::SampleRange{0, song.frames()}),
+        [&](std::int64_t first, std::span<float> block) {
+            // Only the start of the song may be passed over.
+            const auto start = static_cast<std::size_t>(first * song.channels);
+            REQUIRE((start == taken || (part && taken == 0)));
+            taken = start;
             // Never asks for more than the song has.
             REQUIRE(taken + block.size() <= song.samples.size());
             std::copy_n(song.samples.data() + taken, block.size(), block.data());
@@ -64,7 +72,7 @@ Separated run(const test::Song &song, SegmentModel &model)
             }
         },
         [&](double value) { result.progress.push_back(value); });
-    CHECK(taken == song.samples.size());
+    CHECK((part || taken == song.samples.size()));
     return result;
 }
 } // namespace
@@ -93,6 +101,40 @@ TEST_CASE("Every stem has the frames of the song, in their place, for any length
                 CHECK(worst < 1e-6);
             }
         }
+}
+
+TEST_CASE("Any part of a song of any length has the samples that the whole song has there, bit by bit", "[segments]")
+{
+    // Shorter than a segment, a little longer, and with two centred segments at the end (#537).
+    for (const auto &[frames, channels] :
+         {std::pair{std::int64_t{1000}, 2}, {kSegmentFrames + 1, 1}, {3 * kSegmentStep + 6615, 2}})
+    {
+        const auto song = test::noise(frames, channels);
+        FunctionModel model;
+        // Each sample also depends on another one of the segment, so on where the segment is.
+        model.answer = [](int segment, std::span<const float> mix, std::span<float> stems) {
+            gains(segment, mix, stems);
+            for (std::size_t i = 0; i < stems.size(); ++i)
+                stems[i] += mix[mix.size() - 1 - i % mix.size()] / 2;
+        };
+        const auto whole = run(song, model);
+        for (const auto &part :
+             {deejai::SampleRange{0, 1}, {frames - 1, frames}, {0, frames}, {frames / 3, frames / 2}})
+        {
+            CAPTURE(frames, part.startSample, part.endSample);
+            const auto result = run(song, model, part);
+            for (std::size_t stem = 0; stem < kStems; ++stem)
+                CHECK(std::ranges::equal(result.stems[stem],
+                                         std::span(whole.stems[stem])
+                                             .subspan(static_cast<std::size_t>(part.startSample * channels),
+                                                      static_cast<std::size_t>(part.length() * channels))));
+        }
+    }
+    FunctionModel model;
+    const auto song = test::noise(1000, 2);
+    for (const auto &outside : {deejai::SampleRange{-1, 10}, {990, 1001}, {20, 10}})
+        CHECK_THROWS_AS(run(song, model, outside), std::invalid_argument);
+    CHECK(model.segments == 0);
 }
 
 TEST_CASE("The joint between two segments cannot be heard", "[segments]")

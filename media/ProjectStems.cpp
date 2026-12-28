@@ -32,6 +32,9 @@ JobError jobError(StemErrorCode code)
     case StemErrorCode::ModelMissing:
         return {ErrorCode::JobUnavailable, "job.kind",
                 "Falta baixar o modelo que separa a voz e os instrumentos. Baixe e tente de novo."};
+    case StemErrorCode::SeparatorOtherVersion:
+        return {ErrorCode::JobUnavailable, "job.kind",
+                "O programa que separa a voz e os instrumentos é de outra versão do deejAi. Instale o deejAi de novo."};
     case StemErrorCode::InvalidArgument:
     case StemErrorCode::SeparatorFailed:
     case StemErrorCode::NotReady:
@@ -55,7 +58,7 @@ ProjectStems::~ProjectStems()
         waiting_->songs.clear();
     }
     // Cancelling announces the change, which may come back to jobChanged().
-    for (const auto &[media, song] : std::exchange(songs_, {}))
+    for (const auto &[wanted, song] : std::exchange(songs_, {}))
         if (!song.jobId.empty())
             jobs_.cancel(song.jobId);
 }
@@ -68,7 +71,8 @@ JobManager::Preparation ProjectStems::prepare(const StemJob &request)
     const auto media = std::ranges::find(project.media, request.mediaId, &MediaItem::id);
     if (media == project.media.end())
         return JobError{ErrorCode::NotFound, "job.mediaId", "Esta música não está no projeto."};
-    auto &song = songs_[request.mediaId];
+    const StemJob wanted{request.mediaId, partOfSong(request.part, media->durationSamples)};
+    auto &song = songs_[wanted];
     if (!song.jobId.empty() && !song.stopping)
         return song.jobId;
 
@@ -76,7 +80,7 @@ JobManager::Preparation ProjectStems::prepare(const StemJob &request)
     const auto wav = options_.projectDirectory.find(media->path);
     {
         const std::lock_guard lock(waiting_->mutex);
-        waiting_->songs[request.mediaId] = wav;
+        waiting_->songs[wanted] = wav;
     }
     song.stopping = false;
     song.found = std::make_shared<Stems>();
@@ -86,18 +90,19 @@ JobManager::Preparation ProjectStems::prepare(const StemJob &request)
     job.lengthy = true;
     job.id = song.jobId = generateId();
     // It may outlive this object, so it only has copies.
-    const auto prepare = [mediaId = request.mediaId, found = song.found, wav, waiting = waiting_,
-                          cache = options_.projectDirectory.directory() / "stems", separator = options_.separator,
-                          limit = options_.maxCacheBytes, prepareStems = options_.prepareStems](
-                             JobContext &context, bool onlyReady) -> std::optional<JobOutcome> {
+    const auto prepare =
+        [wanted, found = song.found, wav, waiting = waiting_, cache = options_.projectDirectory.directory() / "stems",
+         separator = options_.separator, limit = options_.maxCacheBytes,
+         prepareStems = options_.prepareStems](JobContext &context, bool onlyReady) -> std::optional<JobOutcome> {
         StemCacheOptions options{wav, cache, separator, limit, {}, [&] { return context.cancelRequested(); }};
         options.onlyReady = onlyReady;
+        options.part = wanted.part;
         // Also for a song that is ready, because giving it may take others out of a full cache.
         options.waitingSongs = [&] {
             const std::lock_guard lock(waiting->mutex);
-            std::vector<std::filesystem::path> songs;
-            for (const auto &[id, path] : waiting->songs)
-                songs.push_back(path);
+            std::vector<WaitingStems> songs;
+            for (const auto &[other, path] : waiting->songs)
+                songs.push_back({path, other.part});
             return songs;
         };
         // If it is not ready the work starts over, and progress never goes back.
@@ -111,7 +116,7 @@ JobManager::Preparation ProjectStems::prepare(const StemJob &request)
         if (result.status == StemStatus::Error)
             return jobError(result.error->code);
         *found = std::move(result.stems);
-        return JobSuccess{StemJobResult{mediaId}, {}, {}};
+        return JobSuccess{StemJobResult{wanted.mediaId}, {}, {}};
     };
     job.run = [prepare](JobContext &context) { return *prepare(context, false); };
     // Only then is there someone to pass, and the songs that are not ready keep their order.
@@ -141,7 +146,24 @@ void ProjectStems::jobChanged(const JobStatus &status)
 
 std::shared_ptr<const CachedStems> ProjectStems::find(const Id &mediaId) const
 {
-    const auto it = songs_.find(mediaId);
-    return it == songs_.end() ? nullptr : it->second.stems;
+    return find(StemJob{mediaId});
+}
+
+std::shared_ptr<const CachedStems> ProjectStems::find(const StemJob &request) const
+{
+    Stems other;
+    for (const auto &[wanted, song] : songs_)
+    {
+        if (wanted.mediaId != request.mediaId || !song.stems)
+            continue;
+        const auto part = partOfSong(request.part, song.stems->durationSamples);
+        // The latest answer to this same request, because the files of another one may be gone.
+        if (wanted.part == part)
+            return song.stems;
+        const auto &ready = song.stems->part;
+        if (!other && (!ready || (part && ready->contains(*part))))
+            other = song.stems;
+    }
+    return other;
 }
 } // namespace deejai::media

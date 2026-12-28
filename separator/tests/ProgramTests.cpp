@@ -107,6 +107,70 @@ TEST_CASE("The four stems appear with the length and channels of the song", "[pr
     }
 }
 
+// #537. A mashup plays about 24 s of each song, and the time depends on how many segments there are.
+TEST_CASE("Only the segments of the part that was asked for are separated, and it is the same as in the whole song",
+          "[program]")
+{
+    // Nine segments. The last two reach the end of the song, so they are centred.
+    const auto song = test::noise(8 * kSegmentStep + 6615, 2);
+    struct Separated
+    {
+        std::vector<test::Song> stems;
+        std::vector<double> progress;
+    };
+    const auto separate = [&](const std::vector<std::string> &part) {
+        const Folders folders;
+        test::writeWav(folders.song, song);
+        auto arguments = folders.arguments(test::falseModel("mirror"));
+        arguments.insert(arguments.end(), part.begin(), part.end());
+        const auto finished = test::RunningProgram(test::thisProgram(), arguments).finish();
+        INFO((finished.lines.empty() ? std::string() : finished.lines.back()));
+        REQUIRE(finished.code == 0);
+        Separated separated;
+        for (const auto &name : kStemFiles)
+            separated.stems.push_back(test::readWav(folders.out.path() / name));
+        for (const auto &line : finished.lines)
+            if (type(line) == "progress")
+                separated.progress.push_back(json(line)["value"]);
+        return separated;
+    };
+    const auto whole = separate({});
+    CHECK(whole.progress.size() == 9);
+
+    struct Part
+    {
+        std::int64_t first, end;
+        std::size_t segments;
+    };
+    constexpr auto shared = kSegmentFrames - kSegmentStep;
+    for (const auto [first, end, segments] :
+         {Part{0, 1000, 1}, Part{kSegmentStep + shared, 2 * kSegmentStep, 1},
+          // Where one segment fades into the next.
+          Part{2 * kSegmentStep + shared / 2, 2 * kSegmentStep + shared / 2 + 1, 2},
+          // 24.5 s, as in a mashup.
+          Part{2 * kSegmentStep + 1000, 2 * kSegmentStep + 1000 + 49 * kSampleRate / 2, 6},
+          Part{8 * kSegmentStep - 1000, song.frames(), 2}})
+    {
+        CAPTURE(first, end);
+        const auto part = separate({"--from", std::to_string(first), "--to", std::to_string(end)});
+        CHECK(part.progress.size() == segments);
+        CHECK(std::ranges::is_sorted(part.progress));
+        CHECK(part.progress.back() == 1.0);
+        for (std::size_t stem = 0; stem < kStems; ++stem)
+        {
+            CAPTURE(stem);
+            REQUIRE(part.stems[stem].frames() == end - first);
+            double worst = 0;
+            for (std::size_t i = 0; i < part.stems[stem].samples.size(); ++i)
+                worst = std::max<double>(worst,
+                                         std::abs(part.stems[stem].samples[i] -
+                                                  whole.stems[stem].samples[static_cast<std::size_t>(2 * first) + i]));
+            // Only rounding: a segment one frame out of place changes these stems by up to 0.5.
+            CHECK(worst < 1e-6);
+        }
+    }
+}
+
 TEST_CASE("Killing the program leaves nothing behind", "[program]")
 {
     const Folders folders;
@@ -268,4 +332,23 @@ TEST_CASE("Arguments that make no sense are refused", "[program]")
     noValue.pop_back();
     for (const auto &arguments : {std::vector<std::string>{}, extra, missing, noValue})
         checkError(test::RunningProgram(test::separatorProgram(), arguments).finish(), ExitCode::BadUsage, "usage");
+}
+
+TEST_CASE("A part that makes no sense is refused, and one that the song does not have is a failure", "[program]")
+{
+    using Part = std::vector<std::string>;
+    const Folders folders;
+    test::writeWav(folders.song, test::noise(1000, 2));
+    const auto run = [&](const Part &part) {
+        auto arguments = folders.arguments(test::falseModel("gains"));
+        arguments.insert(arguments.end(), part.begin(), part.end());
+        return test::RunningProgram(test::thisProgram(), arguments).finish();
+    };
+    for (const auto &part : {Part{"--from", "10"}, Part{"--to", "10"}, Part{"--from", "10", "--to", "10"},
+                             Part{"--from", "20", "--to", "10"}, Part{"--from", "-1", "--to", "10"},
+                             Part{"--from", "1.5", "--to", "10"}, Part{"--from", "1", "--to", "10", "--to", "20"}})
+        checkError(run(part), ExitCode::BadUsage, "usage");
+    // The app takes the other answer for a program that does not know parts.
+    checkError(run({"--from", "990", "--to", "1001"}), ExitCode::Failed, "failed");
+    CHECK(folders.out.names().empty());
 }

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "SampleRange.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -32,8 +34,9 @@ class SegmentModel
     virtual void run(std::span<const float> mix, std::span<float> stems) = 0;
 };
 
-// Fills the block with the next interleaved frames of the song.
-using ReadFrames = std::function<void(std::span<float> interleaved)>;
+// Fills the block with the interleaved frames of the song from the first one on. Each call goes on from where the one
+// before it stopped, but the first call may be in the middle of the song.
+using ReadFrames = std::function<void(std::int64_t first, std::span<float> interleaved)>;
 // Gets the next interleaved frames of all stems, as many in each.
 using WriteFrames = std::function<void(std::span<const std::span<const float>, kStems> interleaved)>;
 
@@ -41,9 +44,13 @@ using WriteFrames = std::function<void(std::span<const std::span<const float>, k
 // results without a seam. The stems have the frames and channels of the song, without delay. Only about two segments
 // are in memory at a time.
 //
+// With a part of the song, the stems only have its frames, and only the segments that touch it go through the model.
+// They start where those of the whole song do, because the model answers something else when it hears the same sound
+// from another place. So the frames are the same as in the stems of the whole song, bit by bit.
+//
 // A mono song goes to both sides of the model, and each stem is the mean of the two that come back. Reports progress
 // after each segment, never decreasing and 1 at the end. Throws std::runtime_error when the model answers something
 // that is not finite, besides what the callbacks and the model throw.
-void separate(std::int64_t frames, int channels, const ReadFrames &read, SegmentModel &model, const WriteFrames &write,
-              const std::function<void(double)> &onProgress);
+void separate(std::int64_t frames, int channels, const SampleRange &part, const ReadFrames &read, SegmentModel &model,
+              const WriteFrames &write, const std::function<void(double)> &onProgress);
 } // namespace deejai::separator

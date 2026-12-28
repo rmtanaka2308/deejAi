@@ -44,6 +44,7 @@ struct Work
                    out = folder / "out";
     std::vector<double> progress;
     std::optional<Clock::time_point> cancelled;
+    std::optional<deejai::SampleRange> part;
 
     Work()
     {
@@ -77,6 +78,7 @@ struct Work
     {
         SeparationRequest request;
         request.input = song;
+        request.part = part;
         for (std::size_t i = 0; i < kStemCount; ++i)
             request.outputs[i] = out / (std::to_string(i) + ".wav");
         request.onProgress = [this](double value) { progress.push_back(value); };
@@ -108,6 +110,26 @@ TEST_CASE("The program separates, tells how far it is and gives each stem in its
         CHECK(Work::text(work.out / (std::to_string(i) + ".wav")) == kStemNames[i]);
     CHECK(std::distance(fs::directory_iterator(work.out), {}) == 4);
     CHECK(work.progress == std::vector{0.25, 1.0});
+}
+
+TEST_CASE("The program is asked for a part of the song, unless it is of a version that only knows whole songs",
+          "[separatorProgram]")
+{
+    {
+        Work work;
+        work.part = {10, 20};
+        REQUIRE(work.separate().status == SeparationStatus::Ok);
+        for (std::size_t i = 0; i < kStemCount; ++i)
+            CHECK(Work::text(work.out / (std::to_string(i) + ".wav")) == std::string(kStemNames[i]) + " 10 20");
+    }
+    Work work;
+    work.behaves("old");
+    work.part = {10, 20};
+    CHECK(work.error() == SeparationErrorCode::OtherVersion);
+    // For the log.
+    CHECK(work.separate().error->message.find("another version") != std::string::npos);
+    work.part.reset();
+    CHECK(work.separate().status == SeparationStatus::Ok);
 }
 
 TEST_CASE("Each way to fail has its own cause", "[separatorProgram]")

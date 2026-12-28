@@ -16,7 +16,8 @@ constexpr auto kSide = static_cast<std::size_t>(kSegmentFrames); // of one chann
 class SongWindow
 {
   public:
-    SongWindow(const ReadFrames &read, int channels) : read_(read), channels_(channels)
+    SongWindow(const ReadFrames &read, int channels, std::int64_t start)
+        : read_(read), channels_(channels), start_(start), end_(start)
     {
     }
 
@@ -25,7 +26,7 @@ class SongWindow
         const auto before = samples_.size();
         samples_.resize(before + static_cast<std::size_t>((end - end_) * channels_));
         if (end > end_)
-            read_(std::span(samples_).subspan(before));
+            read_(end_, std::span(samples_).subspan(before));
         end_ = end;
     }
 
@@ -54,7 +55,7 @@ class SongWindow
     const ReadFrames &read_;
     const int channels_;
     std::vector<float> samples_; // interleaved, of the frames from start_ to end_
-    std::int64_t start_ = 0, end_ = 0;
+    std::int64_t start_, end_;
 };
 
 // Segments on top of each other, from the current one on.
@@ -87,15 +88,16 @@ class Overlap
         }
     }
 
-    // Hands over the first frames, which no other segment reaches, and moves on to what comes after them.
-    void deliver(std::size_t frames, const WriteFrames &write)
+    // Hands over the first frames, which no other segment reaches, and moves on to what comes after them. The unwanted
+    // ones at the start are left out, because they may miss a segment that nobody asked for.
+    void deliver(std::size_t unwanted, std::size_t frames, const WriteFrames &write)
     {
         std::array<std::span<const float>, kStems> blocks;
         for (std::size_t stem = 0; stem < kStems; ++stem)
         {
-            for (std::size_t i = 0; i < frames * channels_; ++i)
+            for (std::size_t i = unwanted * channels_; i < frames * channels_; ++i)
                 sums_[stem][i] /= weights_[i / channels_];
-            blocks[stem] = std::span(sums_[stem]).first(frames * channels_);
+            blocks[stem] = std::span(sums_[stem]).subspan(unwanted * channels_, (frames - unwanted) * channels_);
         }
         write(blocks);
         for (auto &sum : sums_)
@@ -116,19 +118,28 @@ class Overlap
 };
 } // namespace
 
-void separate(std::int64_t frames, int channels, const ReadFrames &read, SegmentModel &model, const WriteFrames &write,
-              const std::function<void(double)> &onProgress)
+void separate(std::int64_t frames, int channels, const SampleRange &part, const ReadFrames &read, SegmentModel &model,
+              const WriteFrames &write, const std::function<void(double)> &onProgress)
 {
     if (frames < 0 || channels < 1 || channels > 2)
         throw std::invalid_argument("Only mono and stereo songs can be separated");
+    if (part.startSample < 0 || part.length() < 0 || part.endSample > frames)
+        throw std::invalid_argument("The part is not inside the song");
+    if (part.length() == 0)
+    {
+        onProgress(1.0);
+        return;
+    }
 
-    SongWindow song(read, channels);
+    // The first segment that ends after the start of the part.
+    const auto start =
+        part.startSample < kSegmentFrames ? 0 : ((part.startSample - kSegmentFrames) / kSegmentStep + 1) * kSegmentStep;
+    SongWindow song(read, channels, std::max<std::int64_t>(start - kSegmentFrames / 2, 0));
     Overlap overlap(channels);
     std::vector<float> mix(2 * kSide), answer(kStems * mix.size());
-    for (std::int64_t offset = 0; offset < frames; offset += kSegmentStep)
+    for (auto offset = start; offset < part.endSample; offset += kSegmentStep)
     {
-        const auto left = frames - offset;
-        const auto length = std::min(kSegmentFrames, left);
+        const auto length = std::min(kSegmentFrames, frames - offset);
         // A short last segment goes in the middle, with the song that comes before it.
         const auto margin = (kSegmentFrames - length) / 2;
         song.readUntil(offset + length);
@@ -140,12 +151,14 @@ void separate(std::int64_t frames, int channels, const ReadFrames &read, Segment
             throw std::runtime_error("The model answered something that is not finite");
         overlap.add(answer, static_cast<std::size_t>(margin), static_cast<std::size_t>(length));
 
-        const bool last = left <= kSegmentStep;
-        overlap.deliver(static_cast<std::size_t>(last ? length : kSegmentStep), write);
-        song.forgetBefore(offset + kSegmentStep - kSegmentFrames / 2);
-        onProgress(last ? 1.0 : static_cast<double>(offset + kSegmentStep) / static_cast<double>(frames));
+        const auto next = offset + kSegmentStep;
+        const auto ready = std::min(next, part.endSample) - offset;
+        const auto unwanted = std::clamp<std::int64_t>(part.startSample - offset, 0, ready);
+        overlap.deliver(static_cast<std::size_t>(unwanted), static_cast<std::size_t>(ready), write);
+        song.forgetBefore(next - kSegmentFrames / 2);
+        onProgress(next >= part.endSample
+                       ? 1.0
+                       : static_cast<double>(next - start) / static_cast<double>(part.endSample - start));
     }
-    if (frames == 0)
-        onProgress(1.0);
 }
 } // namespace deejai::separator
