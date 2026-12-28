@@ -342,6 +342,9 @@ TEST_CASE("Everything that the person can do in the Sala has a tool, or a reason
         // Without an editor, the tool says the song instead.
         {"applyTransition", {"set_transition", "", {"RoomEditTransition", "RoomChosenTransition"}}},
         {"setOrderWaits", {"", "Only the person chooses whether the queue waits for the editor."}},
+        {"chooseMashup", {"", "Opens the choice of songs on the screen of the person."}},
+        {"makeMashup", {"", "Mashups in the chat are #507."}},
+        {"cancelMashup", {"", "Mashups in the chat are #507."}},
     };
     Sala sala({});
     std::map<std::string, Json> tools;

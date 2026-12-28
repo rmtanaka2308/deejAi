@@ -194,6 +194,16 @@ struct StubRoom final : room::Control
     {
         return std::nullopt;
     }
+    void chooseMashup() override
+    {
+    }
+    std::optional<CommandError> makeMashup(const Id &, const Id &) override
+    {
+        return std::nullopt;
+    }
+    void cancelMashup() override
+    {
+    }
     void setOrderWaits(bool) override
     {
     }

@@ -213,9 +213,9 @@ Separa uma música do projeto em voz, bateria, baixo e outros (RF-21). O separad
 
 **Trabalho.** `ProjectStems` cuida de um projeto aberto. Pedir de novo uma música que já está a caminho devolve o mesmo trabalho. Eles são `lengthy` no `JobManager`: um por vez, em uma thread de prioridade baixa só deles. Com outra separação em andamento, o pedido primeiro procura a música no cache, na fila `background` (`onlyReady`), para o que está pronto não esperar minutos. Se não está, o mesmo trabalho entra na fila demorada. O que ficou pronto é segurado enquanto o projeto está aberto, então o limite de 5 GB só vale de fato na primeira separação depois de reabrir.
 
-## Som do mashup (`Mashup.h`)
+## Mashup: som e trabalho (`Mashup.h`, `MashupJob.h`)
 
-`renderMashup` grava um WAV com a voz de uma música sobre a base de outra (RF-40, [ADR 0016](../docs/adr/0016-musica-com-partes-separadas.md)). Os trechos, a velocidade e o tom vêm de `mix::suggestMashups`; aqui nada é escolhido. Roda em segundo plano e nunca na thread de áudio. Ainda não está ligado ao app.
+`renderMashup` grava um WAV com a voz de uma música sobre a base de outra (RF-40, [ADR 0016](../docs/adr/0016-musica-com-partes-separadas.md)). Os trechos, a velocidade e o tom vêm de `mix/` (`MashupSuggestions.h`); aqui nada é escolhido. Roda em segundo plano e nunca na thread de áudio.
 
 - **Voz:** sai do cache de stems e passa pelo `stretchWav` com 0,25 s a mais de cada lado, para o esticador não ter bordas dentro do trecho.
 - **Base:** é o WAV da música menos a voz, com o volume do cache (`gainDb`) devolvido antes da conta. As outras três partes não são lidas.
@@ -223,8 +223,14 @@ Separa uma música do projeto em voz, bateria, baixo e outros (RF-21). O separad
 - **Bordas:** 5 ms de fade no começo e no fim. O corte cai na primeira batida, e um fade maior a engoliria.
 - **Título:** “Voz de X com a base de Y”, em UTF-8, depois do áudio (`LIST/INFO`). O importador o lê. Outros programas podem mostrar os acentos errados.
 - **Trecho sem voz ou sem base:** falha com `SilentVoice` ou `SilentBacking`. Só conta como silêncio o que não passa de −70 LUFS, então um resto de instrumento na voz separada ainda conta como voz.
-- **Disco:** a voz das duas músicas vira WAV em uma pasta temporária ao lado da saída, cerca de 92 MB por música de 4 minutos em estéreo. A pasta some no fim, no cancelamento e no erro, mas não se o app cair no meio.
+- **Disco:** a voz das duas músicas vira WAV em uma pasta temporária ao lado da saída, cerca de 92 MB por música de 4 minutos em estéreo. A pasta some no fim, no cancelamento e no erro, mas não se o app cair no meio (ver **Trabalho**).
 - **Limite das batidas:** a voz segue a base a menos de 1 ms a partir dos cortes pedidos. Se os cortes caem na batida depende da análise ([Batidas no lugar do som](#batidas-no-lugar-do-som-beatattacksh)).
+
+**Trabalho.** `prepareMashupJob` monta o WAV em `cache/mashup/`, dentro do projeto, e o importa como qualquer música, tudo no mesmo trabalho do `JobManager`. Assim, o que chega à fila é um arquivo comum em `media/`, que não depende mais das duas músicas.
+
+- O arquivo de trabalho é apagado em qualquer fim. O que sobrar de uma queda sai quando o projeto abre (`removeUnfinishedMashups`).
+- `InvalidTarget` diz que o mesmo par daria no mesmo, porque o trecho não tem voz ou não tem base. Nos outros erros vale tentar de novo.
+- Quem mostra os pares, pede as separações e põe o mashup no fim da fila é a Sala (`room/Mashups.h`).
 
 ## Decisões técnicas
 

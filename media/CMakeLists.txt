@@ -17,6 +17,7 @@ add_library(deejai_media STATIC
     Loudness.cpp
     ImportJob.cpp
     Mashup.cpp
+    MashupJob.cpp
     PlatformFile.cpp
     Sha256.cpp
     SeparatorProgram.cpp

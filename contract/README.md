@@ -389,6 +389,9 @@ O C++ monta a mixagem da Sala e manda o estado pronto para desenhar ([ADR 0010](
 | `applyTransition` | Muda tipo e duração juntos, em um passo do desfazer, e fecha o editor | `editorId` e `transition`, com `type` e `beats` |
 | `setOrderWaits` | Escolhe se a ordem automática espera o editor aberto | `on` |
 | `setShuffle` | Liga ou desliga o modo aleatório, em um passo do desfazer. Ligar sorteia na hora as músicas livres, e desligar traz a ordem automática de volta. Pedir o que já está valendo não muda nada | `on` |
+| `chooseMashup` | Abre a escolha das duas músicas de um mashup | |
+| `makeMashup` | Faz uma música nova com a voz de uma e a base de outra ([ADR 0016](../docs/adr/0016-musica-com-partes-separadas.md)). Pode levar minutos | `voiceId` e `baseId`, de qualquer música da Sala, inclusive a que toca e as que já tocaram |
+| `cancelMashup` | Fecha a escolha ou interrompe o preparo. Nada dele fica no projeto | |
 
 `readRoom` devolve o estado em `room`. Toda ação aceita também o devolve, já mudado. O evento `roomChanged` leva o mesmo objeto inteiro a cada mudança. Neste exemplo, uma música já tocou, outra dá lugar à seguinte e uma quarta está sendo lida:
 
@@ -435,6 +438,29 @@ O C++ monta a mixagem da Sala e manda o estado pronto para desenhar ([ADR 0010](
 - **Ordem de chegada:** a resposta de uma ação e o evento podem chegar trocados. `revision` cresce a cada mudança, inclusive de uma sessão para outra com o app aberto, então ignore um estado com número menor ou igual ao que você já tem. Ela não tem relação com a revisão do projeto.
 - **Recusas:** aqui `error.message` já vem pronta para a pessoa ler, em português, ao contrário das outras operações. `error.path` é `action`, e nada mudou. Um pedido fora do formato é a exceção: a mensagem dele é para quem programa.
 - **Escolher músicas:** a resposta só vem quando a pessoa termina, com `room`, com `cancelled: true` se ela desistiu ou com `NotFound` se não havia nenhuma música no que ela escolheu. Pode haver mais de um pedido esperando, como soltar músicas enquanto uma pasta grande ainda é lida, e cada um recebe a sua resposta. Depois disso as músicas são lidas uma de cada vez, e o que não abrir vira um aviso.
+
+### Mashup
+
+`mashup` acompanha um mashup por vez, da escolha das músicas até ele entrar na fila. Falta quando não há nenhum. Durante a escolha:
+
+```json
+{"kind":"choosing","pairs":[{"voiceId":"s1","baseId":"s2","reason":"Mesmo ritmo e tom."}]}
+```
+
+E durante o preparo:
+
+```json
+{"kind":"making","voice":"Maré","base":"Lume","step":"separating","progress":0.42}
+```
+
+- `pairs` traz até quatro pares que combinam, do melhor para o pior, e muda quando mais uma música é analisada. Vazio quer dizer que nenhum par combina ainda. A pessoa pode escolher outro: `makeMashup` diz se ele serve.
+- **Recusa:** `makeMashup` recusa na hora, antes de separar, a mesma música dos dois lados, a que ainda não foi lida ou analisada, o par que não combina e qualquer par se o app não tem o separador. `error.message` traz o motivo, pronto para a pessoa, e a escolha continua aberta.
+- `step` é `separating` enquanto o app separa a voz e os instrumentos das duas músicas, alguns minutos para cada uma que nunca foi separada, e depois `building`, enquanto ele monta a música nova. `progress` soma as duas etapas, vai de 0 a 1 e nunca volta.
+- **Fim:** `mashup` some e vem um aviso em `notices`. No de sucesso, `tone` é `success` e `undo` aparece em `actions` enquanto o pedido `undo` tirar da fila exatamente aquele mashup. Quem falha ou é cancelado oferece `retry`, que refaz o mesmo par e aproveita o que já foi separado. A exceção é a voz em que ninguém canta, porque o mesmo par daria no mesmo.
+- O mashup entra no fim da fila, com o lugar escolhido pela pessoa, em um passo do desfazer. Daí em diante é uma música como as outras.
+- O preparo continua se as duas músicas saírem da fila ou se o projeto for salvo. Trocar de projeto ou fechar o app o interrompe, e nada dele fica no disco.
+- Por baixo correm trabalhos comuns, `separate_stems` e `import_media`, que também aparecem em `jobChanged` e `listJobs`. Cancelar um deles para o mashup.
+- Por enquanto as três ações são só da pessoa: o mashup pelo chat é a #507.
 
 ### Editor de transição
 

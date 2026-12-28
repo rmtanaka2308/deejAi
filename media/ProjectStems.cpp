@@ -25,8 +25,7 @@ JobError jobError(StemErrorCode code)
                 "Não dá para separar a voz e os instrumentos com o projeto neste disco. Salve o projeto no disco do "
                 "computador e tente de novo."};
     case StemErrorCode::NoMemory:
-        return {ErrorCode::InternalError, "job",
-                "Faltou memória para separar a voz e os instrumentos. Feche outros programas e tente de novo."};
+        return {ErrorCode::InternalError, "job", kNoMemoryToSeparate};
     case StemErrorCode::SeparatorUnavailable:
         return {ErrorCode::JobUnavailable, "job.kind",
                 "A separação de voz e instrumentos ainda não está disponível neste computador."};

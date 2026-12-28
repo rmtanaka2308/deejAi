@@ -18,7 +18,7 @@ namespace deejai::mix
 {
 namespace
 {
-constexpr int kMinSeconds = 20, kPreferredSeconds = 24, kMaxSeconds = 30;
+constexpr int kPreferredSeconds = 24, kMaxSeconds = 30;
 constexpr int kBar = 4;
 // The same silence floor as the queue. Four half-second windows are a full bar at 120 BPM.
 constexpr double kSilenceDbfs = -60;
@@ -130,7 +130,7 @@ void chooseExcerpts(PreparedSong &song, const media::AudioAnalysis &analysis)
             for (int beats = 2; beats <= maxBeats; beats += 2)
             {
                 const double seconds = beats * 60 / bpm;
-                if (seconds < kMinSeconds)
+                if (seconds < kMinMashupSeconds)
                     continue;
                 const auto end = start + std::llround(seconds * rate);
                 // Beat marks have 20 ms resolution. The excerpt itself follows the exact tempo.
@@ -159,26 +159,43 @@ void chooseExcerpts(PreparedSong &song, const media::AudioAnalysis &analysis)
     });
 }
 
+// Two imports have different media IDs even when they decoded to the same WAV.
+bool isSameSong(const Id &id, const std::string &audioSha256, const Id &otherId, const std::string &otherSha256)
+{
+    return id == otherId || (!audioSha256.empty() && audioSha256 == otherSha256);
+}
+
+// What an analyzed song has to give, or what keeps it out of every mashup.
+std::variant<PreparedSong, MashupObstacle> prepare(const MashupSong &input)
+{
+    const auto &analysis = *input.analysis;
+    if (analysis.sampleRate <= 0 || analysis.beats.beats.empty())
+        return MashupObstacle::NoSteadyBeat;
+    auto traits = describeSong(analysis);
+    if (!traits.bpm || !(*traits.bpm >= kMinBpm && *traits.bpm <= kMaxBpm))
+        return MashupObstacle::NoSteadyBeat;
+    if (!traits.key)
+        return MashupObstacle::NoKey;
+    PreparedSong song{input.mediaId, std::move(traits), {}, {}};
+    chooseExcerpts(song, analysis);
+    // At half tempo the voice may need only half of its last bar.
+    if (std::ranges::none_of(song.excerpts, [](const Excerpt &excerpt) { return excerpt.end != 0; }))
+        return MashupObstacle::TooShort;
+    return song;
+}
+
 std::vector<PreparedSong> prepare(std::span<const MashupSong> input)
 {
     std::vector<PreparedSong> songs;
-    for (const auto &[id, analysis] : input)
+    for (const auto &song : input)
     {
-        if (!analysis || analysis->sampleRate <= 0 || analysis->beats.beats.empty())
-            continue;
-        auto traits = describeSong(*analysis);
-        if (!traits.key || !traits.bpm || !(*traits.bpm >= kMinBpm && *traits.bpm <= kMaxBpm))
-            continue;
-        // Two imports have different media IDs even when they decoded to the same WAV.
-        if (std::ranges::any_of(songs, [&](const PreparedSong &song) {
-                return id == song.id || (!traits.audioSha256.empty() && traits.audioSha256 == song.traits.audioSha256);
+        if (!song.analysis || std::ranges::any_of(songs, [&](const PreparedSong &other) {
+                return isSameSong(song.mediaId, song.analysis->audioSha256, other.id, other.traits.audioSha256);
             }))
             continue;
-        PreparedSong song{id, std::move(traits), {}, {}};
-        chooseExcerpts(song, *analysis);
-        // At half tempo the voice may need only half of its last bar.
-        if (std::ranges::any_of(song.excerpts, [](const Excerpt &excerpt) { return excerpt.end != 0; }))
-            songs.push_back(std::move(song));
+        auto prepared = prepare(song);
+        if (auto *ready = std::get_if<PreparedSong>(&prepared))
+            songs.push_back(std::move(*ready));
     }
     return songs;
 }
@@ -211,31 +228,34 @@ struct Pair
     double score;
 };
 
+// The voice of song `v` over the base of song `b`, or what keeps these two apart.
+std::variant<Pair, MashupObstacle> match(const std::vector<PreparedSong> &songs, std::size_t v, std::size_t b)
+{
+    const auto &voice = songs[v].traits, &backing = songs[b].traits;
+    const double speed = speedToFollow(*backing.bpm, *voice.bpm);
+    if (speed < kMinSpeed || speed > kMaxSpeed)
+        return MashupObstacle::SpeedsTooFar;
+    const auto shift = semitonesToMatch(*voice.key, *backing.key);
+    if (!shift)
+        return MashupObstacle::KeysClash;
+    for (const int beats : songs[b].backingChoices)
+    {
+        const auto needed = static_cast<int>(std::lround(beats * speed * *voice.bpm / *backing.bpm));
+        if (needed < std::ssize(songs[v].excerpts) && songs[v].excerpts[needed].end)
+            return Pair{
+                v, b, needed, beats, speed, *shift, scoreOf(speed, *shift, voice.energyDbfs - backing.energyDbfs)};
+    }
+    return MashupObstacle::LengthsDiffer;
+}
+
 std::vector<Pair> match(const std::vector<PreparedSong> &songs)
 {
     std::vector<Pair> pairs;
     for (std::size_t v = 0; v < songs.size(); ++v)
         for (std::size_t b = 0; b < songs.size(); ++b)
-        {
-            if (v == b)
-                continue;
-            const auto &voice = songs[v].traits, &backing = songs[b].traits;
-            const double speed = speedToFollow(*backing.bpm, *voice.bpm);
-            if (speed < kMinSpeed || speed > kMaxSpeed)
-                continue;
-            const auto shift = semitonesToMatch(*voice.key, *backing.key);
-            if (!shift)
-                continue;
-            for (const int beats : songs[b].backingChoices)
-            {
-                const auto needed = static_cast<int>(std::lround(beats * speed * *voice.bpm / *backing.bpm));
-                if (needed >= std::ssize(songs[v].excerpts) || !songs[v].excerpts[needed].end)
-                    continue;
-                pairs.push_back({v, b, needed, beats, speed, *shift,
-                                 scoreOf(speed, *shift, voice.energyDbfs - backing.energyDbfs)});
-                break;
-            }
-        }
+            if (v != b)
+                if (const auto found = match(songs, v, b); const auto *pair = std::get_if<Pair>(&found))
+                    pairs.push_back(*pair);
     std::ranges::stable_sort(pairs, std::greater{}, &Pair::score);
     return pairs;
 }
@@ -255,21 +275,24 @@ MashupSuggestion suggestion(const std::vector<PreparedSong> &songs, const Pair &
 }
 } // namespace
 
-std::vector<MashupSuggestion> suggestMashups(std::span<const MashupSong> input)
+std::vector<MashupSuggestion> suggestMashups(std::span<const MashupSong> input, std::size_t limit)
 {
     const auto songs = prepare(input);
     const auto pairs = match(songs);
     std::vector<MashupSuggestion> result;
-    result.reserve(pairs.size());
+    limit = std::min(limit, pairs.size());
+    result.reserve(limit);
     // Move only indices between rounds. The IDs and the sentence are copied once, in final order.
     std::vector<std::size_t> remaining(pairs.size());
     std::iota(remaining.begin(), remaining.end(), 0);
     std::vector<std::size_t> used(songs.size());
-    for (std::size_t round = 1; !remaining.empty(); ++round)
+    for (std::size_t round = 1; result.size() < limit; ++round)
     {
         std::size_t deferred = 0;
         for (const auto index : remaining)
         {
+            if (result.size() == limit)
+                break;
             const auto &pair = pairs[index];
             if (used[pair.voice] == round || used[pair.backing] == round)
             {
@@ -282,5 +305,23 @@ std::vector<MashupSuggestion> suggestMashups(std::span<const MashupSong> input)
         remaining.resize(deferred);
     }
     return result;
+}
+
+std::variant<MashupSuggestion, MashupRefusal> matchMashup(const MashupSong &voice, const MashupSong &backing)
+{
+    if (isSameSong(voice.mediaId, voice.analysis->audioSha256, backing.mediaId, backing.analysis->audioSha256))
+        return MashupRefusal{MashupObstacle::SameSong};
+    std::vector<PreparedSong> songs;
+    for (const auto *song : {&voice, &backing})
+    {
+        auto prepared = prepare(*song);
+        if (const auto *obstacle = std::get_if<MashupObstacle>(&prepared))
+            return MashupRefusal{*obstacle, song->mediaId};
+        songs.push_back(std::get<PreparedSong>(std::move(prepared)));
+    }
+    const auto found = match(songs, 0, 1);
+    if (const auto *obstacle = std::get_if<MashupObstacle>(&found))
+        return MashupRefusal{*obstacle};
+    return suggestion(songs, std::get<Pair>(found));
 }
 } // namespace deejai::mix

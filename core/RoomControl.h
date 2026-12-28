@@ -125,6 +125,7 @@ struct Notice
     enum class Tone
     {
         Info,
+        Success,
         Warning,
         Error,
     };
@@ -132,6 +133,8 @@ struct Notice
     Tone tone = Tone::Info;
     std::string text;
     bool canRetry = false;
+    // An undo now would take back exactly what the notice tells.
+    bool canUndo = false;
     bool operator==(const Notice &) const = default;
 };
 
@@ -191,6 +194,36 @@ struct TransitionEditor
     bool operator==(const TransitionEditor &) const = default;
 };
 
+// A song made with the voice of one song over the base of another (RF-21, RF-40, ADR 0016), from the choice of the two
+// until it is in the queue.
+struct Mashup
+{
+    enum class Step
+    {
+        // The person chooses the two songs.
+        Choosing,
+        // In voice and instruments, which takes minutes for each song that was never separated.
+        Separating,
+        // The new song, out of those parts.
+        Building,
+    };
+    // Two songs that fit, by the ids of their places.
+    struct Pair
+    {
+        Id voice, base;
+        std::string reason;
+        bool operator==(const Pair &) const = default;
+    };
+    Step step = Step::Choosing;
+    // Only while choosing. The best one first, and empty while no two songs fit.
+    std::vector<Pair> pairs{};
+    // Only after it: the names of the two songs, and how much of all the steps together is done, from 0 to 1. In
+    // hundredths, so that the state does not change too often.
+    std::string voice{}, base{};
+    double progress = 0;
+    bool operator==(const Mashup &) const = default;
+};
+
 struct State
 {
     struct Blocked
@@ -219,6 +252,7 @@ struct State
     // While the editor is open, the app does not change the order of the queue. The person can turn that off, and
     // then the editor closes when the order separates its songs.
     bool orderWaitsForEditor = true;
+    std::optional<Mashup> mashup{};
     bool operator==(const State &) const = default;
 };
 
@@ -277,5 +311,14 @@ class Control
     virtual void setOrderWaits(bool on) = 0;
     // The order of the songs to come (RF-31), drawn or chosen by the app, in one step of undo.
     virtual std::optional<CommandError> setShuffle(bool on) = 0;
+    // A mashup of two songs of the Sala, one at a time. This opens State::mashup with the pairs that fit, and does
+    // nothing while one is being made.
+    virtual void chooseMashup() = 0;
+    // Any two songs of the Sala, also the one that plays and the ones that played. An error says why they will not do,
+    // and nothing started. Otherwise State::mashup tells how it goes, and a notice tells the end. The new song enters
+    // at the end of the queue as if the person had put it there, in one step of undo.
+    virtual std::optional<CommandError> makeMashup(const Id &voice, const Id &base) = 0;
+    // Closes the choice, or stops the work. Nothing of it stays in the project.
+    virtual void cancelMashup() = 0;
 };
 } // namespace deejai::room

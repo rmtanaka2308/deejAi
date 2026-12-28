@@ -1154,6 +1154,35 @@
       "required": ["kind", "on"],
       "additionalProperties": false
     },
+    "RoomChooseMashup": {
+      "type": "object",
+      "description": "Opens the choice of the two songs of a mashup. `mashup` of `RoomStatus` brings the pairs that fit.",
+      "properties": {
+        "kind": { "const": "chooseMashup" }
+      },
+      "required": ["kind"],
+      "additionalProperties": false
+    },
+    "RoomMakeMashup": {
+      "type": "object",
+      "description": "Makes a new song with the voice of one song over the base of another (ADR 0016). A pair that does not fit is refused at once, before any work. Otherwise the answer comes at once too, and `mashup` of `RoomStatus` tells of the work, which can take minutes. The new song enters at the end of the queue, in a place that the app does not change, as one undo step.",
+      "properties": {
+        "kind": { "const": "makeMashup" },
+        "voiceId": { "type": "string", "description": "Song that gives the voice: any song of the Sala, also the one that plays and the ones that played." },
+        "baseId": { "type": "string", "description": "Song that gives everything but the voice, in the same way." }
+      },
+      "required": ["kind", "voiceId", "baseId"],
+      "additionalProperties": false
+    },
+    "RoomCancelMashup": {
+      "type": "object",
+      "description": "Closes the choice, or stops making the mashup. Nothing of it stays in the project.",
+      "properties": {
+        "kind": { "const": "cancelMashup" }
+      },
+      "required": ["kind"],
+      "additionalProperties": false
+    },
     "RoomOperation": {
       "description": "What the person can do in the Sala, the mode that plays a queue of songs by itself.",
       "oneOf": [
@@ -1177,7 +1206,10 @@
         { "$ref": "#/$defs/RoomCancelTransition" },
         { "$ref": "#/$defs/RoomApplyTransition" },
         { "$ref": "#/$defs/RoomSetOrderWaits" },
-        { "$ref": "#/$defs/RoomSetShuffle" }
+        { "$ref": "#/$defs/RoomSetShuffle" },
+        { "$ref": "#/$defs/RoomChooseMashup" },
+        { "$ref": "#/$defs/RoomMakeMashup" },
+        { "$ref": "#/$defs/RoomCancelMashup" }
       ]
     },
     "RoomRequest": {
@@ -2378,16 +2410,61 @@
       "description": "A notice for the person.",
       "properties": {
         "id": { "type": "string", "description": "Id of the notice." },
-        "tone": { "type": "string", "enum": ["info", "warning", "error"], "description": "How serious it is." },
+        "tone": { "type": "string", "enum": ["info", "success", "warning", "error"], "description": "How serious it is." },
         "text": { "type": "string", "description": "What to show, in Portuguese." },
         "actions": {
           "type": "array",
-          "description": "What the person can do about it.",
-          "items": { "type": "string", "enum": ["retry", "dismiss"] }
+          "description": "What the person can do about it. `undo` is the operation of the project, and is only here while it takes back what the notice tells.",
+          "items": { "type": "string", "enum": ["undo", "retry", "dismiss"] }
         }
       },
       "required": ["id", "tone", "text", "actions"],
       "additionalProperties": false
+    },
+    "RoomMashupPair": {
+      "type": "object",
+      "description": "Two songs of the Sala that fit in a mashup.",
+      "properties": {
+        "voiceId": { "type": "string", "description": "Song that gives the voice." },
+        "baseId": { "type": "string", "description": "Song that gives the base." },
+        "reason": { "type": "string", "description": "Why they fit, in Portuguese for the person." }
+      },
+      "required": ["voiceId", "baseId", "reason"],
+      "additionalProperties": false
+    },
+    "RoomMashupChoice": {
+      "type": "object",
+      "description": "The person is choosing the two songs, after `chooseMashup`.",
+      "properties": {
+        "kind": { "const": "choosing" },
+        "pairs": {
+          "type": "array",
+          "description": "The pairs that fit best, at most 4, the best one first. Empty while no two songs fit. Others may fit too: `makeMashup` says.",
+          "items": { "$ref": "#/$defs/RoomMashupPair" }
+        }
+      },
+      "required": ["kind", "pairs"],
+      "additionalProperties": false
+    },
+    "RoomMashupWork": {
+      "type": "object",
+      "description": "The app is making the mashup, after `makeMashup`. The end comes as a notice.",
+      "properties": {
+        "kind": { "const": "making" },
+        "voice": { "type": "string", "description": "Name of the song that gives the voice." },
+        "base": { "type": "string", "description": "Name of the song that gives the base." },
+        "step": { "type": "string", "enum": ["separating", "building"], "description": "`separating` is the long one, some minutes for each song that was never separated. `building` makes the new song." },
+        "progress": { "type": "number", "minimum": 0, "maximum": 1, "description": "How much of all the steps together is done, from 0 to 1. It never goes back." }
+      },
+      "required": ["kind", "voice", "base", "step", "progress"],
+      "additionalProperties": false
+    },
+    "RoomMashup": {
+      "description": "A mashup from the choice of its songs until it is in the queue. One at a time.",
+      "oneOf": [
+        { "$ref": "#/$defs/RoomMashupChoice" },
+        { "$ref": "#/$defs/RoomMashupWork" }
+      ]
     },
     "RoomBlocked": {
       "type": "object",
@@ -2578,7 +2655,8 @@
         "shuffle": { "type": "boolean", "description": "Whether the songs to come are in a drawn order. Absent when they are not. Never together with `automaticOrder`." },
         "suggestionsOn": { "type": "boolean", "description": "Whether the app suggests the next song. The person can turn it off." },
         "suggestion": { "$ref": "#/$defs/RoomSuggestion", "description": "The next song that the app proposes. Absent as soon as it no longer holds." },
-        "editor": { "$ref": "#/$defs/RoomTransitionEditor", "description": "The open editor of a transition. Absent as soon as its two songs are no longer one after the other, or the change between them starts." }
+        "editor": { "$ref": "#/$defs/RoomTransitionEditor", "description": "The open editor of a transition. Absent as soon as its two songs are no longer one after the other, or the change between them starts." },
+        "mashup": { "$ref": "#/$defs/RoomMashup", "description": "The mashup that is being chosen or made. Absent without one." }
       },
       "required": ["revision", "blocked", "queue", "notices"],
       "additionalProperties": false

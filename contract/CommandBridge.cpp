@@ -566,12 +566,39 @@ const char *toneName(room::Notice::Tone tone)
     {
     case room::Notice::Tone::Info:
         return "info";
+    case room::Notice::Tone::Success:
+        return "success";
     case room::Notice::Tone::Warning:
         return "warning";
     case room::Notice::Tone::Error:
         return "error";
     }
     throw std::logic_error("Unmapped notice tone");
+}
+Array noticeActions(const room::Notice &notice)
+{
+    Array actions;
+    if (notice.canUndo)
+        actions.push_back("undo");
+    if (notice.canRetry)
+        actions.push_back("retry");
+    actions.push_back("dismiss");
+    return actions;
+}
+Json encodeMashup(const room::Mashup &mashup)
+{
+    if (mashup.step == room::Mashup::Step::Choosing)
+    {
+        Array pairs;
+        for (const auto &[voice, base, reason] : mashup.pairs)
+            pairs.push_back(Object{{"voiceId", voice}, {"baseId", base}, {"reason", reason}});
+        return Object{{"kind", "choosing"}, {"pairs", std::move(pairs)}};
+    }
+    return Object{{"kind", "making"},
+                  {"voice", mashup.voice},
+                  {"base", mashup.base},
+                  {"step", mashup.step == room::Mashup::Step::Separating ? "separating" : "building"},
+                  {"progress", mashup.progress}};
 }
 // A ring cannot show more than one part in a hundred.
 std::optional<double> readingProgress(const BridgeServices &services)
@@ -630,7 +657,7 @@ Object roomObject(BridgeServices &services)
         notices.push_back(Object{{"id", notice.id},
                                  {"tone", toneName(notice.tone)},
                                  {"text", notice.text},
-                                 {"actions", notice.canRetry ? Array{"retry", "dismiss"} : Array{"dismiss"}}});
+                                 {"actions", noticeActions(notice)}});
     Object result{{"revision", revision},
                   {"blocked", std::move(blocked)},
                   {"queue", std::move(queue)},
@@ -680,6 +707,8 @@ Object roomObject(BridgeServices &services)
                                             {"reason", suggestion->reason}});
     if (sent.editor)
         result.emplace("editor", encodeEditor(*sent.editor, sent.orderWaitsForEditor));
+    if (sent.mashup)
+        result.emplace("mashup", encodeMashup(*sent.mashup));
     if (const auto &playback = sent.playback)
     {
         Object playing{{"state", transportState(playback->state)},
@@ -789,6 +818,12 @@ bool dispatchRoom(BridgeServices &services, const Json &request, Object &respons
         }
         else if (kind == "setShuffle")
             error = room.setShuffle(action["on"].boolean());
+        else if (kind == "chooseMashup")
+            room.chooseMashup();
+        else if (kind == "makeMashup")
+            error = room.makeMashup(action["voiceId"].str(), action["baseId"].str());
+        else if (kind == "cancelMashup")
+            room.cancelMashup();
         else
             throw std::logic_error("Missing room handler");
         if (error)

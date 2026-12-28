@@ -126,6 +126,18 @@ struct FakeRoom final : room::Control
     {
         return called(on ? "shuffle on" : "shuffle off");
     }
+    void chooseMashup() override
+    {
+        called("choose mashup");
+    }
+    std::optional<CommandError> makeMashup(const Id &voice, const Id &base) override
+    {
+        return called("mashup of " + voice + " over " + base);
+    }
+    void cancelMashup() override
+    {
+        called("cancel mashup");
+    }
 };
 
 struct FakeProject final : ProjectControl
@@ -571,6 +583,44 @@ TEST_CASE("The page knows why a song of the queue cannot play right now", "[room
     CHECK(queue[1]["playBlocked"].str() == "Esta música ainda está sendo lida.");
 }
 
+TEST_CASE("The page follows a mashup from the choice of the two songs to the notice of its end", "[room][mashup]")
+{
+    FakeRoom room;
+    Session session(&room);
+    room.current.queue = {{{"s1", "Maré", {}, 237, {}}, true}, {{"s2", "Lume", {}, 252, {}}, true}};
+    const std::string rest =
+        R"("queue":[{"id":"s1","name":"Maré","ready":true,"seconds":237},{"id":"s2","name":"Lume","ready":true,"seconds":252}],"suggestionsOn":true})";
+    double last = 0;
+    // ui/room/connection.test.ts reads the same texts.
+    const auto tells = [&](const std::string &expected) {
+        const auto event = parse(encodeRoom(session.services));
+        validate(event, definitions()["RoomStatus"]);
+        CHECK(event["revision"].number() > std::exchange(last, event["revision"].number()));
+        CHECK(withoutRevision(event) == expected + rest);
+    };
+    tells(R"({"blocked":{},"notices":[],)");
+
+    using Step = room::Mashup::Step;
+    room.current.mashup = room::Mashup{Step::Choosing, {{"s1", "s2", "Mesmo ritmo e tom."}}};
+    tells(
+        R"({"blocked":{},"mashup":{"kind":"choosing","pairs":[{"baseId":"s2","reason":"Mesmo ritmo e tom.","voiceId":"s1"}]},"notices":[],)");
+    room.current.mashup = room::Mashup{Step::Separating, {}, "Maré", "Lume", 0.42};
+    tells(
+        R"({"blocked":{},"mashup":{"base":"Lume","kind":"making","progress":0.42,"step":"separating","voice":"Maré"},"notices":[],)");
+    room.current.mashup = room::Mashup{Step::Building, {}, "Maré", "Lume", 0.93};
+    tells(
+        R"({"blocked":{},"mashup":{"base":"Lume","kind":"making","progress":0.93,"step":"building","voice":"Maré"},"notices":[],)");
+
+    // The person can take it back, until another edit comes on top.
+    room.current.mashup.reset();
+    room.current.notices = {{"n1", room::Notice::Tone::Success, "Mashup adicionado ao fim da fila.", false, true}};
+    tells(
+        R"({"blocked":{},"notices":[{"actions":["undo","dismiss"],"id":"n1","text":"Mashup adicionado ao fim da fila.","tone":"success"}],)");
+    room.current.notices[0].canUndo = false;
+    tells(
+        R"({"blocked":{},"notices":[{"actions":["dismiss"],"id":"n1","text":"Mashup adicionado ao fim da fila.","tone":"success"}],)");
+}
+
 TEST_CASE("The page knows why a song of the queue will not get a transition to choose", "[room]")
 {
     FakeRoom room;
@@ -665,6 +715,7 @@ TEST_CASE("Each request reaches the Sala once and brings the new state, or the r
         {R"({"kind":"requeueSong","songId":"a"})", "requeue a"},
         {R"({"kind":"removeSong","songId":"a"})", "remove a"},
         {R"({"kind":"acceptSuggestion","suggestionId":"g"})", "accept g"},
+        {R"({"kind":"makeMashup","voiceId":"a","baseId":"b"})", "mashup of a over b"},
     };
     for (const auto &[action, call] : refusable)
         check(action, call);
@@ -673,6 +724,8 @@ TEST_CASE("Each request reaches the Sala once and brings the new state, or the r
     check(R"({"kind":"dismissSuggestion","suggestionId":"g"})", "dismissSuggestion g");
     check(R"({"kind":"setSuggestions","on":false})", "suggestions off");
     check(R"({"kind":"setSuggestions","on":true})", "suggestions on");
+    check(R"({"kind":"chooseMashup"})", "choose mashup");
+    check(R"({"kind":"cancelMashup"})", "cancel mashup");
 
     room.refusal = CommandError{ErrorCode::InvalidTarget, "A troca para esta música já vai começar."};
     for (const auto &[action, call] : refusable)
