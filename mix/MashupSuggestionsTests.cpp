@@ -12,7 +12,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <ranges>
 #include <span>
+#include <variant>
 #include <vector>
 
 namespace
@@ -281,6 +283,56 @@ TEST_CASE("Unusable songs cannot produce a suggestion or hide a valid pair", "[m
     CHECK(suggestMashups(clash).empty());
 }
 
+TEST_CASE("A chosen pair gets the suggestion of its direction, or what keeps the two apart", "[mashups]")
+{
+    const auto song = test::music("song", 120, "8B");
+    const auto copy = song;
+    const auto near = test::music("near", 126, "3B");
+    const MashupSong fitting[]{{id(1), &song}, {id(2), &near}};
+    const auto pairs = suggestMashups(fitting);
+    REQUIRE(pairs.size() == 2);
+    for (const auto &pair : pairs)
+    {
+        const bool forward = pair.voice.mediaId == id(1);
+        const auto chosen = matchMashup(fitting[forward ? 0 : 1], fitting[forward ? 1 : 0]);
+        REQUIRE(std::holds_alternative<MashupSuggestion>(chosen));
+        CHECK(std::get<MashupSuggestion>(chosen) == pair);
+    }
+
+    const auto uncertain = test::music("uncertain", 120, "8B", test::Beat::None);
+    const auto noKey = test::music("no key", 120, "");
+    const auto shortSong = test::music("short", 120, "8B", test::Beat::Steady, 39);
+    const auto distant = test::music("distant", 90, "8B");
+    const auto clashing = test::music("clashing", 120, "9A");
+    // The excerpt of 20 s of the base takes 40 beats of the voice, which are 19 s at 126 BPM.
+    const auto barelyEnough = test::music("barely enough", 120, "8B", test::Beat::Steady, 40);
+    using enum MashupObstacle;
+    struct Case
+    {
+        const AudioAnalysis &voice, &backing;
+        MashupRefusal refusal;
+    };
+    const Case cases[]{{song, copy, {SameSong}},
+                       {uncertain, song, {NoSteadyBeat, id(1)}},
+                       {song, uncertain, {NoSteadyBeat, id(2)}},
+                       {song, noKey, {NoKey, id(2)}},
+                       {shortSong, song, {TooShort, id(1)}},
+                       {song, distant, {SpeedsTooFar}},
+                       {song, clashing, {KeysClash}},
+                       {near, barelyEnough, {LengthsDiffer}}};
+    for (const auto &[voice, backing, refusal] : cases)
+    {
+        CAPTURE(voice.audioSha256, backing.audioSha256);
+        const MashupSong chosen[]{{id(1), &voice}, {id(2), &backing}};
+        const auto answer = matchMashup(chosen[0], chosen[1]);
+        REQUIRE(std::holds_alternative<MashupRefusal>(answer));
+        CHECK(std::get<MashupRefusal>(answer) == refusal);
+        CHECK(std::ranges::none_of(suggestMashups(chosen),
+                                   [](const MashupSuggestion &pair) { return pair.voice.mediaId == id(1); }));
+    }
+    CHECK(std::get<MashupRefusal>(matchMashup(fitting[0], fitting[0])) == MashupRefusal{SameSong});
+}
+
 TEST_CASE("The best match comes first and the next pair gives two other songs a turn", "[mashups]")
 {
     auto quiet = test::music("quiet", 120, "8B");
@@ -293,6 +345,9 @@ TEST_CASE("The best match comes first and the next pair gives two other songs a 
     const auto pairs = suggestMashups(songs);
     REQUIRE(pairs.size() == 12);
     CHECK(pairs == suggestMashups(songs));
+    // Also when the last one comes in the middle of a round.
+    for (const std::size_t limit : {0, 1, 3, 12, 13})
+        CHECK(std::ranges::equal(suggestMashups(songs, limit), pairs | std::views::take(limit)));
     CHECK(pairs[0].voice.mediaId == id(3));
     CHECK(pairs[0].backing.mediaId == id(4));
     CHECK(pairs[1].voice.mediaId == id(1));

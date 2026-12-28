@@ -212,7 +212,9 @@ Os dois trechos duram de 20 a 30 segundos no arquivo e terminam juntos ao tocar.
 
 As marcas da análise andam de 20 em 20 ms, então cada uma pode ficar até 10 ms longe da batida. Por isso elas só escolhem o trecho. O corte vai para a linha que passa pela média das marcas do trecho, no andamento da música, sem contar as que ficam a mais de 35 ms dela. O fim vem do começo mais a duração, e o trecho nunca sai do arquivo. Restam dois limites. Quando a batida dura um múltiplo exato de 20 ms, como a 100, 120, 125 ou 150 BPM, todas as marcas erram igual, e a média não corrige até 10 ms por música. Perto desses andamentos, ou de meio passo, como a 101,7 BPM, sobra uma parte desse erro. E a velocidade usa o andamento médio da música inteira: se ela acelera ou desacelera no trecho, as duas podem se afastar até o fim.
 
-A nota só ordena os pares. A velocidade vale até 50 pontos e perde tudo ao chegar a 6% de mudança. O tom começa com 40 e perde 20 por semitom. A proximidade da energia média das músicas vale até 10 e cai a zero com 12 dB de diferença. As perdas são lineares. Em cada rodada, entra o par de maior nota entre os que ainda não usaram nenhuma das duas músicas naquela rodada. Os demais disputam a próxima. Empates seguem a ordem de entrada, primeiro pela voz, depois pela base.
+A nota só ordena os pares. A velocidade vale até 50 pontos e perde tudo ao chegar a 6% de mudança. O tom começa com 40 e perde 20 por semitom. A proximidade da energia média das músicas vale até 10 e cai a zero com 12 dB de diferença. As perdas são lineares. Em cada rodada, entra o par de maior nota entre os que ainda não usaram nenhuma das duas músicas naquela rodada. Os demais disputam a próxima. Empates seguem a ordem de entrada, primeiro pela voz, depois pela base. Quem só mostra os primeiros pares passa `limit`: 200 músicas parecidas formam quase 40 mil.
+
+`matchMashup` responde por um par que a pessoa escolheu. Dá a mesma sugestão que `suggestMashups` daria naquele sentido, ou diz o que impede o par (`MashupObstacle`) e, quando o problema é de uma música só, de qual delas.
 
 ## Testes
 
