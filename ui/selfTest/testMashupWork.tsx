@@ -9,7 +9,7 @@ import { manySongs, scenes } from '../room/scenes'
 import type { QueuedSong, RoomAction, RoomState } from '../room/state'
 import { brisa, firstMashup, lume, mare } from './firstMashup'
 import { button, motion, open, pass, soon, type Expect } from './openRoom'
-import { focusOn, press } from './testScreen'
+import { enter, press } from './testScreen'
 
 const { mashup: choice, ...calm } = scenes.mashup.state
 const working = scenes.separating.state.mashup
@@ -40,12 +40,14 @@ async function testFirst(expect: Expect) {
   async function focusIs(what: string, where: () => Element | null | undefined, when: string) {
     await soon(() => !!where() && document.activeElement === where())
     expect(!!where() && document.activeElement === where(), `${when}, the focus is on ${what}`, document.activeElement?.outerHTML.slice(0, 120))
+    // The app moved it by itself, and a window behind the others would not hear of it.
+    enter(document.activeElement as HTMLElement)
   }
   async function use(name: string) {
     await soon(() => !!find(name))
     const found = find(name)
     if (!found) throw new Error(`There is no button ${name} in: ${document.body.innerText}`)
-    focusOn(found)
+    enter(found)
     found.click()
     await pass(20)
   }
@@ -89,7 +91,7 @@ async function testFirst(expect: Expect) {
     await focusIs('the work', work, 'when the download starts')
     app.download({ progress: 0.42 })
     await pass(20)
-    const words = work()?.innerText.replace(/\s+/g, ' ')
+    const words = work()?.innerText.replace(/\s+/g, ' ').trim()
     expect(words === 'Baixando o modelo · 84 MB Voz de Brisa com a base de Lume 42% Cancelar', 'the work says how the download goes', words)
     press(' ')
     asks([{ kind: 'pause' }], 'pressing Space during the download')

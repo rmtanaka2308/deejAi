@@ -285,7 +285,8 @@
 .room :is(.mashup, .mix .primary) { display: inline-flex; align-items: center; gap: var(--space-sm); }
 .room .part { display: flex; align-items: center; gap: var(--space-sm); min-width: 0; max-width: 100%; }
 .room .part strong { color: var(--text-primary); }
-.room .part select { min-width: 0; }
+/* On Linux, a long name inside the list would make the page wider. */
+.room .part select { min-width: 0; contain: paint; }
 .room .strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(26ch, 100%), 1fr)); gap: var(--space-sm); margin: 0; padding: 0; list-style: none; }
 .room .strip li { display: flex; align-items: start; gap: var(--space-sm); padding: var(--space-sm) var(--space-md); border: 1px solid var(--border-divider); border-radius: var(--radius-small); background: var(--surface-base); }
 .room .strip .chosen { border-color: var(--action); }

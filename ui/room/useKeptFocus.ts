@@ -1,6 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, type FocusEvent } from 'react'
 import type { QueuedSong } from './state'
 
+const isFocusLost = () => !document.activeElement || document.activeElement === document.body
+
 /**
  * Finds a new place for the focus when the control that had it leaves the queue: a removed row, a closed editor,
  * an answered suggestion or a mashup that ended. Without this the focus would be lost, and the next Space would pause the music.
@@ -44,7 +46,8 @@ export function useKeptFocus(queue: QueuedSong[]) {
       pending.current = { gone, last }
       return
     }
-    restore(gone, last, queue)
+    // What came in its place may already have taken the focus, as the work of a mashup does.
+    if (isFocusLost()) restore(gone, last, queue)
   })
 
   useEffect(() => {
@@ -52,7 +55,7 @@ export function useKeptFocus(queue: QueuedSong[]) {
       blurred.current = false
       const lost = pending.current
       pending.current = undefined
-      if (lost && (!document.activeElement || document.activeElement === document.body))
+      if (lost && isFocusLost())
         restore(lost.gone, lost.last, latest.current)
     }
     addEventListener('focus', onWindowFocus)

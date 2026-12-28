@@ -62,6 +62,11 @@ export function focusOn(next: HTMLElement | null, options?: FocusOptions) {
   // A window behind the others, as in the CI, moves the focus without telling the page.
   if (!document.hasFocus()) last.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
 }
+/** The same, for a control whose focus the Sala must have heard of. */
+export function enter(next: HTMLElement) {
+  focusOn(next)
+  if (!document.hasFocus()) next.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+}
 const leaveWindow = () => dispatchEvent(new FocusEvent('blur'))
 export const press = (key: string) =>
   (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))

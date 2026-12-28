@@ -3,7 +3,7 @@
 import { scenes } from '../room/scenes'
 import type { RoomAction, RoomState } from '../room/state'
 import { button, motion, open, openIn, pass, type Expect } from './openRoom'
-import { focusOn, press } from './testScreen'
+import { enter, focusOn, press } from './testScreen'
 
 const { mashup, ...calm } = scenes.mashup.state
 const working = scenes.separating.state.mashup
@@ -75,7 +75,7 @@ export async function testMashup(expect: Expect) {
   asks([{ type: 'pause' }], 'pressing Space when the work starts')
   expect(document.activeElement!.contains(find('Cancelar') ?? null) && document.activeElement !== document.body,
     'the focus goes to the work', document.activeElement!.tagName)
-  focusOn(find('Cancelar')!)
+  enter(find('Cancelar')!)
   screen.show({ mashup: undefined })
   expect(document.activeElement !== document.body, 'the focus stays in the queue when the work ends', 'nowhere')
   screen.close()
