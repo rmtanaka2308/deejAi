@@ -126,7 +126,7 @@ TEST_CASE("Changing a result requires a new cache version", "[analysis]")
                   keyEnergy.energy.size(), energy, *loudness.integratedLufs, loudness.peakDbfs);
     INFO("The analysis gives another result, but the caches of the users still have the old one. Raise "
          "DEEJAI_ANALYSIS_RULES in AnalysisCache.cpp first, and only then update the line below.");
-    CHECK(std::string(summary.data()) == "rules 1: 124.00 BPM, beats 68/111984, bar starts 17/26762, share 0.99, "
+    CHECK(std::string(summary.data()) == "rules 2: 124.00 BPM, beats 68/111918, bar starts 17/26745, share 0.99, "
                                          "blocks 8, key 8A 1.00, energy 66/-1426.0, loudness -17.8, peak 0.1");
 }
 
@@ -158,6 +158,24 @@ TEST_CASE("The cache gives back exactly what was saved", "[analysis]")
     CHECK_FALSE(load(temp.path(), analysis));
     REQUIRE(detail::saveAnalysis(temp.path(), analysis, {}));
     CHECK(load(temp.path(), analysis) == analysis);
+}
+
+TEST_CASE("A corrected beat past the last model frame survives a cache round trip", "[analysis][attackDelay]")
+{
+    const ScopedTempDir temp("cache_last_attack");
+    auto analysis = syntheticAnalysis();
+    // A file ending halfway through a 20 ms frame can still have a hit on its very last sample.
+    analysis.durationSamples = 12 * rate - rate / 100;
+    analysis.beats.beats.back() = analysis.durationSamples - 1;
+    analysis.grid = buildBeatGrid(analysis.beats, analysis.keyEnergy.energy, analysis.durationSamples, rate);
+    REQUIRE(detail::saveAnalysis(temp.path(), analysis, {}));
+    CHECK(load(temp.path(), analysis) == analysis);
+
+    // One more sample is outside both the audio and the model frames.
+    ++analysis.beats.beats.back();
+    analysis.grid = buildBeatGrid(analysis.beats, analysis.keyEnergy.energy, analysis.durationSamples, rate);
+    REQUIRE(detail::saveAnalysis(temp.path(), analysis, {}));
+    CHECK_FALSE(load(temp.path(), analysis));
 }
 
 TEST_CASE("A cut, zeroed or changed analysis cache is discarded and saved again", "[analysis]")

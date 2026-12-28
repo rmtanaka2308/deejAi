@@ -252,6 +252,93 @@ TEST_CASE("In a mix that was opened again, nothing changes while it plays when t
     CHECK(desk.bus.revision() == revision);
 }
 
+// The same song as another version of the app reads it, with each beat 2 to 22 ms from where the mix has it.
+std::shared_ptr<const media::AudioAnalysis> readAgain(const Tune &tune)
+{
+    auto analysis = *tune.analysis;
+    auto &[bpm, beats, downbeats] = analysis.beats;
+    bpm += 0.05;
+    downbeats.clear();
+    for (std::size_t i = 0; i < beats.size(); ++i)
+    {
+        beats[i] = std::llround((mix::test::beatSecond(int(i), tune.bpm) - 0.012) * rate);
+        if (i % 4 == 0)
+            downbeats.push_back(beats[i]);
+    }
+    analysis.grid =
+        media::buildBeatGrid(analysis.beats, analysis.keyEnergy.energy, analysis.durationSamples, analysis.sampleRate);
+    return std::make_shared<const media::AudioAnalysis>(std::move(analysis));
+}
+
+// A new version of the app may read all the songs again (#504).
+TEST_CASE("In a mix that was opened again, another analysis of its songs changes nothing in it",
+          "[room][reopenedAnalysis]")
+{
+    enum class Change
+    {
+        OfTheApp,
+        Chosen,
+        Next
+    };
+    const auto change = GENERATE(Change::OfTheApp, Change::Chosen, Change::Next);
+    // When the new analyses end, in seconds from the start of the first change. The first one is before Play.
+    const auto end = GENERATE(-1000.0, -10.0, -1.0, 1.0);
+    INFO("change " << int(change) << ", analyses end at " << end << " s");
+    Desk desk;
+    desk.add("a", 120);
+    desk.add("b", 124);
+    desk.add("c", 118);
+    if (change == Change::Chosen)
+    {
+        desk.choose("b", Crossfade, 8);
+        desk.turns();
+        REQUIRE(changeInto(desk, "b") == std::optional(Record{Crossfade, 8}));
+    }
+    if (change == Change::Next)
+        nextDuringFirst(desk, SongChange::Transition);
+    const auto saved = desk.bus.snapshot();
+    const auto revision = desk.bus.revision();
+    const auto songs = desk.songs();
+
+    for (auto &[name, tune] : desk.tunes)
+    {
+        tune.analysis = readAgain(tune);
+        tune.known = false;
+    }
+    desk.openRoom();
+    desk.turns();
+    const auto analysesEnd = room::changeStart({rate, 120, songs}, 1) + std::int64_t(end * rate);
+    const auto learnAll = [&] {
+        for (const auto *name : {"b", "a", "c"})
+            desk.learn({name});
+    };
+    if (analysesEnd <= 0)
+        learnAll();
+    REQUIRE_FALSE(desk.room->play());
+    // Until both changes are over.
+    for (std::int64_t now = 0; now < songs[1].end + rate; now += rate / 50)
+    {
+        desk.clock.now.sample = now;
+        if (now >= analysesEnd && !desk.tunes.at("a").known)
+            learnAll();
+        desk.turns(1);
+    }
+    REQUIRE(desk.tunes.at("a").known);
+    INFO(desk.mix());
+    CHECK(desk.bus.revision() == revision);
+    CHECK(desk.bus.snapshot() == saved);
+
+    // With these analyses a new mix would be another one.
+    Desk other;
+    for (const auto *name : {"a", "b", "c"})
+    {
+        other.add(name, desk.tunes.at(name).bpm, 96, Beat::Steady, false);
+        other.tunes.at(name).analysis = desk.tunes.at(name).analysis;
+        other.learn({name});
+    }
+    CHECK(other.songs()[1].start != songs[1].start);
+}
+
 // Case C.
 TEST_CASE("In a mix that was opened again, a new song comes after the ones that were saved", "[room][reopenedOrder]")
 {

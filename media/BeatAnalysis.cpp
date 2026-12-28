@@ -1,4 +1,5 @@
 #include "BeatAnalysis.h"
+#include "BeatAttacks.h"
 #include "LogMel.h"
 #include "PlatformFile.h"
 #include "Sha256.h"
@@ -238,8 +239,8 @@ double tempo(const std::vector<double> &beats)
 }
 } // namespace
 
-BeatAnalysis analyzeBeats(std::span<const float> mono, int sampleRate, const std::filesystem::path &modelPath,
-                          const AnalysisControl &control)
+BeatAnalysis detail::markBeats(std::span<const float> mono, int sampleRate, const std::filesystem::path &modelPath,
+                               const AnalysisControl &control)
 {
     if (sampleRate <= 0)
         throw std::invalid_argument("Invalid audio sample rate");
@@ -271,6 +272,22 @@ BeatAnalysis analyzeBeats(std::span<const float> mono, int sampleRate, const std
         if (result.downbeats.empty() || sample != result.downbeats.back())
             result.downbeats.push_back(sample);
     }
+    return result;
+}
+
+BeatAnalysis analyzeBeats(std::span<const float> mono, int sampleRate, const std::filesystem::path &modelPath,
+                          const AnalysisControl &control)
+{
+    auto result = detail::markBeats(mono, sampleRate, modelPath, control);
+    const auto moved = detail::moveToAttacks(result.beats, mono, sampleRate);
+    if (moved == result.beats)
+        return result;
+    // Every bar start is one of the beats.
+    for (auto &downbeat : result.downbeats)
+        downbeat =
+            moved[static_cast<std::size_t>(std::ranges::lower_bound(result.beats, downbeat) - result.beats.begin())];
+    result.beats = moved;
+    result.bpm = detail::steadyTempo(moved, sampleRate, result.bpm).value_or(result.bpm);
     return result;
 }
 } // namespace deejai::media

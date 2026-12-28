@@ -217,7 +217,7 @@ Também são novos `set_clip_speed`, `remove_transition_info`, `set_tempo_change
 - O fade é uma reta, então o meio de um crossfade pode soar cerca de 3 dB mais baixo. Se incomodar, a F1-18 passa a usar a curva de volume.
 - Na Subida padrão, o volume somado cai cerca de 6 dB no meio da passagem nos pares aprovados, e até 7,7 dB quando a próxima é mais lenta. É conta sobre as curvas, sem contar os graves presos.
 - O volume da Subida fica na faixa, e não no clipe. No Estúdio, mover o clipe precisa levar os pontos junto, como na troca de graves.
-- Uma música feita em computador ainda pode ficar até 15 ms fora, por causa das marcas de 20 ms. Se a batida soar dupla, o próximo passo é refinar o ponto pelo próprio áudio.
+- Uma música feita em computador ainda pode ficar até 15 ms fora, por causa das marcas de 20 ms. Se a batida soar dupla, o próximo passo é refinar o ponto pelo próprio áudio. **Nota da #504:** feito. A análise agora leva cada marca para onde o som da batida começa. O passo de 20 ms só sobra onde não há um ataque claro.
 - O cache pesa mais que o previsto no ADR 0004: 92 MB por música de 4 minutos, porque o arquivo é estéreo de 32 bits. Como o motor só solta os arquivos com o som parado, uma noite de música acumula cerca de 1,4 GB por hora. O limite precisa contar com isso. **Nota do PR 4:** a conta continua valendo por outro motivo. O motor já solta arquivos com o som tocando, mas as músicas que já tocaram seguem no projeto. As que foram trocadas antes de tocar não se acumulam mais.
 - Uma versão do app sem estes campos recusa o projeto novo, como já acontece com as curvas.
 

@@ -18,7 +18,7 @@ namespace
 {
 // Raise this when a change in the rules for beats, tempo, grid, key, energy or loudness changes any result, or when a
 // new version of a library does. The test "Changing a result requires a new cache version" fails until you do.
-#define DEEJAI_ANALYSIS_RULES "1"
+#define DEEJAI_ANALYSIS_RULES "2"
 
 // Ten hours of music take about 4 MB.
 constexpr std::uint64_t maxFileBytes = 64U << 20;
@@ -96,7 +96,7 @@ bool increasesWithin(const std::vector<std::int64_t> &samples, std::int64_t last
                                std::ranges::adjacent_find(samples, std::greater_equal{}) == samples.end());
 }
 
-// The tempo averages some of the intervals between beats, so it lies between the shortest and the longest.
+// The tempo comes from the intervals between most of the beats, so it lies about between the shortest and the longest.
 bool tempoFitsBeats(const BeatAnalysis &analysis, int sampleRate)
 {
     const auto &beats = analysis.beats;
@@ -109,9 +109,9 @@ bool tempoFitsBeats(const BeatAnalysis &analysis, int sampleRate)
         shortest = std::min(shortest, beats[i] - beats[i - 1]);
         longest = std::max(longest, beats[i] - beats[i - 1]);
     }
-    // Each beat was rounded to a sample.
+    // Only about, because it can leave out the few beats that are off the others.
     const double interval = 60.0 * sampleRate / analysis.bpm;
-    return interval >= static_cast<double>(shortest - 1) && interval <= static_cast<double>(longest + 1);
+    return interval >= 0.95 * static_cast<double>(shortest) && interval <= 1.05 * static_cast<double>(longest);
 }
 
 // One window every 500 ms from the start to the end of the audio.
@@ -131,7 +131,8 @@ bool energyCovers(const std::vector<EnergyPoint> &energy, std::int64_t durationS
 bool isPossible(const AudioAnalysis &analysis)
 {
     const auto &[sha256, sampleRate, durationSamples, beats, grid, keyEnergy, loudness] = analysis;
-    const auto last = lastModelFrame(durationSamples, sampleRate);
+    // A corrected hit can follow the last frame, and an unchanged frame can round past the end.
+    const auto last = std::max(durationSamples - 1, lastModelFrame(durationSamples, sampleRate));
     if (!increasesWithin(beats.beats, last) || !increasesWithin(beats.downbeats, last) ||
         !tempoFitsBeats(beats, sampleRate) || !energyCovers(keyEnergy.energy, durationSamples, sampleRate))
         return false;
