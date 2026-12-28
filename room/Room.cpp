@@ -3,6 +3,7 @@
 #include "Changes.h"
 #include "ClipTime.h"
 #include "Draft.h"
+#include "Mashups.h"
 #include "QueueChanges.h"
 #include "ShuffleOrder.h"
 #include "SongSound.h"
@@ -147,6 +148,8 @@ struct Room::Impl
         Notice notice;
         // Of the file to try again.
         std::string path;
+        // The mashup that it tells about.
+        std::optional<Mashups::End> mashup{};
     };
     struct Facts
     {
@@ -304,13 +307,22 @@ struct Room::Impl
     } ahead;
     Changes changes;
     std::optional<HistoryKey> historyKey;
-    std::optional<std::string> undoBlocked, redoBlocked;
+    // Where the history leads.
+    struct Way
+    {
+        // Why it cannot go there.
+        std::optional<std::string> blocked;
+        std::vector<QueueEntry> queue;
+    };
+    Way undoing, redoing;
+    // The last one, so that it goes first. The jobs that it stops then are still told to this object.
+    Mashups mashups;
 
     Impl(CommandBus &b, JobManager &j, Transport &t, const SongAnalyses &a, std::function<void()> c,
-         std::function<void()> p, Rhythm r, Ordering o, std::optional<std::size_t> limit)
+         std::function<void()> p, Rhythm r, Ordering o, std::optional<std::size_t> limit, MashupTools m)
         : bus(b), jobs(j), transport(t), analyses(a), changed(std::move(c)), progressed(std::move(p)),
           mixedAhead(limit), ordering(std::move(o)), draws(ordering.randomSeed.value_or(std::random_device{}())),
-          changes(std::move(r))
+          changes(std::move(r)), mashups(std::move(m), j, b)
     {
         // A mix that is opened keeps its order.
         for (const auto &entry : project().queue)
@@ -2080,6 +2092,8 @@ struct Room::Impl
 
     void jobChanged(const JobStatus &status)
     {
+        if (auto end = mashups.jobChanged(status))
+            tellMashup(*std::move(end));
         if (!status.finished())
         {
             if (status.id == reading.job)
@@ -2114,6 +2128,76 @@ struct Room::Impl
         else if (status.error && wanted)
             leaveOut(entry, *status.error);
         readNext();
+    }
+
+    // Mashups (RF-40).
+
+    // The songs that the lists show, which are the ones to choose from.
+    std::vector<Mashups::Song> songsForMashup(const Held &held) const
+    {
+        const auto hidden = hiddenEntries(project().queue, held);
+        std::vector<Mashups::Song> songs;
+        for (const auto &entry : project().queue)
+            if (const auto *media = contains(hidden, entry.id) ? nullptr : mediaOf(entry, project()))
+                if (auto analysis = changes.analysisOf(media->id))
+                    songs.push_back({entry.id, media->id, std::move(analysis)});
+        return songs;
+    }
+    // One of them, or why it cannot be in a mashup now.
+    std::variant<Mashups::Song, CommandError> songForMashup(const Id &id) const
+    {
+        const auto entry = std::ranges::find(project().queue, id, &QueueEntry::id);
+        if (entry == project().queue.end())
+            return CommandError{ErrorCode::NotFound, kNotInQueue};
+        const auto name = describeEntry(*entry).name;
+        const auto *media = mediaOf(*entry, project());
+        if (!media)
+            return refused("“" + name + "” ainda está sendo lida. Tente de novo daqui a pouco.");
+        auto analysis = changes.analysisOf(media->id);
+        if (analysis)
+            return Mashups::Song{entry->id, media->id, std::move(analysis), media->path, name};
+        if (analyses.read(media->id, std::nullopt).state == SongAnalyses::State::Failed)
+            return refused("Não conseguimos analisar “" + name + "”, então ela não pode entrar em um mashup.");
+        return refused("“" + name + "” ainda está sendo analisada. Tente de novo daqui a pouco.");
+    }
+    std::optional<CommandError> makeMashup(const Id &voice, const Id &base)
+    {
+        auto voiceSong = songForMashup(voice), baseSong = songForMashup(base);
+        for (const auto *song : {&voiceSong, &baseSong})
+            if (const auto *error = std::get_if<CommandError>(song))
+                return *error;
+        auto recipe =
+            Mashups::match(std::get<Mashups::Song>(std::move(voiceSong)), std::get<Mashups::Song>(std::move(baseSong)));
+        if (auto *error = std::get_if<CommandError>(&recipe))
+            return std::move(*error);
+        return startMashup(std::get<Mashups::Recipe>(std::move(recipe)));
+    }
+    std::optional<CommandError> startMashup(Mashups::Recipe recipe)
+    {
+        // Songs may still fill it before the new one is ready, which then enters anyway.
+        if (auto full = whyFull(project().queue, held(moment())))
+            return refused(*std::move(full));
+        if (auto error = mashups.make(std::move(recipe)))
+            return error;
+        forgetMashupNotices();
+        return {};
+    }
+    void retryMashup(const Mashups::Recipe &recipe)
+    {
+        if (auto error = startMashup(recipe))
+            tellMashup({Notice::Tone::Error, std::move(error->message), {}, recipe});
+    }
+    // Only about the last one.
+    void tellMashup(Mashups::End end)
+    {
+        forgetMashupNotices();
+        show(end.tone, end.text);
+        notices.back().notice.canRetry = end.again.has_value();
+        notices.back().mashup = std::move(end);
+    }
+    void forgetMashupNotices()
+    {
+        std::erase_if(notices, [](const Shown &shown) { return shown.mashup.has_value(); });
     }
 
     // Undo and redo.
@@ -2366,22 +2450,28 @@ struct Room::Impl
         if (historyKey == key || bus.isNotifying())
             return;
         historyKey = key;
-        const auto look = [this](std::optional<std::string> &blocked, const std::string &verb) {
-            blocked = "Nada para " + verb;
-            return [this, &blocked, verb](const ProjectSnapshot &, const ProjectSnapshot &proposed) {
+        const auto look = [this](Way &way, const std::string &verb) {
+            way = {"Nada para " + verb, {}};
+            return [this, &way, verb](const ProjectSnapshot &, const ProjectSnapshot &proposed) {
                 Plan plan;
                 // The changes of the mix of now are already built, and any other mix looks different anyway.
                 auto decision = decide(proposed, verb, plan, 0);
                 if (!decision.skip)
-                    blocked = std::exchange(decision.refusal, "Only looking");
+                    way = {std::exchange(decision.refusal, "Only looking"), std::move(plan.queue)};
                 return decision;
             };
         };
-        const auto back = look(undoBlocked, "desfazer."), forward = look(redoBlocked, "refazer.");
+        const auto back = look(undoing, "desfazer."), forward = look(redoing, "refazer.");
         if (bus.canUndo())
             bus.undo(back);
         if (bus.canRedo())
             bus.redo(forward);
+    }
+    // Whether all that an undo does to the queue is to take this song out.
+    bool isNextUndo(const Id &song) const
+    {
+        return !undoing.blocked && isQueued(song) && !contains(undoing.queue, song, &QueueEntry::id) &&
+               undoing.queue.size() + 1 == project().queue.size();
     }
 
     // Changing songs when the person asks.
@@ -2728,8 +2818,8 @@ struct Room::Impl
         now.blocked.play = cannotPlay();
         now.blocked.next = cannotSkip(when);
         lookAtHistory(when);
-        now.blocked.undo = undoBlocked;
-        now.blocked.redo = redoBlocked;
+        now.blocked.undo = undoing.blocked;
+        now.blocked.redo = redoing.blocked;
         const auto untouchable = held(when);
         if (!mix.songs.empty())
         {
@@ -2788,17 +2878,27 @@ struct Room::Impl
         }
         now.orderWaitsForEditor = orderWaits;
         now.editor = editorNow(when);
+        if (mashups.isChoosing())
+            mashups.offer(songsForMashup(untouchable));
+        now.mashup = mashups.state();
+        // The mashup that it tells about is no longer there.
+        std::erase_if(notices, [this](const Shown &shown) {
+            return shown.mashup && !shown.mashup->entry.empty() && !isQueued(shown.mashup->entry);
+        });
         for (const auto &shown : notices)
+        {
             now.notices.push_back(shown.notice);
+            now.notices.back().canUndo = shown.mashup && isNextUndo(shown.mashup->entry);
+        }
         return now;
     }
 };
 
 Room::Room(CommandBus &bus, JobManager &jobs, Transport &transport, const SongAnalyses &analyses,
            std::function<void()> changed, std::function<void()> progressed, Rhythm rhythm, Ordering ordering,
-           std::optional<std::size_t> mixedAhead, MashupTools)
+           std::optional<std::size_t> mixedAhead, MashupTools mashups)
     : impl_(std::make_unique<Impl>(bus, jobs, transport, analyses, std::move(changed), std::move(progressed),
-                                   std::move(rhythm), std::move(ordering), mixedAhead))
+                                   std::move(rhythm), std::move(ordering), mixedAhead, std::move(mashups)))
 {
 }
 Room::~Room() = default;
@@ -2905,9 +3005,12 @@ void Room::retryNotice(const Id &notice)
     const auto shown = std::ranges::find(impl_->notices, notice, [](const auto &item) { return item.notice.id; });
     if (shown == impl_->notices.end() || !shown->notice.canRetry)
         return;
-    const auto path = shown->path;
+    const auto again = std::move(*shown);
     impl_->notices.erase(shown);
-    add({path});
+    if (again.mashup)
+        impl_->retryMashup(again.mashup->again.value());
+    else
+        add({again.path});
 }
 void Room::dismissNotice(const Id &notice)
 {
@@ -2951,18 +3054,18 @@ std::optional<CommandError> Room::setShuffle(bool on)
     return impl_->setShuffle(on);
 }
 
-// The acceptance tests of #484 come first. The Sala makes no mashups yet.
 void Room::chooseMashup()
 {
+    impl_->mashups.choose();
 }
-
-std::optional<CommandError> Room::makeMashup(const Id &, const Id &)
+std::optional<CommandError> Room::makeMashup(const Id &voice, const Id &base)
 {
-    return CommandError{ErrorCode::InternalError, "A Sala ainda não faz mashups."};
+    return impl_->makeMashup(voice, base);
 }
-
 void Room::cancelMashup()
 {
+    if (auto end = impl_->mashups.cancel())
+        impl_->tellMashup(*std::move(end));
 }
 
 std::vector<Command> Room::shuffleDraft(const ProjectSnapshot &draft, bool on)

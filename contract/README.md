@@ -440,6 +440,7 @@ E durante o preparo:
 - **Fim:** `mashup` some e vem um aviso em `notices`. No de sucesso, `tone` é `success` e `undo` aparece em `actions` enquanto o pedido `undo` tirar da fila exatamente aquele mashup. Quem falha ou é cancelado oferece `retry`, que refaz o mesmo par e aproveita o que já foi separado. A exceção é a voz em que ninguém canta, porque o mesmo par daria no mesmo.
 - O mashup entra no fim da fila, com o lugar escolhido pela pessoa, em um passo do desfazer. Daí em diante é uma música como as outras.
 - O preparo continua se as duas músicas saírem da fila ou se o projeto for salvo. Trocar de projeto ou fechar o app o interrompe, e nada dele fica no disco.
+- Por baixo correm trabalhos comuns, `separate_stems` e `import_media`, que também aparecem em `jobChanged` e `listJobs`. Cancelar um deles para o mashup.
 - Por enquanto as três ações são só da pessoa: o mashup pelo chat é a #507.
 
 ### Editor de transição
