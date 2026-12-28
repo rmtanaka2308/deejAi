@@ -13,6 +13,7 @@
 #include "Room.h"
 #include "SessionFolder.h"
 #include "SongFiles.h"
+#include "StemModel.h"
 #include "StemSeparator.h"
 #include "WebPage.h"
 #include <cstdint>
@@ -83,7 +84,7 @@ class App : public juce::JUCEApplication, private juce::AsyncUpdater
     // What splits the songs of every project in voice and instruments (RF-21), asked for once. Without one,
     // `separate_stems` is refused.
     virtual std::shared_ptr<media::StemSeparator> createStemSeparator();
-    // Where the weights of the separator are. Of this computer, and never installed with the app (ADR 0015).
+    // Where the model of the separator goes. Of this computer, and never installed with the app (ADR 0015).
     virtual std::filesystem::path stemModelFolder() const;
     // Answers one request of the page. The answer may arrive later, while the file picker is open.
     virtual void answer(const std::string &request, std::function<void(const juce::String &)> done);
@@ -127,6 +128,7 @@ class App : public juce::JUCEApplication, private juce::AsyncUpdater
     void startPlayback();
     void startStretches();
     void startStems();
+    void startStemModel();
     void startJobManager();
     void startRoom();
     void startChat();
@@ -150,6 +152,8 @@ class App : public juce::JUCEApplication, private juce::AsyncUpdater
     // The open project. When it goes, it waits for a save that is still running.
     std::unique_ptr<ProjectSession> session = createSession();
     std::unique_ptr<ProjectSaver> saver;
+    // Of the app, because the model serves every project. Outlives the jobs that bring it.
+    std::unique_ptr<media::StemModel> stemModel;
     std::unique_ptr<JobManager> jobs;
     // Goes away after the engine, which has their files open, and before the jobs. Missing without the engine.
     std::unique_ptr<media::ProjectStretches> stretches;

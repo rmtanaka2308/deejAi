@@ -36,6 +36,10 @@ class Preferences
     bool orderWaits() const;
     void setOrderWaits(bool on);
 
+    // Whether the person accepted the terms of the model that separates songs. There is no way back from it.
+    bool stemModelAccepted() const;
+    void acceptStemModel();
+
     // Calls it now and after every change, until another one takes its place. An empty one only stops the calls.
     void applyVolumeTo(ApplyVolume apply);
 

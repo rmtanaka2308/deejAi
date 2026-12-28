@@ -97,13 +97,16 @@ TEST_CASE("A separation that cannot start does not take the stems of another son
     REQUIRE(fs::exists(voice));
     disk.fill();
     std::shared_ptr<void> held;
+    auto expected = StemErrorCode::SeparatorUnavailable;
     SECTION("Without the weights")
     {
         fs::remove(disk.weights);
+        expected = StemErrorCode::ModelMissing;
     }
     SECTION("With something else in the place of the weights")
     {
         std::ofstream(disk.weights) << "another";
+        expected = StemErrorCode::ModelMissing;
     }
     SECTION("Without the program")
     {
@@ -122,7 +125,9 @@ TEST_CASE("A separation that cannot start does not take the stems of another son
         REQUIRE(held.get() != INVALID_HANDLE_VALUE);
     }
 #endif
-    CHECK(disk.refusal() == StemErrorCode::SeparatorUnavailable);
+    CHECK(disk.refusal() == expected);
+    // Good weights stay, whatever else is wrong.
+    CHECK(fs::exists(disk.weights) == (expected != StemErrorCode::ModelMissing));
     CHECK(fs::exists(voice));
 }
 
@@ -131,5 +136,5 @@ TEST_CASE("Without the weights nobody is told to make room in the disk", "[separ
     Disk disk;
     fs::remove(disk.weights);
     disk.fill();
-    CHECK(disk.refusal() == StemErrorCode::SeparatorUnavailable);
+    CHECK(disk.refusal() == StemErrorCode::ModelMissing);
 }

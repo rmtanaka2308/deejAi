@@ -422,7 +422,7 @@ class SelfTest final : public deejai::App, private juce::Timer
             if (error["code"].toString() != "JobUnavailable" ||
                 error["message"].toString() !=
                     juce::String::fromUTF8(
-                        "A separação de voz e instrumentos ainda não está disponível neste computador."))
+                        "Falta baixar o modelo que separa a voz e os instrumentos. Baixe e tente de novo."))
                 return failOrder("without the model, the person reads: " + juce::JSON::toString(error, true));
             if (savedProject.getChildFile("stems").getNumberOfChildFiles(juce::File::findFilesAndDirectories) > 0)
                 return failOrder("a separation without the model left something in the project");

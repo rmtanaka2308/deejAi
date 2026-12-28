@@ -63,6 +63,8 @@ Code failureCode(SeparationErrorCode code)
     {
     case SeparationErrorCode::Unavailable:
         return Code::SeparatorUnavailable;
+    case SeparationErrorCode::ModelMissing:
+        return Code::ModelMissing;
     case SeparationErrorCode::WriteFailed:
         return Code::WriteFailed;
     case SeparationErrorCode::UnsupportedDisk:

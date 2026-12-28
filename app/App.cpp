@@ -167,9 +167,11 @@ void App::initialise(const juce::String &)
     preferences = std::make_unique<Preferences>(preferencesFile());
     ordering = std::make_unique<juce::ThreadPool>(
         juce::ThreadPoolOptions{}.withThreadName("Queue order").withNumberOfThreads(1));
+    startStemModel();
     separator = createStemSeparator();
     startJobManager();
     services.jobs = jobs.get();
+    services.stemModel = [this] { return stemModel->status(); };
     services.chooseMediaFile = [this](auto done) { chooseMediaFile(std::move(done)); };
     services.chooseSongs = [this](auto source, auto done) { chooseSongs(source, std::move(done)); };
     // They speak to the preferences, which stay from one project to the next and tell the engine that is open.
@@ -293,6 +295,7 @@ void App::shutdown()
     services.keepOrderWaits = nullptr;
     services.chatLayout = nullptr;
     services.keepChatLayout = nullptr;
+    services.stemModel = nullptr;
     services.project = nullptr;
     services.jobs = nullptr;
     // An answer from a picker that is still closing finds no session.
@@ -307,6 +310,7 @@ void App::shutdown()
     preferences.reset();
     // Waits for the running jobs to stop, so nothing can ask for another update afterwards.
     jobs.reset();
+    stemModel.reset();
     saver.reset();
     // Write a final unsaved copy if needed before draining the I/O queue (non-blocking enqueue; session.reset() waits).
     if (session != nullptr)
@@ -432,10 +436,8 @@ std::shared_ptr<media::StemSeparator> App::createStemSeparator()
 #else
     constexpr auto program = "deejai_separator";
 #endif
-    // The official weights (ADR 0015).
-    return std::make_shared<media::SeparatorProgram>(
-        toPath(besideProgram(program)), stemModelFolder() / "955717e8-8726e21a.th",
-        "8726e21a993978c7ba086d3872e7608d7d5bfca646ca4aca459ffda844faa8b4");
+    return std::make_shared<media::SeparatorProgram>(toPath(besideProgram(program)), stemModel->file(),
+                                                     media::officialStemModel().sha256);
 }
 
 std::filesystem::path App::stemModelFolder() const
@@ -593,6 +595,17 @@ void App::startStems()
     stems = std::make_unique<media::ProjectStems>(*jobs, bus(), std::move(options));
 }
 
+void App::startStemModel()
+{
+    media::StemModel::Options options;
+    options.folder = stemModelFolder();
+    options.node = media::detail::utf8ToPath(bundledBridge().nodeExecutable);
+    options.script = toPath(besideProgram("separator/download.mjs"));
+    options.accepted = preferences->stemModelAccepted();
+    options.keepAccepted = [this] { preferences->acceptStemModel(); };
+    stemModel = std::make_unique<media::StemModel>(std::move(options));
+}
+
 void App::startJobManager()
 {
     JobManager::Options options;
@@ -605,6 +618,8 @@ void App::startJobManager()
             return stretches->prepare(*stretch);
         if (const auto *stem = std::get_if<StemJob>(&request); stem && stems)
             return stems->prepare(*stem);
+        if (const auto *download = std::get_if<DownloadStemModelJob>(&request))
+            return stemModel->prepare(*download);
         if (const auto *test = std::get_if<SelfTestJob>(&request))
             return prepareSelfTestJob(*test);
         return JobError{ErrorCode::JobUnavailable, "job.kind", "Not offered by this session"};
@@ -612,6 +627,7 @@ void App::startJobManager()
     options.wake = [this] { triggerAsyncUpdate(); };
     options.onChange = [this](const JobStatus &status) {
         jobChanged(status);
+        stemModel->jobChanged(status);
         if (analyses != nullptr)
             analyses->jobChanged(status);
         if (stretches != nullptr)

@@ -326,6 +326,25 @@ Cada preparo é um trabalho `stretch_media`. Para saber o que está na fila, qua
 - Na recusa e em `failed`, `error.message` traz uma frase pronta para a pessoa. Mostre essa frase, porque a que vem só de `error.code` é geral demais. Os códigos em `failed` são `JobUnavailable` (falta algo ao separador neste computador), `MediaUnreadable` (o áudio não abre ou mudou), `MediaWriteFailed` (falta espaço, ou o disco do projeto não serve) e `InternalError` (faltou memória, ou outra falha).
 - Separar não edita o projeto: não muda a revisão, não entra no desfazer e não deixa nada por salvar. Trocar de projeto ou fechar o app cancela o que estiver em andamento.
 
+### O modelo da separação
+
+O separador precisa de um modelo de 84 MB, que é só para uso pessoal e de pesquisa ([ADR 0015](../docs/adr/0015-stems-com-demucs.md)). Ele não vem com o app: a pessoa aceita o aviso uma vez, e o app o baixa do endereço oficial para este computador. O projeto não guarda nada disso.
+
+`{"op":"readStemModel"}` responde com `stemModel`:
+
+```json
+{"state":"missing","accepted":false,"downloadBytes":84141911}
+```
+
+- `state` é `missing`, `downloading` (com o `jobId` do download) ou `ready`. Só com `ready` dá para separar uma música que nunca foi separada. Sem o modelo, `separate_stems` termina em `failed`, com a frase para a pessoa.
+- Antes de cada separação, o app confere o modelo inteiro. Se for outra coisa, ele o apaga e `state` volta a `missing`. Se o modelo está certo e a separação falha por outro motivo, `state` continua `ready`, porque baixar de novo não ajudaria.
+- Com `accepted` falso, mostre o aviso antes. Se a pessoa aceitar, envie `{"op":"startJob","job":{"kind":"download_stem_model","accepted":true}}`. O app guarda o aceite, e daí em diante o pedido vai sem `accepted`. Se ela recusar, não envie nada: o aviso volta na próxima vez.
+- Sem o aceite, o app recusa o download com `JobUnavailable` e não acessa a internet.
+- O progresso, o fim e o cancelamento são os de todo trabalho. Pedir de novo durante o download devolve o mesmo `jobId`. Para tentar de novo depois de um erro ou de um cancelamento, repita o pedido.
+- O arquivo só vale depois de conferidos o tamanho e o SHA-256. Em `failed`, mostre `error.message`, que diz o que fazer.
+
+Na tela, `prepareStemModel` (`ui/stemModel.ts`) faz essa sequência e abre o aviso (`StemModelQuestion`) quando é preciso. Chame antes de `separate_stems`.
+
 ## Transporte
 
 Tocar, pausar, parar e saltar não mudam o projeto: não passam pelo barramento nem entram no desfazer. São operações próprias, como os trabalhos, e cada resposta traz `transport` com o estado (`stopped`, `playing` ou `paused`), a próxima amostra a tocar (`sample`, em amostras do projeto), a taxa do projeto (`sampleRate`) e `output`.

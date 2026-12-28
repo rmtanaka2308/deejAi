@@ -12,7 +12,8 @@ namespace
 {
 constexpr auto volumeKey = "volumeDb", mutedKey = "muted", agentKey = "chatAgent", askFirstKey = "chatAskFirst",
                claudeName = "claude", codexName = "codex", orderWaitsKey = "queueWaitsForEditor",
-               placeKey = "chatPlace", heightKey = "chatHeight", widthKey = "chatWidth", sideName = "side";
+               placeKey = "chatPlace", heightKey = "chatHeight", widthKey = "chatWidth", sideName = "side",
+               stemModelKey = "stemModelAccepted";
 
 // Where the choice of each agent is kept.
 struct ModelKeys
@@ -161,5 +162,15 @@ void Preferences::applyVolume() const
 {
     if (apply)
         apply(volumeDb(), muted());
+}
+
+bool Preferences::stemModelAccepted() const
+{
+    return properties.getBoolValue(stemModelKey);
+}
+
+void Preferences::acceptStemModel()
+{
+    properties.setValue(stemModelKey, true);
 }
 } // namespace deejai

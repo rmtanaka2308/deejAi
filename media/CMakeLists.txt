@@ -10,6 +10,7 @@ add_library(deejai_media STATIC
     BeatAttacks.cpp
     BeatGrid.cpp
     CacheFiles.cpp
+    ChildProgram.cpp
     FlacWriter.cpp
     KeyEnergyAnalysis.cpp
     LogMel.cpp
@@ -20,6 +21,7 @@ add_library(deejai_media STATIC
     Sha256.cpp
     SeparatorProgram.cpp
     StemCache.cpp
+    StemModel.cpp
     StretchCache.cpp
     TimeStretch.cpp
     WavReader.cpp
@@ -119,6 +121,9 @@ if(BUILD_TESTING)
     # Alone, because it measures how long the program takes to end.
     set_tests_properties(media.separatorProgram PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
     add_test(NAME media.stems COMMAND media_tests "[stems]")
+    add_test(NAME media.download
+        COMMAND "${node_program}" --test "${CMAKE_CURRENT_SOURCE_DIR}/tests/download.test.mjs")
+    set_tests_properties(media.download PROPERTIES TIMEOUT 60)
     add_test(NAME media.mashup COMMAND media_tests "[mashup]")
     # Each in a process of its own, so memory freed by other tests cannot hide what this one uses.
     add_test(NAME media.stretchMemory COMMAND media_tests "[stretchMemory]")

@@ -6,6 +6,7 @@
 #include "ProjectControl.h"
 #include "RoomControl.h"
 #include "SongAnalyses.h"
+#include "StemModelStatus.h"
 #include "Transport.h"
 #include <cstdint>
 #include <functional>
@@ -69,6 +70,8 @@ struct BridgeServices
     // The place and the size of the chat, also of this computer. Without these, each page starts with the usual ones.
     std::function<ChatLayout()> chatLayout;
     std::function<void(const ChatLayout &)> keepChatLayout;
+    // The model that separates songs, in this computer. Without it, `readStemModel` is refused.
+    std::function<StemModelStatus()> stemModel;
     // Decides about each undo and redo that comes from outside. Without one, they always happen.
     HistoryReview reviewHistory;
 

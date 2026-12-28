@@ -34,13 +34,13 @@ function(deejai_add_app target name source page)
             "$<TARGET_FILE_DIR:${target}>/models/beat_this_final0.onnx" VERBATIM)
     # Apart from linking the app, so that changing only the separator also arrives there.
     set(folder "${CMAKE_CURRENT_BINARY_DIR}/${target}_artefacts/$<CONFIG>")
-    set(license "${PROJECT_SOURCE_DIR}/separator/model/LICENSE-demucs.txt")
+    set(files "${PROJECT_SOURCE_DIR}/separator/model/LICENSE-demucs.txt" "${PROJECT_SOURCE_DIR}/media/download.mjs")
     add_custom_command(OUTPUT "${folder}/deejai_separator${CMAKE_EXECUTABLE_SUFFIX}"
-            "${folder}/separator/LICENSE-demucs.txt"
+            "${folder}/separator/LICENSE-demucs.txt" "${folder}/separator/download.mjs"
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${folder}/separator"
         COMMAND "${CMAKE_COMMAND}" -E copy "$<TARGET_FILE:deejai_separator>" "${folder}"
-        COMMAND "${CMAKE_COMMAND}" -E copy "${license}" "${folder}/separator"
-        DEPENDS deejai_separator "${license}" VERBATIM)
+        COMMAND "${CMAKE_COMMAND}" -E copy ${files} "${folder}/separator"
+        DEPENDS deejai_separator ${files} VERBATIM)
     add_custom_target(${target}_separator DEPENDS "${folder}/deejai_separator${CMAKE_EXECUTABLE_SUFFIX}")
     add_dependencies(${target} ${target}_separator)
 endfunction()

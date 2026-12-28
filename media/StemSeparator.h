@@ -61,8 +61,10 @@ enum class SeparationStatus
 
 enum class SeparationErrorCode
 {
-    // Something it needs is not on this computer, such as the weights. Trying again does not help until it is.
+    // Something it needs is not on this computer, or cannot be opened. Bringing the model again does not help.
     Unavailable,
+    // Only the model is missing, or what was in its place was something else, and is gone.
+    ModelMissing,
     // An output could not be written, most likely because the disk is full.
     WriteFailed,
     // The disk of the outputs is of a kind that the separator cannot use. Making room in it does not help.

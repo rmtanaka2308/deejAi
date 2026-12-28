@@ -18,6 +18,7 @@ import { testRequeue, testRequeueDrag } from './testRequeue'
 import { testSaveQuestion } from './testSaveQuestion'
 import { testSetup } from './testSetup'
 import { testShuffle } from './testShuffle'
+import { testStemModelQuestion } from './testStemModelQuestion'
 import { testSuggestion } from './testSuggestion'
 import { testVersionQuestion } from './testVersionQuestion'
 import { testVolume } from './testVolume'
@@ -547,7 +548,7 @@ async function testRing(expect: Expect) {
 /** The self-test program asks for one part at a time, because a slow machine could not finish them all in time. */
 const parts = {
   queue: { bar: testBar, drag: testDrag, ring: testRing, played: testPlayed },
-  controls: { icons: testIcons, question: testSaveQuestion, recovery: testRecoveryQuestion, version: testVersionQuestion },
+  controls: { icons: testIcons, question: testSaveQuestion, recovery: testRecoveryQuestion, version: testVersionQuestion, stemModel: testStemModelQuestion },
   player: { panel: testPanel, volume: testVolume, shuffle: testShuffle, colors: testColors, bars: testBars, liveBars: testLiveBars, reading: testReading },
   change: { change: testChange, passage: testPassage, playNow: testPlayNow },
   editor: { suggestion: testSuggestion, editor: testEditor },

@@ -1343,7 +1343,7 @@ TEST_CASE("Every engine error, job state and job kind has a name in the contract
             status.error = JobError{static_cast<ErrorCode>(code), "", "message"};
             validate(parse(encodeJob(status)), definitions()["Job"]);
         }
-    for (int kind = 0; kind <= static_cast<int>(JobKind::SeparateStems); ++kind)
+    for (int kind = 0; kind <= static_cast<int>(JobKind::DownloadStemModel); ++kind)
     {
         status.kind = static_cast<JobKind>(kind);
         validate(parse(encodeJob(status)), definitions()["Job"]);
@@ -1445,6 +1445,12 @@ TEST_CASE("A session without analyses refuses to read them")
     rejected(bus, R"({"op":"readSpectrum","mediaId":"a","range":{"startSample":0,"endSample":1}})", "Unavailable",
              "op");
     rejected(bus, R"({"op":"readSpectrum","mediaId":"a"})", "MissingField", "range");
+}
+
+TEST_CASE("A session that cannot separate songs refuses to read the model")
+{
+    CommandBus bus;
+    rejected(bus, R"({"op":"readStemModel"})", "Unavailable", "op");
 }
 
 TEST_CASE("Transport requests reach the session without touching the project")
