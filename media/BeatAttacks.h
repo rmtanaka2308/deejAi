@@ -7,9 +7,8 @@
 
 namespace deejai::media::detail
 {
-// Moves the marks of the beat model, which come in steps of 20 ms, to where the sound close to each one starts. A mark
-// moves only when most of the marks around it have attacks that follow one steady beat. Without that, as in music
-// without drums or while the tempo changes, it stays where it is. See media/README.md for the rule.
+// Moves the 20 ms marks of the model to nearby attacks. A window can support either a steady beat or a common
+// delay relative to the original marks. The latter keeps the timing of a drummer. See media/README.md.
 // The marks are samples of the audio and must increase. The result has one for each of them, in the same order, and
 // also increases.
 std::vector<std::int64_t> moveToAttacks(std::span<const std::int64_t> marks, std::span<const float> mono,

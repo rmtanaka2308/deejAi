@@ -30,11 +30,12 @@ Biblioteca C++20 isolada (alvo `deejai_media`) que abre qualquer áudio ou víde
 O modelo marca as batidas em passos de 20 ms. Quando a batida dura um número inteiro de passos, como a 100, 120, 125 ou 150 BPM, todas as marcas erram para o mesmo lado, e nenhuma média corrige. Por isso, `analyzeBeats` leva cada marca para onde o som da batida começa:
 
 1. **Achar o ataque.** Até 40 ms antes ou depois da marca, procura o ponto em que o som mais cresce. Mede de dois jeitos: pelo volume e pelas mudanças bruscas da onda, que mostram o estalo do bumbo por baixo de uma nota grave.
-2. **Conferir com as vizinhas.** Olha 17 marcas por vez. Pelo menos 65% delas precisam ter um ataque a até 4 ms de uma batida regular. Essa batida sai de medianas, então alguns ataques errados não a puxam.
-3. **Mover.** A marca vai para o ataque dela. Se esse ataque for de outro som, como um chimbal adiantado, vai para a batida regular. Fica 1 ms antes, para que um corte ali não perca o começo do golpe.
-4. **Repetir.** As marcas que já andaram ajudam as vizinhas. Assim, um trecho em que o modelo erra por vários segundos se acerta das pontas para o meio.
+2. **Conferir com as vizinhas.** Olha até 17 marcas por vez. Para reconhecer uma batida regular, exige que pelo menos 8 marcas e 65% do trecho tenham um ataque a até 4 ms dela. A conta usa medianas para que alguns ataques errados não puxem a batida.
+3. **Distinguir o chimbal do bumbo.** Se só as mudanças bruscas da onda indicarem uma batida regular, soma o crescimento da potência do som em volta dos ataques. Compara os 20 ms anteriores e posteriores a cada ponto. Se o crescimento mais que dobra de 7 a 40 ms depois, descarta essa indicação. Um chimbal fraco sobre um grave contínuo pode dar um estalo antes do bumbo.
+4. **Mover e repetir.** A marca vai para o ataque dela ou para a batida regular quando outro som esconde o golpe. As marcas que já andaram ajudam as vizinhas. Assim, um trecho em que o modelo erra por vários segundos se acerta das pontas para o meio.
+5. **Conferir o atraso das marcas restantes.** Um baterista pode variar o tempo e o modelo ainda assim marcar cada golpe com o mesmo atraso. A análise compara os ataques com as marcas originais. Quando 65% do trecho tem ataques nítidos a até um passo de 20 ms da diferença mediana, procura o golpe individual perto dessa posição. Se só der para confirmar um deslocamento comum maior que um passo, aplica esse deslocamento quando as duas medidas do som o sustentam. Até uma caixa que toca em batidas alternadas pode ajudar, se a diferença se repetir em pelo menos 8 marcas com precisão de 1 ms. Esses ajustes não alimentam a busca de uma batida regular.
 
-**Na dúvida, a marca fica onde o modelo pôs.** É o que acontece sem bateria, onde o andamento muda, quando os dois jeitos de medir não concordam ou quando ela teria de andar mais de 80 ms. Um baterista não é puxado para uma batida de máquina: com ataques claros, cada marca vai para o golpe que ele tocou ou fica como estava.
+Uma marca corrigida fica 1 ms antes do ponto encontrado, para que o corte preserve o golpe. Na dúvida, ou se a correção exigisse mais de 80 ms, fica onde o modelo a pôs.
 
 O BPM da música sai de uma reta pelas batidas quando metade delas ou mais fica a até 5 ms dessa reta. Sem isso, é a média dos intervalos entre as batidas.
 
@@ -52,6 +53,7 @@ Limites:
 
 - **Ataque lento:** a marca fica alguns milissegundos depois do começo, onde o som já se destaca do resto.
 - **Dois sons de mesma força a até 30 ms um do outro**, como uma palma dupla: não dá para saber qual é a batida, e todas as marcas podem ir para o primeiro. Se ele for bem mais fraco, vale o segundo.
+- **Grave forte e chimbal adiantado.** Se o grave encobrir o ataque, parte das marcas pode ficar atrasada. Ao emendar com uma faixa corrigida, o desencontro pode aumentar mesmo que a transição seja aceita.
 - **Marcas a mais:** as que o modelo põe entre duas batidas continuam lá. Com muitas delas, o BPM também pode errar.
 - As constantes no começo de `BeatAttacks.cpp` só foram ajustadas com áudio gerado por código.
 
@@ -121,6 +123,8 @@ A conta é a da norma [ITU-R BS.1770-4](https://www.itu.int/rec/R-REC-BS.1770-4-
 - os valores forem possíveis: batidas em ordem e dentro da música, andamento compatível com elas, uma janela de energia a cada 500 ms, volume e pico dentro do que a medida pode dar, e grade igual à que `buildBeatGrid` calcula agora.
 
 Qualquer outro arquivo é ignorado, a análise é refeita e ele é substituído. Se não der para gravar, a análise vale e `cached` é `false`.
+
+A última marca pode estar depois do último passo de 20 ms se a correção encontrar um golpe até a última amostra. O cache também aceita o último passo do modelo quando a reamostragem arredonda a duração para cima.
 
 **Gravação.** O arquivo é escrito com nome temporário e troca de lugar com o antigo de uma vez (`AtomicTempFile::publishReplacing`), então ninguém lê um arquivo pela metade, nem de outro processo. Cancelar ou falhar apaga o temporário. O cancelamento é conferido pela última vez logo antes da troca.
 

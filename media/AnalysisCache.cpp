@@ -131,7 +131,8 @@ bool energyCovers(const std::vector<EnergyPoint> &energy, std::int64_t durationS
 bool isPossible(const AudioAnalysis &analysis)
 {
     const auto &[sha256, sampleRate, durationSamples, beats, grid, keyEnergy, loudness] = analysis;
-    const auto last = lastModelFrame(durationSamples, sampleRate);
+    // A corrected hit can follow the last frame, and an unchanged frame can round past the end.
+    const auto last = std::max(durationSamples - 1, lastModelFrame(durationSamples, sampleRate));
     if (!increasesWithin(beats.beats, last) || !increasesWithin(beats.downbeats, last) ||
         !tempoFitsBeats(beats, sampleRate) || !energyCovers(keyEnergy.energy, durationSamples, sampleRate))
         return false;
