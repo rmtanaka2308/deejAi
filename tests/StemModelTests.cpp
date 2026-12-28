@@ -93,6 +93,22 @@ void letRead(const fs::path &file, bool allowed)
 #endif
 }
 
+// Whether this process is reading the file right now.
+bool isOpen(const fs::path &file)
+{
+#if defined(_WIN32)
+    const HANDLE alone = ::CreateFileW(file.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (alone == INVALID_HANDLE_VALUE)
+        return true;
+    ::CloseHandle(alone);
+    return false;
+#else
+    std::error_code ignored;
+    return std::ranges::any_of(fs::directory_iterator("/proc/self/fd"),
+                               [&](const auto &open) { return fs::equivalent(open.path(), file, ignored); });
+#endif
+}
+
 // For the programs that the app starts, until the end of the test.
 class NodeOptions
 {
@@ -505,7 +521,11 @@ TEST_CASE("A model that got damaged, or half of one, is not taken for a good one
     std::ofstream(app.model->file(), std::ios::binary) << std::string(weights.size(), 'x');
     CHECK(app.failure(app.started(app.separate())) == noModel);
     CHECK(app.status()["state"].str() == "missing");
+    // They stay until there are others to put in their place, and the download does not take them for good ones.
+    CHECK(app.filesOfModel() == 1);
     CHECK(app.end(app.started(app.download(false)))["state"].str() == "done");
+    CHECK(server.requests == 2);
+    CHECK((read(app.model->file()) == weights));
     CHECK(app.end(app.started(app.separate()))["state"].str() == "done");
 }
 
@@ -524,6 +544,40 @@ TEST_CASE("A good model stays when the separator cannot work for another reason"
     // Not even who asks for it gets it twice.
     CHECK(app.end(app.started(app.download(false)))["state"].str() == "done");
     CHECK(server.requests == 1);
+}
+
+TEST_CASE("Good weights from another open app stay when they arrive while the wrong ones are checked", "[stemModel]")
+{
+    const Folder computer;
+    Server server;
+    App app(computer, server);
+    const auto file = app.model->file();
+    fs::create_directories(file.parent_path());
+    std::ofstream(file, std::ios::binary) << std::string(weights.size(), 'x');
+    media::detail::Sha256 hash;
+    hash.update(weights.data(), weights.size());
+    const media::SeparatorProgram separator(media::detail::utf8ToPath(DEEJAI_FALSE_SEPARATOR), file, hash.hexDigest(),
+                                            app.model->whenUnreadable());
+    // An antivirus may look at the new file first.
+    app.wait([&] { return !isOpen(file); });
+    bool arrived = false;
+    const auto problem = separator.missing([&] {
+        if (arrived || !isOpen(file))
+            return;
+        // The check goes on with the wrong ones, which only changed their name.
+        fs::rename(file, computer.path / "wrong.th");
+        std::ofstream(file, std::ios::binary) << weights;
+        arrived = true;
+    });
+    REQUIRE(arrived);
+    REQUIRE(problem);
+    CHECK(problem->code == media::SeparationErrorCode::ModelMissing);
+    CHECK((read(file) == weights));
+    // The download finds them and does not need the internet.
+    CHECK(app.status()["state"].str() == "missing");
+    CHECK(app.end(app.started(app.download(true)))["state"].str() == "done");
+    CHECK(app.status()["state"].str() == "ready");
+    CHECK(server.requests == 0);
 }
 
 TEST_CASE("Weights that can no longer be read are downloaded again", "[stemModel]")
