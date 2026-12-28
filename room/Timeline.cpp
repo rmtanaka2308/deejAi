@@ -243,7 +243,7 @@ void goOn(const Timeline &timeline, PlacedSong &from, PlacedSong &to, const Comm
           std::int64_t start, std::int64_t shared, const MusicEnd &musicEnd)
 {
     const auto since = sinceStart(from, common, start);
-    const auto entry = common.entry + std::llround(static_cast<double>(since) * common.ratio);
+    const std::int64_t entry = common.entry + std::llround(static_cast<double>(since) * common.ratio);
     // It may already be past where it would itself go on in another mashup. Then it plays all of its music.
     if (entry >= to.clip.lengthSamples)
         playAlone(timeline, to, musicStop(to, musicEnd));

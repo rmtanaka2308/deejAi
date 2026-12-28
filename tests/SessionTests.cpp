@@ -4417,16 +4417,16 @@ const std::string bridgeName = "Voz de Maré com a base de Lume";
 // Left out on both sides of the mashup, where in 5 ms one of its two parts comes in or goes out.
 constexpr int bridgeEdge = rate / 50;
 
+struct Steps
+{
+    double bpm = 120;
+    int beats = 80;
+    // Before this beat nobody sings, and that is the loudest part of the song.
+    int singsFrom = 0;
+    double volumeDb = 0;
+};
 struct Bridging : Mashing
 {
-    struct Steps
-    {
-        double bpm = 120;
-        int beats = 80;
-        // Before this beat nobody sings, and that is the loudest part of the song.
-        int singsFrom = 0;
-        double volumeDb = 0;
-    };
     // As they are in the files.
     std::map<std::string, Parts> sounds;
 
