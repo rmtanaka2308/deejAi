@@ -9,10 +9,13 @@
 #include <condition_variable>
 #include <deque>
 #include <exception>
+#include <functional>
 #include <iterator>
 #include <list>
+#include <memory>
 #include <mutex>
 #include <thread>
+#include <unordered_map>
 #include <utility>
 
 namespace deejai
@@ -86,6 +89,46 @@ struct QueuedJob
     double announced = -1.0;
 };
 
+// What runFirst() asked for.
+class Order
+{
+  public:
+    Order(const std::vector<Id> &ids, std::size_t needed) : size_(ids.size()), needed_(std::min(needed, ids.size()))
+    {
+        for (std::size_t i = 0; i < ids.size(); ++i)
+            places_.emplace(ids[i], i);
+    }
+    bool has(const Id &id) const
+    {
+        return places_.contains(id);
+    }
+    // The ones that are not in it come last.
+    std::size_t placeOf(const Id &id) const
+    {
+        const auto it = places_.find(id);
+        return it == places_.end() ? size_ : it->second;
+    }
+    bool isNeeded(const Id &id) const
+    {
+        return placeOf(id) < needed_;
+    }
+    void sort(std::deque<QueuedJob> &queue) const
+    {
+        const auto rank = [this](const QueuedJob &job) {
+            if (isNeeded(job.id))
+                return std::pair{0, placeOf(job.id)};
+            // Between them, those that someone asked for stay in the order in which they came.
+            return job.automatic ? std::pair{2, placeOf(job.id)} : std::pair{1, std::size_t(0)};
+        };
+        if (!std::ranges::is_sorted(queue, {}, rank))
+            std::ranges::stable_sort(queue, {}, rank);
+    }
+
+  private:
+    std::unordered_map<Id, std::size_t> places_;
+    std::size_t size_, needed_;
+};
+
 struct RunningJob
 {
     Id id;
@@ -140,6 +183,8 @@ struct JobManager::Impl
     std::mutex mutex;
     std::condition_variable queueChanged;
     std::array<std::deque<QueuedJob>, 4> queues;
+    // The latest one of each lane.
+    std::array<std::shared_ptr<const Order>, 4> orders;
     std::vector<RunningJob> running;
     std::vector<Message> inbox;
     bool wakePending = false;
@@ -252,12 +297,11 @@ struct JobManager::Impl
         std::erase_if(running, [&](const RunningJob &other) { return other.ticket == job.ticket; });
     }
 
-    // The first job that waits gets a thread now, if the first `needed` of these have it. Under the mutex.
-    void makeWay(Lane lane, const std::vector<Id> &ids, std::size_t needed)
+    // The first job that waits gets a thread now, if it is one of the needed ones. Under the mutex.
+    void makeWay(Lane lane, const Order &order)
     {
-        const auto place = [&](const Id &id) { return std::size_t(std::ranges::find(ids, id) - ids.begin()); };
         const auto &queue = queueOf(lane);
-        if (queue.empty() || place(queue.front().id) >= needed)
+        if (queue.empty() || !order.isNeeded(queue.front().id))
             return;
         std::size_t busy = 0;
         const RunningJob *last = nullptr;
@@ -269,7 +313,8 @@ struct JobManager::Impl
             if (job.ticket->shouldStop())
                 return;
             ++busy;
-            if (job.canStartOver && place(job.id) >= needed && (last == nullptr || place(job.id) > place(last->id)))
+            if (job.canStartOver && !order.isNeeded(job.id) &&
+                (last == nullptr || order.placeOf(job.id) > order.placeOf(last->id)))
                 last = &job;
         }
         if (busy >= threadsOf(lane) && last != nullptr)
@@ -288,9 +333,14 @@ struct JobManager::Impl
             if (!closing)
             {
                 auto &queue = queueOf(lane);
-                // Right behind the one that it gives way to, whoever asked for each of them.
                 if (job.ticket->givesWay.exchange(false))
-                    queue.insert(queue.empty() ? queue.end() : std::next(queue.begin()), std::move(job));
+                {
+                    // Only once, or a queue that never stops changing would never let it end.
+                    job.canStartOver = false;
+                    // Its thread may take another one before the next runFirst().
+                    queue.push_front(std::move(job));
+                    orders[static_cast<std::size_t>(lane)]->sort(queue);
+                }
                 else
                     enqueue(lane, std::move(job));
             }
@@ -606,12 +656,18 @@ JobManager::StartResult JobManager::start(JobDefinition definition)
 
 void JobManager::runFirst(const std::vector<Id> &ids, std::size_t needed)
 {
+    // Before the mutex, which the threads of the jobs wait for.
+    const auto order = std::make_shared<const Order>(ids, needed);
     const std::lock_guard lock(impl_->mutex);
     for (const auto lane : {Lane::Normal, Lane::Background, Lane::Urgent, Lane::Lengthy})
     {
-        std::ranges::stable_sort(impl_->queueOf(lane), {},
-                                 [&](const QueuedJob &job) { return std::ranges::find(ids, job.id); });
-        impl_->makeWay(lane, ids, std::min(needed, ids.size()));
+        auto &queue = impl_->queueOf(lane);
+        // Another list may have put the jobs of this lane in order.
+        if (std::ranges::none_of(queue, [&](const QueuedJob &job) { return order->has(job.id); }))
+            continue;
+        order->sort(queue);
+        impl_->orders[static_cast<std::size_t>(lane)] = order;
+        impl_->makeWay(lane, *order);
     }
 }
 

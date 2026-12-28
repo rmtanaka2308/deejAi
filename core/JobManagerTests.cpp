@@ -158,6 +158,19 @@ struct Fixture
         }
     }
 
+    // Until the body of the job, which counts its starts, really runs. One that is told to stop before that skips it,
+    // so being in the state Running is not enough. The body wakes nobody when it starts.
+    void waitStart(const Id &id, const std::atomic_int &starts, int count)
+    {
+        pumpUntil([&] { return status(id).state == JobState::Running; });
+        const auto deadline = std::chrono::steady_clock::now() + kTimeout;
+        while (starts < count)
+        {
+            REQUIRE(std::chrono::steady_clock::now() < deadline);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
+
     JobStatus finish(const Id &id)
     {
         pumpUntil([&] { return status(id).finished(); });
@@ -727,13 +740,15 @@ TEST_CASE("A job that can start over gives its thread to one that cannot wait, a
     Gate gate;
     std::vector<int> order;
     std::atomic_bool free = false;
-    std::atomic_int stops = 0;
+    std::atomic_int starts = 0, stops = 0;
     Fixture f(1);
     ReleaseGates releaseGates{&gate};
     const auto background = [&](int number) {
         auto definition = job([&, number](JobContext &context) -> JobOutcome {
-            order.push_back(number); // Only the background thread writes here.
+            // Only the background thread writes here, and the test reads it after the last one ended.
+            order.push_back(number);
             context.setProgress(0.5);
+            ++starts;
             while (!free && !context.cancelRequested())
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
             if (!context.cancelRequested())
@@ -749,10 +764,8 @@ TEST_CASE("A job that can start over gives its thread to one that cannot wait, a
     auto automatic = background(2);
     automatic.automatic = true;
     const auto second = f.start(automatic), third = f.start(background(3));
-    const auto waitRunning = [&](const Id &id) {
-        f.pumpUntil([&] { return f.status(id).state == JobState::Running; });
-    };
-    waitRunning(first);
+    const auto waitStart = [&](const Id &id, int count) { f.waitStart(id, starts, count); };
+    waitStart(first, 1);
 
     // The order alone stops nothing, and one that is needed too keeps its thread.
     f.jobs->runFirst({second, first});
@@ -762,7 +775,7 @@ TEST_CASE("A job that can start over gives its thread to one that cannot wait, a
     CHECK(stops == 0);
 
     f.jobs->runFirst({second, first}, 1);
-    waitRunning(second);
+    waitStart(second, 2);
     CHECK(f.status(first).state == JobState::Queued);
     CHECK(f.status(first).cancellable);
     CHECK(f.status(first).progress == 0.5);
@@ -771,7 +784,7 @@ TEST_CASE("A job that can start over gives its thread to one that cannot wait, a
     CHECK(f.jobs->cancel(first));
     CHECK(f.status(first).state == JobState::Cancelled);
     f.jobs->runFirst({third}, 1);
-    waitRunning(third);
+    waitStart(third, 3);
     free = true;
     CHECK(f.finish(third).state == JobState::Done);
     CHECK(f.finish(second).result == JobResult{SelfTestResult{2}});
@@ -790,6 +803,80 @@ TEST_CASE("A job that can start over gives its thread to one that cannot wait, a
     gate.release();
     CHECK(f.finish(kept).state == JobState::Done);
     CHECK(f.finish(waiting).state == JobState::Done);
+}
+
+TEST_CASE("A job gives way only once", "[jobs]")
+{
+    std::atomic_bool free = false;
+    std::atomic_int starts = 0, stops = 0;
+    Fixture f(1);
+    const auto background = [&] {
+        auto definition = job([&](JobContext &context) -> JobOutcome {
+            ++starts;
+            while (!free && !context.cancelRequested())
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            if (!context.cancelRequested())
+                return success();
+            ++stops;
+            return JobCancelled{};
+        });
+        definition.background = definition.automatic = definition.canStartOver = true;
+        return definition;
+    };
+    const auto first = f.start(background()), second = f.start(background());
+    const auto waitStart = [&](const Id &id, int count) { f.waitStart(id, starts, count); };
+    waitStart(first, 1);
+    f.jobs->runFirst({second, first}, 1);
+    waitStart(second, 2);
+    f.jobs->runFirst({first, second}, 1);
+    waitStart(first, 3);
+    CHECK(stops == 2);
+
+    f.jobs->runFirst({second, first}, 1);
+    std::this_thread::sleep_for(20ms);
+    CHECK(stops == 2);
+    CHECK(f.status(second).state == JobState::Queued);
+    // Someone still cancels it.
+    CHECK(f.jobs->cancel(first));
+    CHECK(f.finish(first).state == JobState::Cancelled);
+    waitStart(second, 4);
+    free = true;
+    CHECK(f.finish(second).state == JobState::Done);
+}
+
+TEST_CASE("Only what is needed goes ahead of what someone asked for", "[jobs]")
+{
+    Gate gate;
+    std::vector<int> order;
+    Fixture f(1);
+    ReleaseGates releaseGates{&gate};
+    const auto background = [&](int number, bool automatic) {
+        auto definition = job([&order, number](JobContext &) {
+            order.push_back(number); // Only the background thread writes here.
+            return success();
+        });
+        definition.background = true;
+        definition.automatic = automatic;
+        return definition;
+    };
+    auto holder = job([&gate](JobContext &) {
+        gate.arriveAndWait();
+        return success();
+    });
+    holder.background = true;
+    f.start(std::move(holder));
+    gate.waitArrival();
+    std::vector<Id> ids;
+    for (int number = 0; number < 6; ++number)
+        ids.push_back(f.start(background(number, number < 4)));
+
+    f.jobs->runFirst({ids[3], ids[2], ids[5], ids[1]}, 1);
+    // One that has nothing here changes nothing here.
+    f.jobs->runFirst({generateId()}, 1);
+    gate.release();
+    for (const auto &id : ids)
+        CHECK(f.finish(id).state == JobState::Done);
+    CHECK(order == std::vector{3, 4, 5, 2, 1, 0});
 }
 
 TEST_CASE("Lengthy jobs run one at a time and hold nothing else back", "[jobs]")

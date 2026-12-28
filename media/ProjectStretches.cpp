@@ -173,7 +173,8 @@ JobDefinition ProjectStretches::define(const Song &song, Entry &entry, bool auto
     JobDefinition job;
     job.kind = JobKind::StretchMedia;
     job.subject = JobSubject{song.first, song.second};
-    job.background = job.urgent = job.canStartOver = true;
+    job.background = job.urgent = true;
+    job.canStartOver = !entry.gaveWay;
     job.automatic = automatic;
     job.id = entry.jobId = generateId();
     entry.found = std::make_shared<File>();
@@ -294,6 +295,7 @@ void ProjectStretches::jobChanged(const JobStatus &status)
     if (it == songs_.end())
         return;
     auto &entry = it->second;
+    entry.gaveWay |= entry.running && status.state == JobState::Queued;
     entry.running = status.state == JobState::Running;
     entry.stopping = !status.cancellable;
     if (!status.finished())
@@ -305,6 +307,7 @@ void ProjectStretches::jobChanged(const JobStatus &status)
         entry.gaveUp = true;
         return;
     }
+    entry.gaveWay = false;
     entry.file = std::move(*found);
     changed_ = true;
 }

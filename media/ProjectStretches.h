@@ -56,7 +56,7 @@ class ProjectStretches final
     // speed is only prepared when two calls in a row find it in the project, so dragging it starts nothing. While songs
     // of the queue are being read or analyzed, their order and their speeds may still change, so only the ones that
     // play soon are prepared. The file of the next change waits for no other: one that is halfway gives way and starts
-    // over.
+    // over, once at most.
     void update(std::int64_t sample);
 
     // For PlaybackEngine::FindStretched. Answers from memory, and nothing while the song is not ready.
@@ -83,6 +83,9 @@ class ProjectStretches final
         // The preparation that is not finished. Its job writes to `found` before it ends.
         Id jobId;
         bool running = false;
+        // It already stopped once for another song, so it does not stop again until there is a file. Not even in a new
+        // job, when it left the cache's turn and came back.
+        bool gaveWay = false;
         // Someone cancelled it, and it did not stop yet.
         bool stopping = false;
         std::shared_ptr<File> found;

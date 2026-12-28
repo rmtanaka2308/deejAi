@@ -42,7 +42,8 @@ class ProjectAnalyses final : public SongAnalyses
     void jobChanged(const JobStatus &status);
     // What plays first is analyzed first (RF-30). Call it a few times per second, playing or not, with the next sample
     // to be heard. The analysis of a song that plays later gives way to the one of the next change of songs, once two
-    // calls in a row find the same next song, so moving songs around quickly throws no work away.
+    // calls in a row find the same next song, so moving songs around quickly throws no work away. Each one gives way
+    // only once, and one that someone asked for never does.
     void update(std::int64_t sample);
 
     Status read(const Id &mediaId, const std::optional<Range> &range) const override;
@@ -59,8 +60,6 @@ class ProjectAnalyses final : public SongAnalyses
         // How the last finished one ended.
         std::shared_ptr<const AudioAnalysis> analysis;
         std::optional<JobError> error;
-        // Someone asked for it, and it is not finished.
-        bool asked = false;
     };
     // A song of the queue. One that is not in the mix yet comes after all that is.
     struct Place

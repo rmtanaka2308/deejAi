@@ -133,8 +133,8 @@ JobDefinition ProjectAnalyses::define(const MediaItem &media, bool automatic)
     auto found = std::make_shared<AudioAnalysis>();
     JobDefinition job;
     job.kind = JobKind::AnalyzeMedia;
-    job.background = job.canStartOver = true;
-    job.automatic = automatic;
+    job.background = true;
+    job.automatic = job.canStartOver = automatic;
     job.id = generateId();
     // Every file that this leaves behind is a whole cache entry, so cancelling is fine at any moment.
     job.run = [found, mediaId = media.id, wav = files_.find(media.path),
@@ -155,7 +155,6 @@ JobDefinition ProjectAnalyses::define(const MediaItem &media, bool automatic)
     auto &song = songs_[media.id];
     const auto last = std::exchange(song.jobId, job.id);
     song.found = std::move(found);
-    song.asked = !automatic;
     // Nobody waits for it anymore, and it could hold the only thread of the analyses for seconds. Cancelling announces
     // the change, which may come back to jobChanged().
     if (!last.empty())
@@ -231,7 +230,7 @@ void ProjectAnalyses::readQueue()
 void ProjectAnalyses::update(std::int64_t sample)
 {
     readQueue();
-    std::vector<Id> needed, first, asked, rest;
+    std::vector<Id> needed, first, rest;
     bool isNextKnown = false;
     for (const auto &place : queue_)
     {
@@ -244,14 +243,10 @@ void ProjectAnalyses::update(std::int64_t sample)
         if (const auto song = songs_.find(place.mediaId); song != songs_.end() && !song->second.jobId.empty())
             (isNeeded ? first : rest).push_back(song->second.jobId);
     }
-    for (const auto &[mediaId, song] : songs_)
-        if (song.asked && !song.jobId.empty() && std::ranges::find(first, song.jobId) == first.end())
-            asked.push_back(song.jobId);
     const bool isSame = needed == needed_;
     needed_ = std::move(needed);
     const auto count = isSame ? first.size() : 0;
     // The first place of a job is the one that counts.
-    first.insert(first.end(), asked.begin(), asked.end());
     first.insert(first.end(), rest.begin(), rest.end());
     if (!first.empty())
         jobs_.runFirst(first, count);

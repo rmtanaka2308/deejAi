@@ -546,27 +546,89 @@ TEST_CASE("Changing the next song without end holds back no analysis without end
 
 TEST_CASE("Changing the next song without end holds back no file without end", "[readyMovingFile]")
 {
-    Sala sala;
-    sala.stretching.allowOnly({});
-    // The same speed for the last three, in any order.
-    sala.add({{"a", 120}, {"b", 121}, {"c", 121}, {"d", 121}});
-    sala.waitRead(4);
-    REQUIRE_FALSE(sala.room->play());
-    sala.waitFor("two files are being made",
-                 [&] { return sala.stretching.hasBegun("b") && sala.stretching.hasBegun("c"); });
+    // Without the Sala, because there a song that changes places changes its speed too, and that is another file.
+    Work stretching;
+    // Much more than the two steps between one change and the next.
+    stretching.takeSteps(20);
+    const auto folder = fs::temp_directory_path() / ("deejai-ready-" + generateId());
+    fs::create_directories(folder);
+    CommandBus bus;
+    std::unique_ptr<media::ProjectStretches> stretches;
+    JobManager::Options options;
+    options.onChange = [&](const JobStatus &status) {
+        if (stretches)
+            stretches->jobChanged(status);
+    };
+    JobManager jobs(bus, std::move(options));
+    media::ProjectStretches::Options preparing;
+    preparing.projectDirectory = folder;
+    preparing.stretch = [&](const media::StretchCacheOptions &request) {
+        media::StretchCacheResult result;
+        result.status = media::StretchStatus::Cancelled;
+        const auto name = request.sourcePath.stem().string();
+        if (stretching.run(name, request.isCancelled))
+        {
+            // One that is not there is made again.
+            const auto path = folder / (name + ".wav");
+            std::ofstream(path) << "ready";
+            result.status = media::StretchStatus::Ok;
+            result.file = std::make_shared<const media::CachedStretch>(media::CachedStretch{path, 1});
+        }
+        return result;
+    };
+    stretches = std::make_unique<media::ProjectStretches>(jobs, bus, std::move(preparing));
 
-    sala.stretching.takeSteps(8);
-    for (int i = 0; i < 200 && sala.stretching.ended().size() < 3; ++i)
+    // The first one plays at its own speed, and the others come after it, 10 s from each other.
+    const auto track = generateId();
+    REQUIRE(bus.execute(AddTrackCommand{track, "Songs"}).ok);
+    std::vector<Id> clips;
+    for (const std::string name : {"a", "b", "c", "d"})
     {
-        sala.moveToNext(sala.room->state().queue.back().song.name);
-        sala.stepTwice(sala.stretching);
+        const auto media = generateId(), clip = generateId();
+        REQUIRE(bus.execute(ImportMediaCommand{media, "media/" + name + ".wav", {}, rate}).ok);
+        REQUIRE(bus.execute(CreateClipCommand{clip, track, media, 20.0 * double(clips.size()), 0, rate, 0, 0,
+                                              name == "a" ? 1.0 : 1.01})
+                    .ok);
+        clips.push_back(clip);
     }
-    CHECK(sala.stretching.ended().size() == 3);
+    const auto turn = [&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        jobs.pump();
+        stretches->update(0);
+    };
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    while (!stretching.hasBegun("b") || !stretching.hasBegun("c"))
+    {
+        REQUIRE(std::chrono::steady_clock::now() < deadline);
+        turn();
+    }
+
+    for (int i = 0; i < 200 && stretching.ended().size() < 3; ++i)
+    {
+        // The last one is now the next.
+        std::rotate(clips.begin() + 1, clips.end() - 1, clips.end());
+        std::vector<Command> moves;
+        for (std::size_t place = 1; place < clips.size(); ++place)
+            moves.push_back(MoveClipCommand{clips[place], track, 20.0 * double(place)});
+        REQUIRE(bus.executeGroup("Move", moves).ok);
+        for (int step = 0; step < 2; ++step)
+        {
+            stretching.step();
+            turn();
+        }
+    }
+    // The queue never stopped changing.
+    auto ended = stretching.ended();
+    std::ranges::sort(ended);
+    CHECK(ended == std::vector<std::string>{"b", "c", "d"});
     for (const std::string name : {"b", "c", "d"})
     {
         INFO(name);
-        CHECK(sala.stretching.timesBegun(name) <= 2);
+        CHECK(stretching.timesBegun(name) <= 2);
     }
+    stretches.reset();
+    std::error_code ignored;
+    fs::remove_all(folder, ignored);
 }
 
 TEST_CASE("What someone asked for comes after the next change and before the songs that play later", "[readyAsked]")

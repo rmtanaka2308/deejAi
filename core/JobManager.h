@@ -228,7 +228,7 @@ struct JobDefinition
     // lengthy ones. What it returns ends the job. Without an answer, the same job goes back to waiting, now for `run`.
     std::function<std::optional<JobOutcome>(JobContext &)> tryFirst{};
     // For a job that loses nothing but time when it is stopped halfway. It gives way to one that cannot wait, and runs
-    // again later, from the start and with the same id. See runFirst().
+    // again later, from the start and with the same id. Only once: from then on nothing stops it. See runFirst().
     bool canStartOver = false;
     // Set it when the id must be known before the job starts. Generated when empty.
     Id id{};
@@ -277,9 +277,10 @@ class JobManager
     StartResult start(const JobRequest &request, bool automatic = false);
     StartResult start(JobDefinition definition);
 
-    // Those that are still waiting go to the front of their queue, in this order. The others are left as they are.
-    // The first `needed` ones do not even wait for a thread: when all the threads of their queue are busy, the job
-    // there that comes last in `ids`, or is not in it, gives way if it can start over. Never one of the needed ones.
+    // Puts those that are still waiting in this order. The first `needed` ones go ahead of everything in their queue,
+    // and the others stay behind what someone asked for. A queue that has none of them is left as it is. The needed
+    // ones do not even wait for a thread: when all the threads of their queue are busy, the job there that comes last
+    // in `ids`, or is not in it, gives way if it can start over. Never one of the needed ones.
     void runFirst(const std::vector<Id> &ids, std::size_t needed = 0);
 
     // A request only. Returns false for an unknown id; a finished job stays as it is.

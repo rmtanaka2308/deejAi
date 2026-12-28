@@ -120,7 +120,7 @@ SongAnalyses::Spectrum ProjectSpectra::read(const Id &mediaId, const SongAnalyse
             startNext();
         }
         // Whatever is being measured may still wait for imports, and this song waits for it.
-        jobs_.runFirst({running_.jobId});
+        jobs_.runFirst({running_.jobId}, 1);
         result.state = SongAnalyses::State::Pending;
         return result;
     }
