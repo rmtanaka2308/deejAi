@@ -205,7 +205,7 @@ export function announcement(before: RoomState, after: RoomState): string {
   if (turned) said.push(after.suggestionsOn ? 'Sugestões ativadas.' : suggestionsOff)
   const last = queueSuggestion(before), next = queueSuggestion(after)
   if (next && next.id !== last?.id)
-    said.push(`Sugestão para a próxima: ${next.song.name}. ${next.reason} ${longTransition(next.transition)}.`)
+    said.push(`Sugestão para a próxima: ${next.song.name}. ${next.reason} Transição: ${longTransition(next.transition)}.`)
   // An open editor only hides it.
   if (last && !after.suggestion && !turned) {
     const [first] = before.queue
@@ -215,7 +215,7 @@ export function announcement(before: RoomState, after: RoomState): string {
   }
   const { songId, suggestion } = after.editor ?? {}
   if (suggestion && suggestion.id !== before.editor?.suggestion?.id)
-    said.push(`Sugestão: ${longTransition(suggestion.transition)}. ${suggestion.reason}`,
+    said.push(`Sugestão de transição: ${longTransition(suggestion.transition)}. ${suggestion.reason}`,
       // Later the person may have changed something already, and then the keys do something else.
       ...songId === before.editor?.songId ? [] : ['Tab aceita e Esc dispensa.'])
   if (songId && songId === before.editor?.songId && before.editor.suggestion && !suggestion) said.push('Sugestão retirada.')

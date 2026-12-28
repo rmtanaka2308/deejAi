@@ -5,6 +5,7 @@ import { Action } from './Action'
 import { IconButton } from './IconButton'
 import { songColors } from './songColors'
 import type { MashupPair, MashupWork, RoomAction, Song } from './state'
+import { SuggestionKind } from './Suggestion'
 import { mashupOf, mashupStep } from './texts'
 
 type Act = { act: (action: RoomAction) => void }
@@ -65,6 +66,7 @@ export const MashupChoice = memo(function MashupChoice({ pairs, songs, act, say 
       const names = { voice: name(pair.voiceId), base: name(pair.baseId) }
       return <li key={pair.voiceId + pair.baseId} className={isChosen ? 'chosen' : undefined}>
         <div className="grow">
+          <SuggestionKind kind="mashup" />
           {(['voice', 'base'] as const).map(side => {
             const { name, icon: Icon } = sides[side]
             return <div className="part" key={side} style={{ color: color({ id: pair[`${side}Id`] }) }}><Icon />

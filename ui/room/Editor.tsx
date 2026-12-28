@@ -1,10 +1,11 @@
-import { Check, createLucideIcon, Sparkles, X } from 'lucide-react'
+import { Check, createLucideIcon, X } from 'lucide-react'
 import { useId, useLayoutEffect, useRef, useState, type MouseEvent } from 'react'
 import { IconButton } from './IconButton'
 import { Picture, room, start } from './Picture'
 import { Radios } from './Radios'
 import { applyDraft, changeType, closest, editKey } from './rules'
 import type { QueuedSong, RoomAction, RoomState, Transition, TransitionType } from './state'
+import { SuggestionKind } from './Suggestion'
 import { orderWaits, seconds, transitions, typeTip } from './texts'
 import { transitionIcons } from './TransitionIcons'
 
@@ -115,8 +116,8 @@ export function Editor({ editor, song, automaticOrder, act, say }: {
         onClick={() => act(applyDraft(editor, draft))} />
       <IconButton icon={X} name="Cancelar" className="icon framed" onClick={() => act({ type: 'cancelTransition' })} />
     </div>
-    {suggestion && Suggested && <div className="offer" role="group" aria-label="Sugestão">
-      <Sparkles className="accent" /><Suggested />
+    {suggestion && Suggested && <div className="offer" role="group" aria-label="Sugestão de transição">
+      <SuggestionKind kind="transition" /><Suggested />
       <div className="grow"><strong>{transitions[suggestion.transition.type].name}
         {suggestion.transition.seconds > 0 && ` · ${suggestion.transition.seconds} s`}</strong> <small>{suggestion.reason}</small></div>
       <IconButton icon={Check} name={'Aceitar' + (tabKey ? ' · Tab' : '')} tip="Aceitar a sugestão" {...answer('acceptSuggestion')}>
