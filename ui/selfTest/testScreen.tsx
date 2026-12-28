@@ -11,6 +11,7 @@ import { testEditor } from './testEditor'
 import { testModels } from './testModels'
 import { testIcons } from './testIcons'
 import { testMashup } from './testMashup'
+import { testMashupWork } from './testMashupWork'
 import { testColors, testPanel } from './testPanel'
 import { testPlayed } from './testPlayed'
 import { testPlayNow } from './testPlayNow'
@@ -564,7 +565,7 @@ const parts = {
   controls: { icons: testIcons, question: testSaveQuestion, recovery: testRecoveryQuestion, version: testVersionQuestion, stemModel: testStemModelQuestion },
   player: { panel: testPanel, volume: testVolume, shuffle: testShuffle, colors: testColors, bars: testBars, liveBars: testLiveBars, reading: testReading },
   change: { change: testChange, passage: testPassage, playNow: testPlayNow },
-  editor: { suggestion: testSuggestion, editor: testEditor, mashup: testMashup },
+  editor: { suggestion: testSuggestion, editor: testEditor, mashup: testMashup, mashupWork: testMashupWork },
   // The songs that go back to the queue are here only because this part has the most time left.
   chat: { ...testChat, ...testChatSize, ...testModels, requeue: testRequeue, requeueDrag: testRequeueDrag },
   setup: testSetup,
