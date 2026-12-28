@@ -124,7 +124,8 @@ endforeach()
 # test says so.
 add_executable(room_ready_tests RoomReadyTests.cpp)
 target_link_libraries(room_ready_tests PRIVATE room mix deejai_media deejai_juce_events_headless Catch2::Catch2WithMain)
-foreach(case IN ITEMS readyAnalysis readyFile readyOrder readyOnce readyKeeps)
+foreach(case IN ITEMS readyAnalysis readyFile readyOrder readyOnce readyKeeps
+             readyMovingAnalysis readyMovingFile readyAsked readyManual)
     add_test(NAME session.room.${case} COMMAND room_ready_tests "[${case}]")
     set_tests_properties(session.room.${case} PROPERTIES TIMEOUT 120)
 endforeach()

@@ -73,15 +73,17 @@ class Work
     // False when it was cancelled.
     bool run(const std::string &song, const std::function<bool()> &isCancelled)
     {
+        int start = 0;
         {
             const std::scoped_lock lock(mutex_);
             began_.push_back(song);
+            start = steps_;
         }
         while (!isCancelled())
         {
             {
                 const std::scoped_lock lock(mutex_);
-                if (!allowed_ || allowed_->contains(song))
+                if (length_ > 0 ? steps_ - start >= length_ : !allowed_ || allowed_->contains(song))
                 {
                     ended_.push_back(song);
                     return true;
@@ -100,6 +102,17 @@ class Work
     {
         const std::scoped_lock lock(mutex_);
         allowed_.reset();
+    }
+    // From now on every song takes this many steps in a row, whichever it is. All that run take each step together.
+    void takeSteps(int length)
+    {
+        const std::scoped_lock lock(mutex_);
+        length_ = length;
+    }
+    void step()
+    {
+        const std::scoped_lock lock(mutex_);
+        ++steps_;
     }
     bool hasBegun(const std::string &song) const
     {
@@ -121,6 +134,7 @@ class Work
     mutable std::mutex mutex_;
     std::optional<std::set<std::string>> allowed_;
     std::vector<std::string> began_, ended_;
+    int length_ = 0, steps_ = 0;
 };
 
 struct Sala
@@ -245,6 +259,23 @@ struct Sala
             work();
         room->update();
     }
+    void turns(int count)
+    {
+        for (int i = 0; i < count; ++i)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            turn();
+        }
+    }
+    // Two updates, which is what it takes to stop a job, with one step of the work in each.
+    void stepTwice(Work &work)
+    {
+        for (int i = 0; i < 2; ++i)
+        {
+            work.step();
+            turns(1);
+        }
+    }
     void waitFor(const std::string &what, const std::function<bool()> &condition)
     {
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
@@ -273,6 +304,13 @@ struct Sala
             return project.queue.size() == songs &&
                    std::ranges::all_of(project.queue, [](const QueueEntry &entry) { return entry.clipId.has_value(); });
         });
+    }
+    Id mediaOf(const std::string &name) const
+    {
+        const auto project = bus.snapshot();
+        const auto media = std::ranges::find(project.media, "media/" + name + ".wav", &MediaItem::path);
+        REQUIRE(media != project.media.end());
+        return media->id;
     }
     static std::string fileOf(const std::string &song, double speed)
     {
@@ -447,13 +485,6 @@ TEST_CASE("Moving songs around throws away no analysis that the next change stil
     sala.waitRead(kSongs.size());
     REQUIRE_FALSE(sala.room->play());
     sala.waitFor("the analysis of b runs", [&] { return sala.analyzing.hasBegun("b"); });
-    const auto turns = [&](int count) {
-        for (int i = 0; i < count; ++i)
-        {
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-            sala.turn();
-        }
-    };
 
     for (int i = 0; i < 10; ++i)
     {
@@ -465,7 +496,7 @@ TEST_CASE("Moving songs around throws away no analysis that the next change stil
         }
         sala.moveToNext(i % 2 == 0 ? "c" : "d");
         sala.moveToNext("b");
-        turns(10);
+        sala.turns(10);
     }
     // Nothing else began, and b goes on from where it was.
     for (const auto &[name, bpm] : kSongs)
@@ -476,7 +507,7 @@ TEST_CASE("Moving songs around throws away no analysis that the next change stil
     // One change that stays stops b once, and b runs again when its turn comes.
     sala.moveToNext("h");
     sala.waitFor("the analysis of h runs", [&] { return sala.analyzing.hasBegun("h"); });
-    turns(20);
+    sala.turns(20);
     CHECK(sala.analyzing.timesBegun("h") == 1);
     sala.analyzing.allowAll();
     sala.waitFor("every song was analyzed", [&] { return sala.analyzing.ended().size() == kSongs.size(); });
@@ -485,4 +516,124 @@ TEST_CASE("Moving songs around throws away no analysis that the next change stil
         INFO(name);
         CHECK(sala.analyzing.timesBegun(name) == (name == "b" ? 2 : 1));
     }
+}
+
+TEST_CASE("Changing the next song without end holds back no analysis without end", "[readyMovingAnalysis]")
+{
+    Sala sala;
+    sala.analyzing.allowOnly({"a"});
+    const std::vector<std::pair<std::string, double>> songs(kSongs.begin(), kSongs.begin() + 5);
+    sala.add(songs);
+    sala.waitRead(songs.size());
+    REQUIRE_FALSE(sala.room->play());
+    sala.waitFor("the analysis of b runs", [&] { return sala.analyzing.hasBegun("b"); });
+
+    // Each one is next for long enough to stop the other, and for much less than an analysis takes.
+    sala.analyzing.takeSteps(8);
+    for (int i = 0; i < 200 && sala.analyzing.ended().size() < songs.size(); ++i)
+    {
+        sala.moveToNext(i % 2 == 0 ? "c" : "b");
+        sala.stepTwice(sala.analyzing);
+    }
+    // The queue never stopped changing.
+    CHECK(sala.analyzing.ended().size() == songs.size());
+    for (const auto &[name, bpm] : songs)
+    {
+        INFO(name);
+        CHECK(sala.analyzing.timesBegun(name) <= 2);
+    }
+}
+
+TEST_CASE("Changing the next song without end holds back no file without end", "[readyMovingFile]")
+{
+    Sala sala;
+    sala.stretching.allowOnly({});
+    // The same speed for the last three, in any order.
+    sala.add({{"a", 120}, {"b", 121}, {"c", 121}, {"d", 121}});
+    sala.waitRead(4);
+    REQUIRE_FALSE(sala.room->play());
+    sala.waitFor("two files are being made",
+                 [&] { return sala.stretching.hasBegun("b") && sala.stretching.hasBegun("c"); });
+
+    sala.stretching.takeSteps(8);
+    for (int i = 0; i < 200 && sala.stretching.ended().size() < 3; ++i)
+    {
+        sala.moveToNext(sala.room->state().queue.back().song.name);
+        sala.stepTwice(sala.stretching);
+    }
+    CHECK(sala.stretching.ended().size() == 3);
+    for (const std::string name : {"b", "c", "d"})
+    {
+        INFO(name);
+        CHECK(sala.stretching.timesBegun(name) <= 2);
+    }
+}
+
+TEST_CASE("What someone asked for comes after the next change and before the songs that play later", "[readyAsked]")
+{
+    Sala sala;
+    sala.analyzing.allowOnly({"a"});
+    sala.add(kSongs);
+    sala.waitRead(kSongs.size());
+    REQUIRE_FALSE(sala.room->play());
+    sala.waitFor("the analysis of b runs", [&] { return sala.analyzing.hasBegun("b"); });
+
+    // As media::prepareMashupJob() starts a mashup.
+    JobDefinition mashup;
+    mashup.kind = JobKind::ImportMedia;
+    mashup.background = true;
+    mashup.run = [&](JobContext &context) -> JobOutcome {
+        sala.analyzing.run("mashup", [&] { return context.cancelRequested(); });
+        return JobCancelled{};
+    };
+    REQUIRE(std::holds_alternative<Id>(sala.jobs->start(std::move(mashup))));
+    // As media::ProjectStems looks for stems that are ready while another song is being separated.
+    JobDefinition stems;
+    stems.kind = JobKind::SeparateStems;
+    stems.lengthy = true;
+    stems.tryFirst = [&](JobContext &context) -> std::optional<JobOutcome> {
+        sala.analyzing.run("stems", [&] { return context.cancelRequested(); });
+        return JobCancelled{};
+    };
+    stems.run = [](JobContext &) -> JobOutcome { return JobCancelled{}; };
+    REQUIRE(std::holds_alternative<Id>(sala.jobs->start(std::move(stems))));
+    REQUIRE(std::holds_alternative<Id>(sala.jobs->start(AnalyzeJob{sala.mediaOf("g")})));
+
+    // The next change still comes first.
+    sala.moveToNext("h");
+    sala.waitFor("the analysis of h runs", [&] { return sala.analyzing.hasBegun("h"); });
+    sala.turns(10);
+    std::set<std::string> allowed{"a"};
+    std::vector<std::string> expected{"a"};
+    for (const std::string next : {"h", "mashup", "stems", "g", "b", "c", "d", "e", "f"})
+    {
+        INFO("Next: " << next);
+        allowed.insert(next);
+        expected.push_back(next);
+        sala.analyzing.allowOnly(allowed);
+        sala.waitFor("it ended", [&] { return sala.analyzing.ended().size() == expected.size(); });
+        CHECK(sala.analyzing.ended() == expected);
+        sala.turns(3);
+    }
+}
+
+TEST_CASE("An analysis that someone asked for is never stopped by another song", "[readyManual]")
+{
+    Sala sala;
+    sala.analyzing.allowOnly({"a"});
+    sala.add(kSongs);
+    sala.waitRead(kSongs.size());
+    REQUIRE_FALSE(sala.room->play());
+    sala.waitFor("the analysis of b runs", [&] { return sala.analyzing.hasBegun("b"); });
+    REQUIRE(std::holds_alternative<Id>(sala.jobs->start(AnalyzeJob{sala.mediaOf("g")})));
+    sala.analyzing.allowOnly({"a", "b"});
+    sala.waitFor("the analysis of g runs", [&] { return sala.analyzing.hasBegun("g"); });
+
+    sala.moveToNext("h");
+    sala.turns(20);
+    CHECK_FALSE(sala.analyzing.hasBegun("h"));
+    CHECK(sala.analyzing.timesBegun("g") == 1);
+    sala.analyzing.allowOnly({"a", "b", "g"});
+    sala.waitFor("the analysis of h runs", [&] { return sala.analyzing.hasBegun("h"); });
+    CHECK(sala.analyzing.ended() == std::vector<std::string>{"a", "b", "g"});
 }
