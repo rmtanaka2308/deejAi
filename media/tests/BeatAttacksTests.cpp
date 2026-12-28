@@ -154,6 +154,45 @@ TEST_CASE("A weaker sound close to the beat does not take its mark", "[beatAttac
     checkAtAttacks(moveToAttacks(marksOf(middle), audio.samples, 48000), beats);
 }
 
+TEST_CASE("A quiet early hat over sustained notes does not pull the kick forward", "[beatAttacks][attackDelay]")
+{
+    const double early = GENERATE(0.020, 0.030);
+    const bool bass = GENERATE(false, true);
+    CAPTURE(early, bass);
+    const auto beats = steadyBeats(120, 0.2505, 24);
+    Audio audio(24);
+    constexpr std::array roots{55.0, 43.65, 65.41, 49.0};
+    for (std::size_t i = 0; i < audio.samples.size(); ++i)
+    {
+        const double t = static_cast<double>(i) / audio.rate;
+        const double f = roots[static_cast<std::size_t>(std::max(0.0, t - beats.front()) / 2) % roots.size()];
+        const auto tone = [t](double hz) { return std::sin(tau * hz * t); };
+        audio.samples[i] += static_cast<float>(bass ? 0.2 * (tone(f) + 0.5 * tone(2 * f) + 0.25 * tone(3 * f))
+                                                    : 0.14 * (tone(110) + tone(164.8) + tone(220)));
+    }
+    Marks marks;
+    for (const double beat : beats)
+    {
+        audio.add(beat, [&](double t) {
+            return 0.5 * std::exp(-12 * t) * std::sin(tau * (50 * t + 2.5 * (1 - std::exp(-45 * t)))) +
+                   0.06 * std::exp(-350 * t) * between(audio.random, -1, 1);
+        });
+        // A hat 20 dB below the kick, with most of its energy at high frequencies.
+        double previous = 0;
+        audio.add(beat - early, [&](double t) {
+            const double next = between(audio.random, -1, 1);
+            const double high = next - previous;
+            previous = next;
+            return 0.05 * 0.6 * std::exp(-60 * t) * high;
+        });
+        marks.push_back(std::llround(beat * 50) * (audio.rate / 50));
+    }
+    const auto moved = moveToAttacks(marks, audio.samples, audio.rate);
+    // The nearest model frame is 9.5 ms late on every beat. Allow one sample for conversion to seconds.
+    for (const double error : errorsMs(moved, beats))
+        CHECK(std::abs(error) <= 9.5 + 1000.0 / audio.rate);
+}
+
 TEST_CASE("A beat marked late in every bar moves to its attack as the others do", "[beatAttacks]")
 {
     // The mark of the first beat of a bar can be out of reach of its attack. The beats around it still say where it is.

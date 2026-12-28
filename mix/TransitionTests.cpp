@@ -1,5 +1,6 @@
 // Acceptance tests of the math of a transition (F1-18). They know where every beat really is, so they judge the
 // plan by the beats that will sound, and not by the ones the analysis marked.
+#include "BeatAttacks.h"
 #include "CommandBus.h"
 #include "Transition.h"
 
@@ -120,6 +121,50 @@ double levelAt(const std::vector<deejai::AutomationPoint> &curve, double beat)
     return curve.back().value;
 }
 } // namespace
+
+TEST_CASE("Aligning electronic drums with a live drummer does not expose the model delay", "[transition][attackDelay]")
+{
+    const auto recording = [](bool live, bool correct) {
+        std::mt19937 random(504);
+        std::vector<double> times;
+        for (int i = 0; i < 64; ++i)
+            times.push_back(0.255 + i * 0.5 + (live ? 0.012 * (random() / 2147483648.0 - 1) : 0));
+
+        // The model marks both songs about 25 ms late, in steps of 20 ms.
+        auto delayed = times;
+        for (auto &time : delayed)
+            time += 0.025;
+        auto song = makeSong(delayed);
+        auto &analysis = song.analysis;
+        std::vector<float> samples(static_cast<std::size_t>(analysis.durationSamples));
+        for (std::size_t i = 0; i < times.size(); ++i)
+        {
+            song.beats[i] = times[i] * rate;
+            for (int j = 0; j < rate / 5; ++j)
+            {
+                const double t = static_cast<double>(j) / rate;
+                samples[static_cast<std::size_t>(std::llround(song.beats[i]) + j)] =
+                    static_cast<float>(std::exp(-20 * t) * std::sin(2 * std::numbers::pi * 150 * t));
+            }
+        }
+        if (correct)
+        {
+            auto &marks = analysis.beats;
+            marks.beats = deejai::media::detail::moveToAttacks(marks.beats, samples, rate);
+            for (std::size_t i = 0; i < marks.downbeats.size(); ++i)
+                marks.downbeats[i] = marks.beats[i * 4];
+            analysis.grid =
+                deejai::media::buildBeatGrid(marks, analysis.keyEnergy.energy, analysis.durationSamples, rate);
+        }
+        return song;
+    };
+    const auto heard = [&](bool correct) {
+        const auto machine = recording(false, correct), live = recording(true, correct);
+        return worstTrueErrorMs(machine, live, planned<AlignedTransition>(machine, live));
+    };
+    // The common delay largely cancels in the original plan. Allow one sample of rounding per song.
+    CHECK(heard(true) <= heard(false) + 2000.0 / rate);
+}
 
 TEST_CASE("The transition starts on a block of both songs and lines up their real beats", "[transition]")
 {
