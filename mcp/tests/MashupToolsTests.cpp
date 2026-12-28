@@ -494,11 +494,11 @@ TEST_CASE("Without the model that separates the songs, the AI hears what to tell
     Ai ai(desk);
     ai.model.state = StemModelStatus::State::Missing;
     CHECK(ai.refusal("make_mashup", ai.pair("Maré", "Lume")) ==
-          "Falta baixar o modelo que separa a voz e os instrumentos. Clique em Mashup, na Sala, para conferir os "
-          "termos e baixar. Depois, peça de novo.");
+          "Falta baixar o modelo que separa a voz e os instrumentos. Na Sala, abra Mashup, escolha a voz e a base e "
+          "clique em Aceitar mashup. Se aceitar o download, o preparo começa assim que ele terminar.");
     ai.model.state = StemModelStatus::State::Downloading;
     CHECK(ai.refusal("make_mashup", ai.pair("Maré", "Lume")) ==
-          "O modelo que separa a voz e os instrumentos ainda está sendo baixado. Tente de novo quando terminar.");
+          "O modelo que separa a voz e os instrumentos ainda está sendo baixado. Acompanhe o progresso na Sala.");
     // Finding the pairs does not need it.
     CHECK(pairsIn(ai.use("suggest_mashups")).size() == 2);
     CHECK(ai.tools.pending().empty());

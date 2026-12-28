@@ -26,10 +26,11 @@ constexpr auto kRequestOver = "O pedido já terminou, e nada foi feito.";
 constexpr auto kSongOrMedia =
     "Informe só um: songId, de uma música que já tocou, ou mediaId, de uma música do projeto.";
 constexpr auto kNotNow = "Não foi possível mudar a fila agora. Tente de novo.";
-constexpr auto kNoModel = "Falta baixar o modelo que separa a voz e os instrumentos. Clique em Mashup, na Sala, para "
-                          "conferir os termos e baixar. Depois, peça de novo.";
+constexpr auto kNoModel = "Falta baixar o modelo que separa a voz e os instrumentos. Na Sala, abra Mashup, escolha a "
+                          "voz e a base e clique em Aceitar mashup. Se aceitar o download, o preparo começa assim que "
+                          "ele terminar.";
 constexpr auto kModelComes =
-    "O modelo que separa a voz e os instrumentos ainda está sendo baixado. Tente de novo quando terminar.";
+    "O modelo que separa a voz e os instrumentos ainda está sendo baixado. Acompanhe o progresso na Sala.";
 constexpr auto kNoMashup = "Nenhum mashup está sendo feito.";
 constexpr auto kAtTheEnd = "when the request ends and its changes enter the project";
 
