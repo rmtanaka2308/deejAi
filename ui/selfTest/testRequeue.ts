@@ -131,6 +131,8 @@ export async function testRequeueDrag(expect: Expect) {
   /** Below the middle of a row, the song would go after it. */
   const upper = (element: Element): Point => ({ ...middle(element), y: middle(element).y - element.clientHeight / 4 })
   function take(from: Element, by?: By) {
+    // A short window may leave the card below the visible part of the list.
+    from.scrollIntoView({ block: 'nearest' })
     hand = middle(from)
     pointer('pointerdown', hand, by)
   }
@@ -195,12 +197,14 @@ export async function testRequeueDrag(expect: Expect) {
   // Where it cannot go.
   screen.show({ ...first, queue: queue.map((song, i) => i ? song : { ...song, blocked: 'A troca para esta música já vai começar.' }) })
   const late = 'Aqui a música já está tocando ou vai começar. Solte mais abaixo.', outside = 'Solte na fila, acima da linha.'
-  for (const [where, to, why] of [
-    ['the player', () => middle(screen.player), late], ['a song about to start', () => upper(rows()[0]), late],
-    ['the songs that played', () => middle(past()[1]), outside],
+  for (const [where, at, point, why] of [
+    ['the player', () => screen.player, middle, late], ['a song about to start', () => rows()[0], upper, late],
+    ['the songs that played', () => past()[1], middle, outside],
   ] as const) {
+    const target = at()
+    target.scrollIntoView({ block: 'nearest' })
     take(past()[0])
-    go(to())
+    go(point(target))
     await sees(why, 'over ' + where)
     const { cursor } = getComputedStyle(document.elementFromPoint(hand.x, hand.y)!)
     expect(cursor === 'not-allowed', `over ${where}, the mouse says no`, cursor)

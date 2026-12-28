@@ -222,7 +222,7 @@
   color: color-mix(in oklab, var(--text-secondary) 78%, var(--surface-base));
   animation: arrive var(--motion-settle);
 }
-.room .past .line .grow, .room .hand .line .grow { min-width: 0; }
+.room .past .line .grow { min-width: 0; }
 .room .past .number { color: color-mix(in oklab, var(--text-secondary) 72%, var(--surface-base)); }
 .room .past .icon { flex: none; }
 .room .past .icon:not([aria-disabled]) { color: inherit; }

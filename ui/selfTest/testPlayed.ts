@@ -160,8 +160,12 @@ export async function testPlayed(expect: Expect) {
   screen.close()
 
   // Each row reads the name of its song when it is drawn. The first of the queue is not counted: the player shows it too.
+  // The name is hidden from React's development build, which reads the props of what it logs.
   let drawn = 0
-  const watched = <T extends Song>(song: T, id: string): T => ({ ...song, id, get name() { ++drawn; return song.name } })
+  const hidden = <T extends Song>(song: T): T => Object.defineProperty({ ...song }, 'name',
+    { value: song.name, enumerable: false, configurable: true, writable: true })
+  const watched = <T extends Song>(song: T, id: string): T => Object.defineProperty({ ...song, id }, 'name',
+    { enumerable: false, configurable: true, get() { ++drawn; return song.name } })
   const hundred = Array.from({ length: 100 }, (_, i) => i)
   const queue = hundred.map(i => i ? watched(queued(songs[i % 4]), 'next-' + i) : queued({ ...songs[1], id: 'next-0' }))
   const played = hundred.map(i => watched(songs[i % 4], 'played-' + i))
@@ -170,7 +174,7 @@ export async function testPlayed(expect: Expect) {
   drawn = 0
   long.show({ playback: { ...long.state.playback!, position: 61 } })
   expect(!drawn, 'one more second of music draws no row again', drawn)
-  long.show({ queue: queue.map((song, i) => i === 50 ? { ...queued(songs[0]), id: song.id, ready: false, reading: { progress: 0.5 } } : song) })
+  long.show({ queue: queue.map((song, i) => i === 50 ? hidden({ ...queued(songs[0]), id: song.id, ready: false, reading: { progress: 0.5 } }) : song) })
   expect(!drawn, 'the reading of one song draws no other row', drawn)
   long.show({ played: [...played, songs[0]] })
   expect(!drawn, 'one more song that played draws no other row again', drawn)
