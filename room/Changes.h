@@ -12,6 +12,7 @@
 
 namespace deejai::room
 {
+struct PlacedSong;
 struct Timeline;
 
 // How each song leads into the next one on the beat. mix/ decides it, and the answers stay here: each one takes about
@@ -72,9 +73,10 @@ class Changes
     const Change *find(const mix::MixSong &from, const mix::MixSong &to, int sampleRate, double bpm,
                        const std::optional<std::int64_t> &leaves = {},
                        const std::optional<mix::TransitionWish> &wish = {});
-    // How long mix/ said that this change between two clips takes. Absent when it built none like it, as in a mix that
-    // was opened again.
-    std::optional<int> secondsOf(const Transition &record) const;
+    // How long mix/ said that the change between these two songs of a mix takes. The same two may have had others, as
+    // before an undo, with the same beats at another speed, so only the one that is there counts. Absent when it is
+    // none of the answers on the beat, as in a mix that was opened again.
+    std::optional<int> secondsOf(const PlacedSong &from, const PlacedSong &to) const;
     // The answers keep the analyses of their songs. When an undo brings a song back, it asks again.
     void forgetAllBut(const Timeline &timeline);
 

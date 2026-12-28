@@ -116,6 +116,8 @@ struct Guide
     // Without it the app chooses every change. The song that leaves early never asks: its change must come soon, and
     // the choice was made for the end of the song.
     ChoiceOf choice{};
+    // A preview needs only the songs whose entry is known. Playback still needs the whole mix.
+    bool knownOnly = false;
 };
 // The change into the first song that is not settled, when it can be on the beat.
 struct NextChange

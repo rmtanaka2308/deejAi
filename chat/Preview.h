@@ -23,9 +23,9 @@ struct Preview
     bool operator==(const Preview &) const = default;
 };
 
-// What these commands would do to `project`. Nothing when they do not fit in it.
+// What these commands would do to `project`, where `playing` plays now. Nothing when they do not fit in it.
 std::optional<Preview> previewOf(const ProjectSnapshot &project, const std::vector<Command> &commands,
-                                 const room::Held &held);
+                                 const room::Held &held, const room::PlannedTransitions &playing);
 
 // The songs with these places in the queue, by the names on the screen.
 std::vector<StartedSong> startedSongs(const ProjectSnapshot &project, const std::vector<Id> &songs);

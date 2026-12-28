@@ -138,6 +138,12 @@ class Room final : public Control
     // One change that no longer fits refuses the whole request.
     std::variant<std::vector<Command>, CommandError> assemble(const std::vector<Command> &commands,
                                                               const ProjectSnapshot &after);
+    // The transition into each song of the queue that a request with these `commands` leaves, by the id of the song.
+    // `asked` is that queue in the draft. Without commands they are the ones of State::queue. A song is absent when the
+    // app does not know its transition yet, never with the one of another pair. Changes nothing.
+    PlannedTransitions plannedTransitions(const std::vector<Command> &commands, const std::vector<QueueEntry> &asked);
+    // The same for the project as it is.
+    PlannedTransitions plannedTransitions();
     // For set_transition: a choice between a song and the one before it, in the queue as a request with these
     // `commands` leaves it. `asked` is that queue in the draft, which does not know what happened in the project since
     // the request began. Refused when the two no longer agree about this song. Changes nothing.
@@ -148,6 +154,8 @@ class Room final : public Control
         // None when it is what already plays there.
         std::vector<Command> commands{};
         ShownTransition transition{};
+        // What plays there without this choice. Absent when the app does not know it.
+        std::optional<PlannedTransition> before{};
         // What fits between the two, also with the error. Empty when nothing can change.
         std::map<TransitionType, TransitionEditor::Choice> choices{};
     };

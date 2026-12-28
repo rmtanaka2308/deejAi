@@ -79,6 +79,15 @@ const std::vector<std::pair<TransitionType, std::string>> kTypes{{TransitionType
                                                                  {TransitionType::BassSwap, "bassSwap"},
                                                                  {TransitionType::Fade, "fade"},
                                                                  {TransitionType::Cut, "cut"}};
+Object encoded(const room::PlannedTransition &planned)
+{
+    return {
+        {"type",
+         std::ranges::find(kTypes, planned.transition.type, &std::pair<TransitionType, std::string>::first)->second},
+        {"beats", planned.transition.beats},
+        {"seconds", planned.transition.seconds},
+        {"chosen", planned.chosen}};
+}
 // So that the agent can correct itself.
 std::string whatFits(const std::map<TransitionType, room::TransitionEditor::Choice> &choices)
 {
@@ -175,14 +184,21 @@ struct RoomTools::Impl
             song["bpm"] = *analysis.summary->bpm;
     }
 
-    Object queueOf(const Draft &draft) const
+    // `transitions` only for get_queue, because they take time that the edits do not have.
+    Object queueOf(const Draft &draft, const room::PlannedTransitions &transitions = {}) const
     {
-        const auto project = draft.snapshot();
+        // A request only changes the queue and its mode, and copying the rest would take most of the time of the tool.
+        const auto &project = draft.origin();
+        const auto entries = draft.queue();
+        bool isShuffled = project.queueShuffle;
+        for (const auto &command : draft.commands())
+            if (const auto *mode = std::get_if<SetQueueShuffleCommand>(&command))
+                isShuffled = mode->enabled;
         const auto held = services.room.held();
-        const auto hidden = room::hiddenEntries(project.queue, held);
+        const auto hidden = room::hiddenEntries(entries, held);
         Object queue;
         Array played, next;
-        for (const auto &entry : project.queue)
+        for (const auto &entry : entries)
         {
             if (std::ranges::find(hidden, entry.id) != hidden.end())
                 continue;
@@ -196,7 +212,11 @@ struct RoomTools::Impl
             const auto place =
                 std::size_t(std::ranges::find(held.songs, entry.id, &Held::Song::id) - held.songs.begin());
             if (place >= held.started)
+            {
+                if (const auto planned = transitions.find(entry.id); planned != transitions.end())
+                    song["transition"] = encoded(planned->second);
                 next.push_back(std::move(song));
+            }
             else if (place + 1 == held.started)
                 queue["current"] = std::move(song);
             else if (place < held.over)
@@ -206,7 +226,7 @@ struct RoomTools::Impl
         }
         queue["played"] = std::move(played);
         queue["next"] = std::move(next);
-        queue["shuffle"] = project.queueShuffle;
+        queue["shuffle"] = isShuffled;
         return queue;
     }
 
@@ -293,10 +313,14 @@ struct RoomTools::Impl
                 return refusal(kNotNow);
             keep({});
         }
-        return answer(Object{{"songId", song},
-                             {"transition", Object{{"type", arguments["type"]},
-                                                   {"beats", chosen.transition.beats},
-                                                   {"seconds", chosen.transition.seconds}}}});
+        Object result{{"songId", song},
+                      {"transition", Object{{"type", arguments["type"]},
+                                            {"beats", chosen.transition.beats},
+                                            {"seconds", chosen.transition.seconds}}},
+                      {"soundChanges", !chosen.commands.empty()}};
+        if (chosen.before)
+            result["before"] = encoded(*chosen.before);
+        return answer(result);
     }
 
     ToolResult undo(Draft &draft)
@@ -396,7 +420,8 @@ std::vector<Tool> RoomTools::tools()
     auto *impl = impl_.get();
     const auto nothing = inputWith({}, {});
     const auto media = [](const char *description) { return Object{{"type", "string"}, {"description", description}}; };
-    const std::string queue = " Answers with the queue as this request leaves it.";
+    const std::string queue = " Answers with the queue as this request leaves it, without the "
+                              "transitions, which only `get_queue` has.";
     const std::string waits =
         " Happens only when the request ends and enters the project, in the order of the calls. If one of them cannot "
         "happen then, the ones after it do not happen either.";
@@ -410,8 +435,13 @@ std::vector<Tool> RoomTools::tools()
         "playback) and `next`, in order. "
         "The `id` of a song is of its place in the queue, and "
         "`mediaId` of the file, which can be there twice. A song that is not `ready` is still being read, or could not "
-        "be. `blocked` says why it cannot be moved or removed. `shuffle` says whether the order is a drawn one.",
-        nothing, [impl](Draft &draft, const Json &) { return answer(impl->queueOf(draft)); }));
+        "be. `blocked` says why it cannot be moved or removed. `shuffle` says whether the order is a drawn one. In "
+        "`next`, `transition` is how the song before gives way to this one: `chosen` says whether someone chose it, or "
+        "else it is the automatic one. It is absent while the app does not know it.",
+        nothing, [impl](Draft &draft, const Json &) {
+            return answer(
+                impl->queueOf(draft, impl->services.room.plannedTransitions(draft.commands(), draft.queue())));
+        }));
     tools.push_back(
         impl->tool("list_media",
                    "The songs that the project has, also the ones that are not in the queue. Only these can "
@@ -483,7 +513,9 @@ std::vector<Tool> RoomTools::tools()
         impl->tool("set_transition",
                    "Changes how the song right before this one in the queue gives way to it. The two then "
                    "stay together in the automatic order. Say `beats` for every type but `cut`. When it does "
-                   "not fit, the answer says what does.",
+                   "not fit, the answer says what does. `before` is what there was right before this call, absent when "
+                   "the app does not know it. When `soundChanges` is false, that transition was already there "
+                   "and nothing changed: tell the person so, and never say that you applied it.",
                    transitionInput(),
                    [impl](Draft &draft, const Json &arguments) { return impl->setTransition(draft, arguments); }));
     tools.push_back(impl->tool("undo",

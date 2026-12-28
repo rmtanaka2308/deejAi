@@ -37,7 +37,7 @@ std::string bassOf(const Id &eq)
 
 auto findClip(auto &timeline, const Id &id)
 {
-    return std::ranges::find(timeline.songs, id, [](const PlacedSong &song) { return song.clip.id; });
+    return std::ranges::find(timeline.songs, id, [](const PlacedSong &song) -> const Id & { return song.clip.id; });
 }
 
 std::int64_t samples(double seconds, int sampleRate)
@@ -382,13 +382,15 @@ std::optional<NextChange> arrange(Timeline &timeline, std::size_t settled, const
     const auto speed = leaves && changes && changes->canPlay(songs[settled].clip.mediaId, songs[settled].clip.speed)
                            ? songs[settled].clip.speed
                            : 1;
-    for (auto i = settled; i < songs.size(); ++i)
+    const auto prepare = [&](PlacedSong &song) {
         if (changes)
-            playAlone(timeline, songs[i], musicStop(songs[i], musicEnd));
+            playAlone(timeline, song, musicStop(song, musicEnd));
         else
-            setLength(songs[i], musicLength(songs[i], musicEnd));
+            setLength(song, musicLength(song, musicEnd));
+    };
     if (settled == 0 && !songs.empty())
     {
+        prepare(songs.front());
         setStart(timeline, songs.front(), 0);
         songs.front().clip.fadeInBeats = 0;
     }
@@ -410,6 +412,7 @@ std::optional<NextChange> arrange(Timeline &timeline, std::size_t settled, const
     {
         auto &from = songs[i - 1];
         auto &to = songs[i];
+        prepare(to);
         const auto exit = i == settled ? leaves : std::nullopt;
         const bool falls = i == settled && guide.isFalling;
         const auto shortest = sharedSamples(timeline, from, to);
@@ -426,6 +429,13 @@ std::optional<NextChange> arrange(Timeline &timeline, std::size_t settled, const
                 entering.clip.speed = speed;
             change = changes->find(fromItsStart(from), entering, timeline.sampleRate, timeline.bpm,
                                    exit ? std::optional(*exit - from.start) : std::nullopt, wish);
+            // This pair and every speed after it may change on the next pass. Even a record from asBefore()
+            // could describe a different choice. Do not spend the rest of a preview building provisional songs.
+            if (guide.knownOnly && changes->unfinished())
+            {
+                songs.resize(i);
+                break;
+            }
         }
         auto pair = change                             ? onBeat(timeline, from, to, *change, *changes)
                     : changes && guide.before && !exit ? asBefore(timeline, from, to, *guide.before)
