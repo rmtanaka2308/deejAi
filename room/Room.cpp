@@ -225,7 +225,7 @@ struct Room::Impl
     // What follow() already brought up to date.
     std::optional<FollowKey> followed;
     std::vector<Shown> notices;
-    // The sound stopped only because the next file is still being read, so it comes back by itself.
+    // Playback reached the end while a song or mashup was still being prepared.
     bool waiting = false;
     // Says that, from when the last song starts to fall. Empty when there is nothing to say.
     Id waitingNotice;
@@ -2871,6 +2871,11 @@ struct Room::Impl
         return isReading() ? "A primeira música ainda está sendo lida." : "Coloque uma música na fila para tocar.";
     }
 
+    // Only a natural end waits for a mashup. After Pause, Play still starts the queue over (ADR 0010).
+    bool moreComing() const
+    {
+        return mashups.isMaking() || isReading() || hasUnmixedRead();
+    }
     void wait()
     {
         waiting = true;
@@ -2957,7 +2962,7 @@ struct Room::Impl
         {
             transport.pause();
             transport.seek(end);
-            if (isReading() || hasUnmixedRead())
+            if (moreComing())
                 wait();
         }
         if (waiting && moment().now < end)
@@ -2966,7 +2971,7 @@ struct Room::Impl
             if (const auto error = transport.play())
                 show(Notice::Tone::Warning, error->message);
         }
-        else if (waiting && (songs.empty() || (!isReading() && !hasUnmixedRead())))
+        else if (waiting && (songs.empty() || !moreComing()))
             stopWaiting();
         tellWaiting();
 
@@ -3088,6 +3093,11 @@ struct Room::Impl
         for (const auto &shown : notices)
         {
             now.notices.push_back(shown.notice);
+            // The reason can change during the same wait. Keep the notice the person can dismiss.
+            if (shown.notice.id == waitingNotice && mashups.isMaking())
+                now.notices.back().text = isReading()
+                                              ? "Lendo a próxima música e preparando o mashup. O som volta sozinho."
+                                              : "Preparando o mashup. O som volta sozinho.";
             now.notices.back().canUndo = shown.mashup && isNextUndo(shown.mashup->entry);
         }
         return now;

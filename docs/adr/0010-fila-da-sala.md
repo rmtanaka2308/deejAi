@@ -15,7 +15,7 @@ O que muda para quem usa:
 - Mudar o que vem depois não corta a música que está tocando.
 - Desfazer volta o que você fez, nunca só o que o app arrumou sozinho. De dez músicas adicionadas de uma vez, cada desfazer tira só a última que entrou.
 - Depois da última música, o app para. Uma música nova continua dali, e Tocar recomeça do início.
-- Se o som parar porque a próxima ainda estava sendo lida, ele volta sozinho.
+- Se a fila acabar enquanto o app lê a próxima música ou prepara um mashup, o som volta sozinho.
 
 ## O que o dono do projeto decidiu
 
@@ -28,6 +28,10 @@ Respostas de 2026-12-23. Ele aceitou o plano e mudou a primeira recomendação.
 | 3. Se o som parou porque a próxima ainda estava sendo lida, ele volta sozinho? | Sim |
 | 4. O que ainda não funciona aparece na tela? | Não. Ficam escondidos o menu Projeto, as sugestões e, até o PR 4, o texto “Ordem automática” |
 | 5. O app apaga as pastas de sessões antigas que não foram salvas? | Sim, ao abrir |
+
+**Decisão do dono do projeto em 28/12/2026 (#529).** Se a última música acabar enquanto o app prepara um mashup, a Sala avisa que o som volta sozinho. O mashup toca do começo assim que entra na fila. Se outra música ficar pronta antes, ela toca primeiro.
+
+Pausar antes ou durante a espera impede a retomada automática. Se o preparo falhar ou for cancelado pela tela ou pelo chat, o app só continua esperando se houver outra música a caminho. Quando a espera termina, o aviso some. Com o som parado no fim da fila, Tocar recomeça do início, mesmo que o mashup ainda esteja em preparo.
 
 ## Contexto
 

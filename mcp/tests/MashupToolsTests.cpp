@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <fstream>
 #include <map>
 #include <string>
 #include <utility>
@@ -414,6 +415,72 @@ TEST_CASE("The mashup that the AI cancels stops when the request ends, and leave
     CHECK(desk.bus.snapshot() == before);
     CHECK(desk.bus.revision() == revision);
     CHECK(desk.files() == files);
+}
+
+TEST_CASE("Cancelling a mashup from the chat ends the wait at the end of the queue", "[mashup_tools][mashupWait]")
+{
+    Desk desk;
+    desk.add("Maré");
+    desk.add("Lume");
+    desk.holdBuilding = true;
+    Ai ai(desk);
+    ai.use("make_mashup", ai.pair("Maré", "Lume"));
+    REQUIRE_FALSE(ai.apply().error);
+    desk.waitStep(Step::Building);
+    // Past the end of both 48-second songs, even without a transition.
+    desk.playAt(100);
+    REQUIRE(desk.clock.now.state != Transport::State::playing);
+    ai.ask();
+    ai.use("cancel_mashup");
+    desk.turns();
+    // The request has not been applied yet.
+    CHECK(desk.room->state().playback->state == Transport::State::playing);
+    CHECK(desk.room->state().notices.size() == 1);
+    REQUIRE_FALSE(ai.apply().error);
+    CHECK(desk.waitEnd().text == "Mashup cancelado");
+    CHECK(desk.room->state().notices.size() == 1);
+    CHECK(desk.room->state().playback->state != Transport::State::playing);
+    CHECK(desk.clock.now.state != Transport::State::playing);
+    CHECK(desk.names() == Names{"Maré", "Lume"});
+}
+
+TEST_CASE("When a finished mashup cannot be imported, only a pending song keeps the wait", "[mashup_tools][mashupWait]")
+{
+    const bool reading = GENERATE(false, true);
+    CAPTURE(reading);
+    Desk desk;
+    desk.add("Maré");
+    desk.add("Lume");
+    desk.holdBuilding = true;
+    Ai ai(desk);
+    ai.use("make_mashup", ai.pair("Maré", "Lume"));
+    REQUIRE_FALSE(ai.apply().error);
+    desk.waitStep(Step::Building);
+    desk.playAt(100);
+    if (reading)
+    {
+        desk.holdReading = true;
+        desk.addFile("Nova");
+        const auto notices = desk.room->state().notices;
+        REQUIRE(notices.size() == 1);
+        CHECK(notices.front().text.find("mashup") != std::string::npos);
+        CHECK(notices.front().text.find("música") != std::string::npos);
+    }
+    // The render writes to the cache, but the import cannot create the media directory.
+    REQUIRE(std::ofstream(desk.folder / "media").good());
+    desk.holdBuilding = false;
+    CHECK(desk.waitEnd().tone == room::Notice::Tone::Error);
+    const auto now = desk.room->state();
+    CHECK((now.playback->state == Transport::State::playing) == reading);
+    CHECK(desk.clock.now.state != Transport::State::playing);
+    REQUIRE(now.notices.size() == (reading ? 2 : 1));
+    if (reading)
+    {
+        CHECK(now.notices.front().text.find("mashup") == std::string::npos);
+        CHECK(now.notices.front().text.find("música") != std::string::npos);
+        desk.holdReading = false;
+        REQUIRE(desk.waitUntil([&] { return desk.clock.now.state == Transport::State::playing; }));
+    }
 }
 
 TEST_CASE("A pair that will not do comes back with the reason, for the AI to pass on, and nothing starts",
