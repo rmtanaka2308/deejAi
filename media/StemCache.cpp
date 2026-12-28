@@ -526,6 +526,9 @@ class Preparation
 
     std::shared_ptr<const CachedStems> make()
     {
+        // Before making room, or other songs would lose their stems for nothing.
+        if (const auto error = options_.separator->missing([this] { control_.poll(); }))
+            throw Failure{failureCode(error->code), error->message};
         requireSpace();
         const WorkFolder folder(folder_);
         const auto work = folder.path / "work";

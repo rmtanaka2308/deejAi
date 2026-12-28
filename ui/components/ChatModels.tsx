@@ -1,6 +1,7 @@
 import { Check, ChevronDown, ChevronUp, CircleX, CodeXml, LoaderCircle, Search, Sparkle, TriangleAlert, type LucideIcon } from 'lucide-react'
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject, type SyntheticEvent } from 'react'
 import { modelRows, type ModelRow } from '../chat/models'
+import { solutions, stateText, stepOf } from '../chat/setup'
 import type { ChatAct, ChatState } from '../chat/state'
 import { agentNames, effortNames, modelInUse, modelSpoken, problemText, usualModel } from '../chat/texts'
 import type { ChatAgentKind, ChatEffort } from '../contract.generated'
@@ -18,38 +19,48 @@ function AgentIcon({ agent }: { agent: ChatAgentKind }) {
   return <Icon className={'size-4 shrink-0 ' + look} />
 }
 
-type Props = { chat: ChatState, act: ChatAct, say: (text: string) => void }
+type Props = { chat: ChatState, act: ChatAct, say: (text: string) => void, openGuide: (agent: ChatAgentKind) => void }
 
 /** Shows the model and the effort of the next request, and opens the list to choose another. `listed` is whose models are in it. */
-export function ChatModels({ chat, act, say, listed, setListed }: Props & {
+export function ChatModels({ chat, act, say, listed, setListed, openGuide }: Props & {
   listed?: ChatAgentKind, setListed: (agent?: ChatAgentKind) => void
 }) {
   const opener = useRef<HTMLButtonElement>(null), search = useRef<HTMLInputElement>(null)
+  // The guide takes the focus while the list is still fading away.
+  const toGuide = useRef(false)
+  useLayoutEffect(() => { if (listed) toGuide.current = false }, [listed])
   /** What opened the list last. It goes on in sight while the list fades away, and who opens it again meanwhile gets a new one. */
   const [shown, setShown] = useState({ listed, first: listed, times: 0 })
   if (shown.listed !== listed) setShown({ listed, first: listed ?? shown.first, times: shown.times + Number(!!listed) })
   const current = chat.agents.find(({ agent }) => agent === chat.agent), { first, times } = shown
   // It may change without closing, as when a screen reader presses the button, and the popover only cares for the first focus.
   useEffect(() => { if (times > 1) search.current?.focus({ preventScroll: true }) }, [times])
-  if (!current) return null
-  const { agent, effort, modelProblem } = current
+  const agent = current?.agent ?? chat.agents[0]?.agent
+  if (!agent) return null
+  const { effort, modelProblem } = current ?? {}
+  const choose = 'Escolher modelo'
   return <Popover open={!!listed} onOpenChange={(open, { event }) => {
     // The button closes by itself what it opened.
     if (!open && !opener.current!.contains(event.target as Node)) setListed(undefined)
   }}>
     <Tooltip text="Modelo e esforço">
-      <button type="button" ref={opener} data-slot="chat-model" aria-haspopup="dialog" aria-expanded={!!listed} aria-label={modelSpoken(current)}
+      <button type="button" ref={opener} data-slot="chat-model" aria-haspopup="dialog" aria-expanded={!!listed} aria-label={current?.ready ? modelSpoken(current) : choose}
         onClick={() => setListed(listed ? undefined : agent)}
         className={'-ml-2 flex min-h-control min-w-0 max-w-full cursor-pointer items-center gap-2 rounded-sm px-2 text-foreground hover:bg-cli-surface '
           + '[transition:background-color_var(--motion-fast)] [&_svg]:size-4 [&_svg]:shrink-0 ' + (listed ? 'bg-cli-surface' : '')}>
         {modelProblem ? <TriangleAlert className="text-warning" /> : <AgentIcon agent={agent} />}
-        <span className="truncate">{modelInUse(current)?.name ?? usualModel}</span>
-        {effort && !modelProblem && <span className="shrink-0 text-cli-muted">{effortNames[effort]}</span>}
+        <span className="truncate">{current?.ready ? modelInUse(current)?.name ?? usualModel : choose}</span>
+        {current?.ready && effort && !modelProblem && <span className="shrink-0 text-cli-muted">{effortNames[effort]}</span>}
         <ChevronDown className="text-cli-muted" />
       </button>
     </Tooltip>
-    <PopoverContent anchor={opener} aria-label="Modelo e esforço" initialFocus={search} finalFocus={opener}>
-      {first && <ModelList key={times} chat={chat} act={act} say={say} first={first} search={search} close={() => setListed(undefined)} />}
+    <PopoverContent anchor={opener} aria-label="Modelo e esforço" initialFocus={search} finalFocus={() => toGuide.current ? false : opener.current}>
+      {first && <ModelList key={times} chat={chat} act={act} say={say} first={first} search={search} close={() => setListed(undefined)}
+        openGuide={agent => {
+          toGuide.current = true
+          setListed(undefined)
+          openGuide(agent)
+        }} />}
     </PopoverContent>
   </Popover>
 }
@@ -64,7 +75,7 @@ function Bars({ effort }: { effort: ChatEffort }) {
 }
 
 /** The three parts of the list. The arrows go from one to the other, and Tab goes around them. */
-function ModelList({ chat, act, say, first, search, close }: Props & {
+function ModelList({ chat, act, say, first, search, close, openGuide }: Props & {
   first: ChatAgentKind, search: RefObject<HTMLInputElement | null>, close: () => void
 }) {
   const { agents, agent: chosen, turns, refusal } = chat
@@ -80,6 +91,7 @@ function ModelList({ chat, act, say, first, search, close }: Props & {
   const id = useId()
 
   const searching = !!query.trim(), seen = agents.find(({ agent }) => agent === tab)!, away = !searching && !seen.ready
+  const solution = solutions[stepOf(seen)]
   const { rows, hasOld } = modelRows(chat, tab, query, withOld)
   const count = rows.length + Number(hasOld), active = Math.min(at, count - 1)
   const current = agents.find(({ agent }) => agent === chosen), isShown = !!wanted && wanted.agent === chosen && wanted.id === current?.model?.id
@@ -209,10 +221,15 @@ function ModelList({ chat, act, say, first, search, close }: Props & {
               setQuery(target.value)
               setAt(0)
             }} className="min-h-control w-full min-w-0 text-foreground outline-none placeholder:text-muted-foreground" /></label>
-        {away ? <div className="m-auto flex flex-col items-center gap-3 p-4">
-          {seen.problem ? <ChatLine icon={CircleX} look="text-destructive">{problemText(seen.problem)}</ChatLine>
-            : <ChatLine icon={LoaderCircle} look={spinning}>{`Verificando o ${agentNames[tab]}…`}</ChatLine>}
-          {seen.problem?.actions.includes('checkAgents') && <Button variant="outline" onClick={() => act({ kind: 'checkAgents' })}>Verificar de novo</Button>}
+        {away ? <div className="m-auto flex flex-col items-center gap-3 overflow-y-auto p-4">
+          {seen.problem?.code ? <>
+            <strong className="flex items-center gap-2 font-semibold"><AgentIcon agent={tab} />{agentNames[tab]}</strong>
+            <span className="text-muted-foreground">{stateText(seen)}</span>
+            {solution && <Button onClick={() => openGuide(tab)}>{solution}</Button>}
+          </> : seen.problem ? <>
+            <ChatLine icon={CircleX} look="text-destructive">{problemText(seen.problem)}</ChatLine>
+            {seen.problem.actions.includes('checkAgents') && <Button variant="outline" onClick={() => act({ kind: 'checkAgents' })}>Verificar de novo</Button>}
+          </> : <ChatLine icon={LoaderCircle} look={spinning}>{`Verificando o ${agentNames[tab]}…`}</ChatLine>}
         </div> : <div ref={list} id={id} role="listbox" aria-label="Modelos" className="min-h-0 flex-1 overflow-y-auto p-1">
           {rows.map((row, i) => <div key={row.agent + row.id + row.name} id={id + i} role="option" aria-selected={row.isChosen}
             // The search would lose the focus.

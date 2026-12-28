@@ -95,6 +95,13 @@ class StemSeparator
     // are ready can be used without the model.
     virtual SeparatorIdentity identity() const = 0;
 
+    // Why separate() could not even start, asked before anything is given up for it. May read the whole model, so it
+    // calls poll all along, which may throw to stop.
+    virtual std::optional<SeparationError> missing([[maybe_unused]] const std::function<void()> &poll) const
+    {
+        return {};
+    }
+
     // Takes minutes. Runs on a low-priority thread, never on the audio thread. The app runs one at a time.
     virtual SeparationResult separate(const SeparationRequest &request) = 0;
 };
