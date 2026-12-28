@@ -136,10 +136,13 @@ struct StemCacheResult
 //
 // Each part of a song is kept by itself, in <SHA-256 of the WAV>-<startSample>-<endSample>/, and leaves by itself. It
 // is never taken for the whole song. It only serves who wants something inside it.
+//
+// The person may keep files of their own in the same place. Only a folder that has one of these names and nothing else
+// than what the cache writes ever leaves, and only such folders count in the limit.
 StemCacheResult prepareStems(const StemCacheOptions &options);
 
 // The name of the folder in the cache with the stems of this WAV, which it reads whole. Numbers may follow it: those of
-// a part, and one more when an old folder holds the name, as in <name>-2 or <name>-<startSample>-<endSample>-2. Empty
-// when the WAV cannot be read. Never throws.
+// a part, and one more when an old folder holds the name, as in <name>-2 or <name>-<startSample>-<endSample>-2. See
+// readStemsFolderName(). Empty when the WAV cannot be read. Never throws.
 std::optional<std::string> stemsFolderOf(const std::filesystem::path &wav);
 } // namespace deejai::media

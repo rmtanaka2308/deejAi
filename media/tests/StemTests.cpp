@@ -1304,29 +1304,156 @@ TEST_CASE("A part in the folder of the whole song is not taken for it, and leave
     CHECK(folders == std::set{name, inUse.stems->files[0].parent_path().filename().string()});
 }
 
-TEST_CASE("A damaged whole song serves no part, and leaves when the part is ready", "[stems]")
+// The whole song takes minutes to separate, so only whoever asks for all of it may put another one in its place.
+TEST_CASE("A part that gets ready never takes the whole song out, even when it cannot use it", "[stems]")
 {
-    const ScopedTempDir temp("stems_part_damaged");
+    const ScopedTempDir temp("stems_part_whole");
     constexpr int rate = 44100;
     constexpr SampleRange part{rate, 2 * rate};
+    const auto wav = temp.path() / "song.wav", cache = temp.path() / "stems";
     const auto song = makeSong(rate, 2, 3 * rate, 440);
+    writePcmWavFile(wav, rate, 2, song, true);
     const auto separator = std::make_shared<FakeSeparator>();
-    // Each time in a project that was just opened, where nobody holds what the cache has.
-    const auto separate = [&](std::optional<SampleRange> asked) {
-        Session session(temp.path() / "project", separator);
-        const auto stems = session.separate(session.addSong(song, rate), asked);
-        CHECK(stems->part == asked);
-        checkStems(*stems, song, rate, 2, separator->volumes, sameRateTolerance);
-        return stems->files[0].parent_path();
+    // Runs once, after the last look at the cache and before the part that was separated goes there.
+    std::function<void()> meanwhile;
+    const auto watch = [&] {
+        if (meanwhile)
+            for (const auto &entry : fs::directory_iterator(cache))
+                if (detail::isTemporaryName(entry.path().filename().string()) &&
+                    fs::exists(entry.path() / "manifest.json") && !fs::exists(entry.path() / "work"))
+                {
+                    std::exchange(meanwhile, nullptr)();
+                    break;
+                }
+        return false;
     };
-    const auto whole = separate({});
-    fs::resize_file(whole / "bass.flac", 1000);
-    const auto folder = separate(part);
-    CHECK(separator->runs == 2);
-    // Or every part would read it again.
-    CHECK_FALSE(fs::exists(whole));
-    CHECK(separate(part) == folder);
-    CHECK(separator->runs == 2);
+    // Whether it was already there.
+    const auto prepare = [&](std::optional<SampleRange> asked) {
+        StemCacheOptions options{wav, cache, separator, noLimit, {}, watch};
+        options.part = asked;
+        const auto result = prepareStems(options);
+        INFO((result.error ? result.error->message : ""));
+        REQUIRE(result.stems);
+        CHECK(result.stems->part == asked);
+        checkStems(*result.stems, song, rate, 2, separator->volumes, sameRateTolerance);
+        return result.reused;
+    };
+    prepare({});
+    const auto whole = cache / referenceSha256(wav);
+    const auto good = filesIn(whole);
+
+    SECTION("Another program holds it for a moment")
+    {
+        const auto held = temp.path() / "held.json";
+        fs::rename(whole / "manifest.json", held);
+        meanwhile = [&] { fs::rename(held, whole / "manifest.json"); };
+        CHECK_FALSE(prepare(part));
+        CHECK_FALSE(meanwhile);
+        CHECK((filesIn(whole) == good));
+        CHECK(prepare({}));
+    }
+    SECTION("It is from another version of the model")
+    {
+        separator->version = "2";
+        CHECK_FALSE(prepare(part));
+        CHECK((filesIn(whole) == good));
+        separator->version = "1";
+        CHECK(prepare({}));
+    }
+    SECTION("It is damaged, and someone makes it again meanwhile")
+    {
+        fs::resize_file(whole / "vocals.flac", 1000);
+        meanwhile = [&] { CHECK_FALSE(prepare({})); };
+        CHECK_FALSE(prepare(part));
+        CHECK_FALSE(meanwhile);
+        CHECK((filesIn(whole) == good));
+        CHECK(prepare({}));
+    }
+    SECTION("It is damaged")
+    {
+        fs::resize_file(whole / "vocals.flac", 1000);
+        const auto damaged = filesIn(whole);
+        CHECK_FALSE(prepare(part));
+        CHECK(prepare(part));
+        CHECK((filesIn(whole) == damaged));
+        // Now it does have something to put in its place, which also has all of the part.
+        CHECK_FALSE(prepare({}));
+        CHECK((filesIn(whole) == good));
+        CHECK(filesIn(cache).size() == good.size() + 1);
+    }
+}
+
+// The person may keep files in stems/, where the app keeps its own.
+TEST_CASE("The cache only deletes what it certainly made", "[stems]")
+{
+    const ScopedTempDir temp("stems_mine");
+    constexpr int rate = 44100;
+    const auto wav = temp.path() / "song.wav", other = temp.path() / "other.wav", cache = temp.path() / "stems";
+    writePcmWavFile(wav, rate, 2, makeSong(rate, 2, 3 * rate, 440), true);
+    writePcmWavFile(other, rate, 2, makeSong(rate, 2, rate, 300), true);
+    const auto name = referenceSha256(wav);
+    const auto keep = [&](const fs::path &file) {
+        fs::create_directories(file.parent_path());
+        std::ofstream(file) << "mine";
+    };
+    // Names that the cache never gives.
+    for (const char *numbers : {"-2026-12", "-2026", "-5-5", "-0100-0200", "-1", "-02", "-100-200-1", "-100-200-300-2",
+                                "-1-1234567890123456789", "-100-200-draft"})
+        keep(cache / (name + numbers) / "vocals.flac");
+    // Names that it gives, with something that it never writes.
+    for (const char *numbers : {"", "-2", "-100-200", "-100-200-2"})
+        keep(cache / (name + numbers) / "take.wav");
+    keep(cache / (name + "-300-400") / "vocals.flac" / "take.wav");
+
+    const auto separator = std::make_shared<FakeSeparator>();
+    detail::StemCacheHooks hooks;
+    const auto prepare = [&](const fs::path &source, std::optional<SampleRange> part = {},
+                             std::uint64_t limit = noLimit) {
+        StemCacheOptions options{source, cache, separator, limit, {}, {}};
+        options.part = part;
+        return detail::prepareStemsWithHooks(options, hooks);
+    };
+    auto mine = filesIn(cache);
+
+    SECTION("A part of the song gets ready")
+    {
+        CHECK(prepare(wav, SampleRange{0, 2 * rate}).stems);
+    }
+    SECTION("The whole song gets ready")
+    {
+        CHECK(prepare(wav).stems);
+    }
+    SECTION("The cache is over its limit")
+    {
+        // What the person keeps does not count either, or it would push the songs out.
+        const auto alone = prepare(other).cacheBytes;
+        CHECK(alone == prepareStems({other, temp.path() / "empty", separator, noLimit, {}, {}}).cacheBytes);
+        CHECK(prepare(wav, SampleRange{0, 2 * rate}, 1).stems);
+        CHECK_FALSE(fs::exists(cache / referenceSha256(other)));
+    }
+    SECTION("The disk is full")
+    {
+        // For one byte.
+        hooks.freeBytes = [] { return 5 * rate * 2 * sizeof(float) - 1; };
+        const auto result = prepare(other);
+        REQUIRE(result.error);
+        CHECK(result.error->code == StemErrorCode::WriteFailed);
+    }
+    SECTION("It is beside stems that are ready, which still serve")
+    {
+        const auto folder = prepare(wav).stems->files[0].parent_path();
+        keep(folder / "take.wav");
+        mine = filesIn(cache);
+        CHECK(prepare(wav).reused);
+        separator->version = "2";
+        CHECK_FALSE(prepare(wav).reused);
+    }
+    const auto now = filesIn(cache);
+    for (const auto &[path, content] : mine)
+    {
+        INFO(path);
+        CHECK((now.contains(path) && now.at(path) == content));
+    }
 }
 
 TEST_CASE("A part needs less room in the disk than the whole song", "[stems]")

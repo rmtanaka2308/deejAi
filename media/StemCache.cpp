@@ -6,6 +6,7 @@
 #include "ProjectModel.h"
 #include "Sha256.h"
 #include "StemCacheInternal.h"
+#include "StemsFolder.h"
 #include "TimeStretchInternal.h"
 #include "WavReader.h"
 #include "WavWriter.h"
@@ -275,8 +276,7 @@ struct Sound
     }
 };
 
-// <SHA-256 of the WAV>, and also -<startSample>-<endSample> for a part of the song. One more number at the end is only
-// used when an old folder cannot be deleted and holds the name.
+// As readStemsFolderName() reads it. The song is the SHA-256 of its WAV.
 std::string nameOf(const Sound &sound)
 {
     return sound.part ? sound.song + "-" + std::to_string(sound.part->startSample) + "-" +
@@ -292,21 +292,30 @@ struct Entry
 
 std::vector<Entry> entriesIn(const fs::path &folder)
 {
-    // A longer number would not fit, and no song has so many samples.
-    static const std::regex pattern("([0-9a-f]{64})(?:-([0-9]{1,18})-([0-9]{1,18}))?(?:-[0-9]+)?");
+    static const std::regex sha256("[0-9a-f]{64}");
     std::vector<Entry> entries;
     detail::forEachName(folder, [&](const fs::path &path, const std::string &name) {
-        std::smatch parts;
+        const auto song = name.substr(0, 64);
+        const auto stems = std::regex_match(song, sha256) ? readStemsFolderName(name, song) : std::nullopt;
         std::error_code error;
-        if (!std::regex_match(name, parts, pattern) ||
-            fs::symlink_status(path, error).type() != fs::file_type::directory)
-            return;
-        Sound sound{parts[1], {}};
-        if (parts[2].matched)
-            sound.part = SampleRange{std::stoll(parts[2]), std::stoll(parts[3])};
-        entries.push_back({path, std::move(sound)});
+        if (stems && fs::symlink_status(path, error).type() == fs::file_type::directory)
+            entries.push_back({path, {song, stems->part}});
     });
     return entries;
+}
+
+// Whether the cache made everything in the folder. The person may keep files of their own in stems/, and a folder with
+// anything else in it never leaves.
+bool hasOnlyStems(const fs::path &folder)
+{
+    std::set<fs::path> made{folder / kManifestName};
+    for (std::size_t i = 0; i < kStemCount; ++i)
+        made.insert(stemFile(folder, i, ".flac"));
+    std::error_code error;
+    for (fs::directory_iterator it(folder, error), end; !error && it != end; it.increment(error))
+        if (!made.contains(it->path()) || it->symlink_status(error).type() != fs::file_type::regular)
+            return false;
+    return !error; // In doubt, it stays.
 }
 
 // It leaves its name at once, so nobody ever finds half of a song. False when some program has a file of it open.
@@ -341,11 +350,14 @@ struct SavedSong
     detail::CacheItem item;
 };
 
+// Those that may leave some day. The others do not count, or what the person keeps there would push the songs out.
 std::vector<SavedSong> savedSongs(const fs::path &folder)
 {
     std::vector<SavedSong> songs;
     for (const auto &entry : entriesIn(folder))
     {
+        if (!hasOnlyStems(entry.path))
+            continue;
         detail::CacheItem item{entry.path / kManifestName, {}};
         // Without a manifest it looks the oldest, and leaves first.
         if (const auto use = detail::inspectFileUse(item.path))
@@ -583,7 +595,6 @@ class Preparation
     // Reads each candidate whole. The bad ones stay until there is something to put in their place.
     std::shared_ptr<const CachedStems> find()
     {
-        bad_.clear();
         auto entries = entriesIn(folder_);
         // The whole song first, which serves everyone.
         std::ranges::stable_partition(entries, [](const Entry &entry) { return !entry.sound.part; });
@@ -604,7 +615,6 @@ class Preparation
                 detail::markFileUsed(pin->path); // Again, because the manifest was read. See markFileUsed().
                 return give(std::move(pin), *manifest);
             }
-            bad_.insert(entry.path);
         }
         return nullptr;
     }
@@ -907,10 +917,10 @@ class Preparation
     std::shared_ptr<const CachedStems> publish(const fs::path &folder, const Manifest &manifest)
     {
         const std::lock_guard lock(pins().mutex);
-        // Damaged, from another model, or a part of what is now ready.
+        // Damaged, from another model, or a part of what is now ready. What has more of the song than that stays, even
+        // when find() could not use it: this does not replace it, and it may be good again by now.
         for (const auto &entry : entriesIn(folder_))
-            if ((bad_.contains(entry.path) || sound().serves(entry.sound)) &&
-                !pins().contains(entry.path / kManifestName))
+            if (sound().serves(entry.sound) && !pins().contains(entry.path / kManifestName) && hasOnlyStems(entry.path))
                 removeSong(entry.path);
         std::string message;
         const auto name = nameOf(sound());
@@ -930,8 +940,6 @@ class Preparation
     fs::path folder_; // canonical
     // What is known before the separation. The volume and the files come after it.
     Manifest manifest_;
-    // What find() could not use the last time.
-    std::set<fs::path> bad_;
 };
 } // namespace
 

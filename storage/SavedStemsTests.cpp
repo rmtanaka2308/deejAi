@@ -166,6 +166,18 @@ TEST_CASE_METHOD(Saving, "The first save also takes the parts of a song, and eac
         CHECK(isWhole(saved, part));
 }
 
+TEST_CASE_METHOD(Saving, "The first save leaves what the cache would never take for stems", "[storage][savedStems]")
+{
+    add("a");
+    separate(unsaved, "stems-of-a");
+    for (const char *numbers :
+         {"-2026-12", "-2026", "-5-5", "-0100-0200", "-1", "-100-200-1", "-1-1234567890123456789"})
+        separate(unsaved, std::string("stems-of-a") + numbers);
+
+    REQUIRE(session->saveProjectAs(saved).ok);
+    CHECK(stemsIn(saved) == Names{"stems-of-a"});
+}
+
 TEST_CASE_METHOD(Saving, "Stems that cannot be copied do not stop the first save, and go along in the next one",
                  "[storage][savedStems]")
 {
