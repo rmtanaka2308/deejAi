@@ -39,6 +39,10 @@ struct StemCacheOptions
     // Only gives stems that are ready. Without them, the answer is NotReady: nothing was separated, and no song left.
     // What an interrupted separation left half made is still cleaned.
     bool onlyReady = false;
+
+    // Only this part of the song, which takes less time. The answer may have more than that, when a larger part or the
+    // whole song is ready. Without it, the whole song.
+    std::optional<SampleRange> part = std::nullopt;
 };
 
 struct CachedStems
@@ -52,6 +56,9 @@ struct CachedStems
     // A stem may be louder than what 16 bits can hold, even when the song is not. All four were then turned down by
     // this much, 0 or less, so that they still add up to the song. Whoever plays them takes it away again.
     double gainDb = 0;
+    // What the files have, when it is not the whole song. Sample n of each one is then the sound of sample
+    // part->startSample + n of the song, and durationSamples is still the length of the whole song.
+    std::optional<SampleRange> part = std::nullopt;
 };
 
 enum class StemStatus

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CommandBus.h"
+#include "SampleRange.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -69,10 +70,12 @@ struct StretchJobResult
     bool operator==(const StretchJobResult &) const = default;
 };
 
-// Splits a song of the project in voice, drums, bass and the rest. Takes minutes.
+// Splits a song of the project in voice, drums, bass and the rest. Takes minutes for a whole song.
 struct StemJob
 {
     Id mediaId;
+    // All that whoever asks needs of the song, which takes less time. Without it, the whole song.
+    std::optional<SampleRange> part = std::nullopt;
 };
 
 struct StemJobResult

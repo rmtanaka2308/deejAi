@@ -55,6 +55,8 @@ class ProjectStems final
 
     // Answers from memory, and nothing while the song is not ready.
     std::shared_ptr<const CachedStems> find(const Id &mediaId) const;
+    // What this request gave, once it ended.
+    std::shared_ptr<const CachedStems> find(const StemJob &request) const;
 
   private:
     using Stems = std::shared_ptr<const CachedStems>;

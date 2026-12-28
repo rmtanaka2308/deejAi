@@ -1,5 +1,7 @@
 #pragma once
 
+#include "SampleRange.h"
+
 #include <array>
 #include <cstddef>
 #include <filesystem>
@@ -50,6 +52,10 @@ struct SeparationRequest
 
     // Poll it at least every 200 ms, and return Cancelled soon after it becomes true.
     std::function<bool()> isCancelled;
+
+    // Only these frames of the input, which takes less time. Each stem then has only them, and they must sound as they
+    // do when the whole input is separated. Without it, all of the input.
+    std::optional<SampleRange> part = std::nullopt;
 };
 
 enum class SeparationStatus

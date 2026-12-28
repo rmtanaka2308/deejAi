@@ -144,4 +144,9 @@ std::shared_ptr<const CachedStems> ProjectStems::find(const Id &mediaId) const
     const auto it = songs_.find(mediaId);
     return it == songs_.end() ? nullptr : it->second.stems;
 }
+
+std::shared_ptr<const CachedStems> ProjectStems::find(const StemJob &request) const
+{
+    return find(request.mediaId);
+}
 } // namespace deejai::media

@@ -98,9 +98,14 @@ class FakeSeparator final : public StemSeparator
         std::ofstream(request.outputs[0].parent_path() / "stems.partial") << "half";
         if (refusal)
             return {SeparationStatus::Error, SeparationError{*refusal, "refused"}};
-        const auto song = readWavWithJuce(request.input);
-        if (!song.ok || !song.isFloat || song.sampleRate != sampleRate)
+        auto song = readWavWithJuce(request.input);
+        const auto asked = request.part.value_or(SampleRange{0, song.numFrames});
+        if (!song.ok || !song.isFloat || song.sampleRate != sampleRate || asked.startSample < 0 ||
+            asked.length() <= 0 || asked.endSample > song.numFrames)
             return {SeparationStatus::Error, SeparationError{SeparationErrorCode::Failed, "wrong input"}};
+        song.interleaved = {song.interleaved.begin() + asked.startSample * song.channels,
+                            song.interleaved.begin() + asked.endSample * song.channels};
+        askedFrames += asked.length();
         for (std::size_t i = 0; i < kStemCount; ++i)
         {
             auto stem = song.interleaved;
@@ -138,6 +143,8 @@ class FakeSeparator final : public StemSeparator
     std::atomic_bool pauseHalfway = false;
     std::atomic_bool halfway = false;
     std::atomic_int runs = 0;
+    // Of all the runs together, at its rate. The time that a separation takes depends on it.
+    std::atomic<std::int64_t> askedFrames = 0;
 };
 
 // One open project, as the app will assemble it.
@@ -196,9 +203,9 @@ class Session
         return media;
     }
 
-    Id ask(const Id &media)
+    Id ask(const Id &media, std::optional<SampleRange> part = {})
     {
-        const auto started = jobs->start(StemJob{media});
+        const auto started = jobs->start(StemJob{media, part});
         if (const auto *error = std::get_if<JobError>(&started))
             FAIL("The separation did not start: " << error->message);
         return std::get<Id>(started);
@@ -219,13 +226,13 @@ class Session
         waitUntil("the job ends", [&] { return !history[job].empty() && history[job].back().finished(); });
         return history[job].back();
     }
-    std::shared_ptr<const CachedStems> separate(const Id &media)
+    std::shared_ptr<const CachedStems> separate(const Id &media, std::optional<SampleRange> part = {})
     {
-        const auto end = waitEnd(ask(media));
+        const auto end = waitEnd(ask(media, part));
         INFO((end.error ? end.error->message : ""));
         REQUIRE(end.state == JobState::Done);
         CHECK(end.result == JobResult{StemJobResult{media}});
-        auto ready = stems->find(media);
+        auto ready = stems->find({media, part});
         REQUIRE(ready);
         return ready;
     }
@@ -254,15 +261,17 @@ class Session
     }
 };
 
-// Reads the stems with the library that plays them in the app, and checks that each one is the song at the volume
-// that the separator gave it, sample by sample.
+// Reads the stems with the library that plays them in the app, and checks that each one is the song, or the part of it
+// that they have, at the volume that the separator gave it, sample by sample.
 void checkStems(const CachedStems &stems, const std::vector<float> &song, int rate, int channels,
                 const std::array<float, kStemCount> &volumes, double tolerance)
 {
-    const auto frames = static_cast<int>(song.size()) / channels;
+    const auto all = static_cast<std::int64_t>(song.size()) / channels;
     CHECK(stems.sampleRate == rate);
     CHECK(stems.channels == channels);
-    CHECK(stems.durationSamples == frames);
+    CHECK(stems.durationSamples == all);
+    const auto part = stems.part.value_or(SampleRange{0, all});
+    const auto frames = static_cast<int>(part.length());
     const double gain = std::pow(10, stems.gainDb / 20);
     for (std::size_t i = 0; i < kStemCount; ++i)
     {
@@ -284,9 +293,11 @@ void checkStems(const CachedStems &stems, const std::vector<float> &song, int ra
         double worst = 0;
         for (int frame = 0; frame < frames; ++frame)
             for (int channel = 0; channel < channels; ++channel)
-                worst = std::max(worst, std::abs(audio.getSample(channel, frame) / gain -
-                                                 static_cast<double>(volumes[i]) *
-                                                     song[static_cast<std::size_t>(frame * channels + channel)]));
+                worst = std::max(
+                    worst,
+                    std::abs(audio.getSample(channel, frame) / gain -
+                             static_cast<double>(volumes[i]) *
+                                 song[static_cast<std::size_t>((part.startSample + frame) * channels + channel)]));
         CHECK(worst <= tolerance);
     }
 }
@@ -1015,4 +1026,114 @@ TEST_CASE("A full cache keeps the stems of a song that waits to be looked up, wh
         CHECK(session.history[running].back().state == JobState::Running);
     }
     CHECK(separator->runs == 4); // Three earlier and one now.
+}
+
+// Parts of a song (#537). A mashup plays about 24 s of each one, and separating them whole takes minutes.
+TEST_CASE("Only the part that was asked for is separated, and it lines up with the song", "[stems]")
+{
+    const ScopedTempDir temp("stems_part");
+    Session session(temp.path() / "project");
+    // Too loud for 16 bits, so the volume that each part was turned down by also counts.
+    session.separator->volumes = {2.5f, 0.3f, -1.6f, -0.2f};
+    struct Case
+    {
+        int rate, channels;
+        double tolerance;
+    };
+    const auto [rate, channels, tolerance] =
+        GENERATE(Case{48000, 2, 2.5 / 0.4 * otherRateTolerance}, Case{44100, 1, 2.3 * sameRateTolerance});
+    const std::int64_t frames = 10 * rate + 17;
+    const auto song = makeSong(rate, channels, frames, 440);
+    const auto media = session.addSong(song, rate, channels);
+    // The one in the middle starts and ends in the middle of the sound, and between two samples of the model.
+    for (const auto &asked :
+         {SampleRange{3 * rate + 4321, 6 * rate + 1234}, SampleRange{0, rate}, SampleRange{8 * rate + 5, frames}})
+    {
+        CAPTURE(rate, asked.startSample, asked.endSample);
+        session.separator->askedFrames = 0;
+        const auto stems = session.separate(media, asked);
+        // Up to half a second more on each side, for the filters that change the rate.
+        CHECK(session.separator->askedFrames <= asked.length() * 44100 / rate + 44100);
+        REQUIRE(stems->part);
+        CHECK(stems->part->contains(asked));
+        CHECK(stems->gainDb < 0);
+        checkStems(*stems, song, rate, channels, session.separator->volumes, tolerance);
+    }
+    const auto whole = session.separate(media);
+    CHECK_FALSE(whole->part);
+    checkStems(*whole, song, rate, channels, session.separator->volumes, tolerance);
+}
+
+TEST_CASE("Each part of a song is kept by itself, and none of them is taken for the whole song", "[stems]")
+{
+    const ScopedTempDir temp("stems_parts");
+    constexpr int rate = 44100;
+    const auto song = makeSong(rate, 2, 10 * rate, 440);
+    const auto separator = std::make_shared<FakeSeparator>();
+    // Each time in a project that was just opened, where nobody holds what the cache has. Returns how many separations
+    // there were until then.
+    const auto separate = [&](std::optional<SampleRange> asked) {
+        Session session(temp.path() / "project", separator);
+        const auto stems = session.separate(session.addSong(song, rate), asked);
+        CHECK(stems->part.value_or(SampleRange{0, 10 * rate}).contains(asked.value_or(SampleRange{0, 10 * rate})));
+        checkStems(*stems, song, rate, 2, separator->volumes, sameRateTolerance);
+        return separator->runs.load();
+    };
+    constexpr SampleRange early{rate, 4 * rate}, late{3 * rate, 6 * rate};
+    CHECK(separate(early) == 1);
+    CHECK(separate(late) == 2); // It has one second of the other.
+    CHECK(separate(early) == 2);
+    CHECK(separate(late) == 2);
+    CHECK(separate(SampleRange{2 * rate, 3 * rate}) == 2); // Inside the first one.
+    CHECK(separate({}) == 3);
+    // From here on, the whole song serves everyone.
+    CHECK(separate(SampleRange{5 * rate, 8 * rate}) == 3);
+    CHECK(separate({}) == 3);
+}
+
+TEST_CASE("A full cache lets go of one part of a song and keeps another", "[stems]")
+{
+    const ScopedTempDir temp("stems_parts_limit");
+    constexpr int rate = 44100;
+    const auto separator = std::make_shared<FakeSeparator>();
+    const auto song = makeSong(rate, 2, 10 * rate, 440), other = makeSong(rate, 2, rate, 300);
+    constexpr SampleRange older{rate, 3 * rate}, newer{5 * rate, 7 * rate};
+    const auto prepare = [&](const SampleRange &part) {
+        Session session(temp.path() / "project", separator);
+        const auto folder = session.separate(session.addSong(song, rate), part)->files[0].parent_path();
+        // So that no clock takes the next one for as old as this one.
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        return folder;
+    };
+    const auto olderFolder = prepare(older), newerFolder = prepare(newer);
+    REQUIRE(olderFolder != newerFolder);
+    REQUIRE(fs::exists(olderFolder));
+
+    SECTION("The one used the longest ago leaves")
+    {
+        std::uint64_t both = 0;
+        for (const auto &folder : {olderFolder, newerFolder})
+            for (const auto &file : fs::directory_iterator(folder))
+                both += file.file_size();
+        Session session(temp.path() / "project", separator, both);
+        session.separate(session.addSong(other, rate));
+        CHECK_FALSE(fs::exists(olderFolder));
+        CHECK(fs::exists(newerFolder));
+    }
+    SECTION("The one that someone asked for stays, and it alone")
+    {
+        // Nothing fits, so only what is needed stays.
+        Session session(temp.path() / "project", separator, 1);
+        separator->halfway = false;
+        separator->pauseHalfway = true;
+        const auto running = session.ask(session.addSong(other, rate));
+        session.waitUntil("the separation is halfway", [&] { return separator->halfway.load(); });
+        const auto asked = session.ask(session.addSong(song, rate), older);
+        separator->pauseHalfway = false;
+        CHECK(session.waitEnd(running).state == JobState::Done);
+        CHECK(session.waitEnd(asked).state == JobState::Done);
+        CHECK(fs::exists(olderFolder));
+        CHECK_FALSE(fs::exists(newerFolder));
+        CHECK(separator->runs == 3);
+    }
 }

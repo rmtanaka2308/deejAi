@@ -47,7 +47,7 @@ class RunningProgram
 
 // The real program.
 std::string separatorProgram();
-// This same executable as the program, with a false model: "gains", "slow", "endless", "broken", "memory" or
+// This same executable as the program, with a false model: "gains", "mirror", "slow", "endless", "broken", "memory" or
 // "priority". failWriteAfter is in bytes, and "-" never fails.
 std::vector<std::string> falseModel(const std::string &kind, const std::string &failWriteAfter = "-");
 std::string thisProgram();
