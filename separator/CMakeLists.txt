@@ -14,7 +14,7 @@ add_library(deejai_separation STATIC
     Separation.cpp
     UnfinishedFile.cpp)
 target_include_directories(deejai_separation PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}" PRIVATE ${ONNXRUNTIME_INCLUDE_DIR})
-target_link_libraries(deejai_separation PRIVATE deejai_media deejai_separator_data FFTW3::fftw3
+target_link_libraries(deejai_separation PUBLIC core PRIVATE deejai_media deejai_separator_data FFTW3::fftw3
     "${ONNXRUNTIME_LIBRARY}")
 
 # Apart from the app, so that its memory and its faults stay out of the sound (ADR 0015).

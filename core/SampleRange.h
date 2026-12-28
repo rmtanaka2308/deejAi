@@ -1,5 +1,7 @@
 #pragma once
 
+#include <algorithm>
+#include <compare>
 #include <cstdint>
 
 namespace deejai
@@ -17,6 +19,12 @@ struct SampleRange
     {
         return startSample <= other.startSample && other.endSample <= endSample;
     }
-    bool operator==(const SampleRange &) const = default;
+    // What a song of this length has of it, because whoever wants some more on each side may pass the ends. When the
+    // song has nothing of it, the length of the answer is 0 or less.
+    SampleRange within(std::int64_t durationSamples) const noexcept
+    {
+        return {std::max<std::int64_t>(startSample, 0), std::min(endSample, durationSamples)};
+    }
+    auto operator<=>(const SampleRange &) const = default;
 };
 } // namespace deejai

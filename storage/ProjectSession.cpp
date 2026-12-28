@@ -758,10 +758,11 @@ void bringAllStems(const std::filesystem::path &projectDir, const std::vector<st
                     const auto name = tryPathToUtf8(item.filename()).value_or("");
                     if (!name.starts_with(folder->second))
                         return false;
-                    // The number of a song whose old folder could not be deleted.
-                    const auto rest = std::string_view(name).substr(folder->second.size());
-                    if (!rest.empty() && (rest.size() < 2 || rest[0] != '-' ||
-                                          rest.find_first_not_of("0123456789", 1) != std::string_view::npos))
+                    // Only a part of a song has the first two numbers, where it starts and ends. The last one is there
+                    // when an old folder could not be deleted.
+                    static const std::regex numbers("(-[0-9]+-[0-9]+)?(-[0-9]+)?");
+                    if (!std::regex_match(name.begin() + static_cast<std::ptrdiff_t>(folder->second.size()), name.end(),
+                                          numbers))
                         return false;
                     if (isFolder(item))
                         bring(item);

@@ -29,6 +29,7 @@
 #include <mutex>
 #include <numbers>
 #include <optional>
+#include <set>
 #include <string>
 #include <thread>
 #include <tuple>
@@ -461,6 +462,8 @@ TEST_CASE("When the memory runs out or the disk does not serve, the person reads
         GENERATE(table<SeparationErrorCode, StemErrorCode, ErrorCode, std::string>(
             {{SeparationErrorCode::NoMemory, StemErrorCode::NoMemory, ErrorCode::InternalError,
               "Faltou memória para separar a voz e os instrumentos. Feche outros programas e tente de novo."},
+             {SeparationErrorCode::OtherVersion, StemErrorCode::SeparatorOtherVersion, ErrorCode::JobUnavailable,
+              "O programa que separa a voz e os instrumentos é de outra versão do deejAi. Instale o deejAi de novo."},
              {SeparationErrorCode::UnsupportedDisk, StemErrorCode::UnsupportedDisk, ErrorCode::MediaWriteFailed,
               "Não dá para separar a voz e os instrumentos com o projeto neste disco. Salve o projeto no disco do "
               "computador e tente de novo."}}));
@@ -800,7 +803,7 @@ TEST_CASE("When the disk is almost full, only the songs that have to leave do, t
         return size;
     };
     std::uint64_t diskSize = noLimit; // Of a disk that has nothing else in it.
-    std::vector<fs::path> waiting;
+    std::vector<WaitingStems> waiting;
     const auto prepare = [&](int hz, std::uint64_t limit = noLimit) {
         detail::StemCacheHooks hooks;
         hooks.freeBytes = [&] { return diskSize - std::min(diskSize, cacheSize()); };
@@ -856,7 +859,7 @@ TEST_CASE("When the disk is almost full, only the songs that have to leave do, t
     }
     SECTION("A song that waits for its turn stays, also when the cache is over its limit")
     {
-        waiting = {wav(400), temp.path() / "gone.wav"};
+        waiting = {{wav(400)}, {temp.path() / "gone.wav"}};
         lack(1);
         CHECK(prepare(600, 1).stems);
         CHECK(fs::exists(folderOf(400)));
@@ -869,7 +872,7 @@ TEST_CASE("When the disk is almost full, only the songs that have to leave do, t
     }
     SECTION("It would take the one that waits")
     {
-        waiting = {wav(400)};
+        waiting = {{wav(400)}};
         lack(sizeOf(500) + 1);
         changesNothing();
     }
@@ -900,7 +903,7 @@ TEST_CASE("Making room keeps the stems of a song asked for while the songs that 
 
     // 500 waits from the start, so it is read before anything leaves. Someone asks for 300 in the middle of that. The
     // order is always the same, because reading asks whether to stop.
-    std::vector<fs::path> waiting{wav(500)};
+    std::vector<WaitingStems> waiting{{wav(500)}};
     bool listed = false, locked = false;
     detail::StemCacheHooks hooks;
     StemCacheOptions options{wav(600), cache, separator, noLimit, {}, {}};
@@ -911,7 +914,7 @@ TEST_CASE("Making room keeps the stems of a song asked for while the songs that 
     options.isCancelled = [&] {
         if (listed && waiting.size() == 1)
         {
-            waiting.push_back(wav(300));
+            waiting.push_back({wav(300)});
             // Reading takes long, so nobody else may have to wait for it.
             std::thread([&] {
                 const std::unique_lock lock(detail::pins().mutex, std::try_to_lock);
@@ -1136,4 +1139,222 @@ TEST_CASE("A full cache lets go of one part of a song and keeps another", "[stem
         CHECK_FALSE(fs::exists(newerFolder));
         CHECK(separator->runs == 3);
     }
+}
+
+TEST_CASE("A part stops at the ends of the song, and one that has all of it is the whole song", "[stems]")
+{
+    const ScopedTempDir temp("stems_ends");
+    constexpr int rate = 44100;
+    constexpr std::int64_t frames = 3 * rate;
+    Session session(temp.path() / "project");
+    const auto song = makeSong(rate, 2, frames, 440);
+    const auto media = session.addSong(song, rate);
+    // Whoever wants some more on each side does not have to know where the song ends.
+    for (const auto &[asked, kept] : {std::pair{SampleRange{-rate, rate}, SampleRange{0, rate}},
+                                      std::pair{SampleRange{2 * rate, 4 * rate}, SampleRange{2 * rate, frames}}})
+    {
+        const auto stems = session.separate(media, asked);
+        CHECK(stems->part == kept);
+        checkStems(*stems, song, rate, 2, session.separator->volumes, sameRateTolerance);
+    }
+    CHECK_FALSE(session.stems->find(media));
+    const auto whole = session.separate(media, SampleRange{-1, frames + 1});
+    CHECK_FALSE(whole->part);
+    CHECK(whole->files[0].parent_path() == session.cache() / referenceSha256(session.wav(media)));
+    CHECK(session.stems->find(media) == whole);
+
+    CHECK(session.separator->runs == 3);
+    for (const auto &nothing : {SampleRange{frames, 4 * rate}, SampleRange{-rate, 0}, SampleRange{rate, rate}})
+    {
+        StemCacheOptions options{session.wav(media), session.cache(), session.separator, noLimit, {}, {}};
+        options.part = nothing;
+        const auto result = prepareStems(options);
+        REQUIRE(result.error);
+        CHECK(result.error->code == StemErrorCode::InvalidArgument);
+    }
+    CHECK(session.separator->runs == 3);
+}
+
+TEST_CASE("Whatever stops the separation of a part leaves nothing behind, and asking again gives it", "[stems]")
+{
+    const ScopedTempDir temp("stems_part_stop");
+    constexpr int rate = 48000; // So that there are conversions too.
+    constexpr SampleRange part{rate, 3 * rate};
+    const auto separator = std::make_shared<FakeSeparator>();
+    std::optional<Session> session;
+    session.emplace(temp.path() / "project", separator);
+    const auto song = makeSong(rate, 2, 5 * rate, 440);
+    auto media = session->addSong(song);
+    // Another part of the same song, which has nothing to do with it.
+    session->separate(media, SampleRange{4 * rate, 5 * rate});
+    const auto cache = session->cache();
+    const auto ready = filesIn(cache);
+    separator->halfway = false;
+    const auto startAndWaitHalfway = [&] {
+        separator->pauseHalfway = true;
+        const auto job = session->ask(media, part);
+        session->waitUntil("the separation is halfway", [&] { return separator->halfway.load(); });
+        return job;
+    };
+
+    SECTION("Someone cancels")
+    {
+        const auto job = startAndWaitHalfway();
+        CHECK(session->jobs->cancel(job));
+        CHECK(session->waitEnd(job).state == JobState::Cancelled);
+    }
+    SECTION("The app closes")
+    {
+        startAndWaitHalfway();
+        session.reset();
+    }
+    SECTION("The separator gives up")
+    {
+        separator->failHalfway = true;
+        CHECK(session->waitEnd(session->ask(media, part)).state == JobState::Failed);
+        separator->failHalfway = false;
+    }
+    SECTION("The disk gets full while the stems are saved")
+    {
+        // The song at the two rates and some of the stems.
+        session->hooks.failWriteAfterBytes = 5 * 2 * 2 * sizeof(float) * rate;
+        CHECK(session->waitEnd(session->ask(media, part)).state == JobState::Failed);
+        session->hooks = {};
+    }
+    CHECK((filesIn(cache) == ready));
+    // And what is left when the app dies goes away with the next one, as for a whole song.
+    fs::create_directories(cache / leftover / "work");
+    std::ofstream(cache / leftover / "work" / "vocals.wav") << "half";
+    separator->pauseHalfway = false;
+    if (!session)
+    {
+        session.emplace(temp.path() / "project", separator);
+        media = session->addSong(song);
+    }
+    checkStems(*session->separate(media, part), song, rate, 2, separator->volumes, otherRateTolerance);
+    CHECK(filesIn(cache).size() == ready.size() + 6); // Its folder and five files.
+}
+
+TEST_CASE("The whole song and each part of it have a job of their own", "[stems]")
+{
+    const ScopedTempDir temp("stems_part_jobs");
+    constexpr int rate = 44100;
+    constexpr SampleRange part{rate, 3 * rate}, other{4 * rate, 5 * rate};
+    Session session(temp.path() / "project");
+    session.separator->pauseHalfway = true;
+    const auto media = session.addSong(makeSong(rate, 2, 5 * rate, 440), rate);
+    const auto first = session.ask(media, part);
+    session.waitUntil("the separation is halfway", [&] { return session.separator->halfway.load(); });
+    const auto whole = session.ask(media), second = session.ask(media, other);
+    CHECK(std::set{first, whole, second}.size() == 3);
+    CHECK(session.ask(media, part) == first);
+    CHECK(session.ask(media) == whole);
+    CHECK(session.ask(media, SampleRange{4 * rate, 6 * rate}) == second); // Past the end there is nothing.
+
+    CHECK(session.jobs->cancel(first));
+    CHECK(session.waitEnd(first).state == JobState::Cancelled);
+    CHECK_FALSE(session.stems->find({media, part}));
+    session.separator->pauseHalfway = false;
+    CHECK(session.waitEnd(whole).state == JobState::Done);
+    CHECK(session.waitEnd(second).state == JobState::Done);
+    // The whole song came first, and served the part that waited.
+    CHECK(session.separator->runs == 2);
+    const auto stems = session.stems->find(media);
+    REQUIRE(stems);
+    CHECK_FALSE(stems->part);
+    // Without another job, also for the one that was cancelled.
+    for (const auto &wanted : {part, other})
+    {
+        REQUIRE(session.stems->find({media, wanted}));
+        CHECK(session.stems->find({media, wanted})->files == stems->files);
+    }
+}
+
+TEST_CASE("A part in the folder of the whole song is not taken for it, and leaves when the whole song is ready",
+          "[stems]")
+{
+    const ScopedTempDir temp("stems_part_folder");
+    constexpr int rate = 44100;
+    const auto wav = temp.path() / "song.wav", cache = temp.path() / "stems";
+    const auto song = makeSong(rate, 2, 3 * rate, 440);
+    writePcmWavFile(wav, rate, 2, song, true);
+    const auto separator = std::make_shared<FakeSeparator>();
+    const auto prepare = [&](std::optional<SampleRange> part) {
+        StemCacheOptions options{wav, cache, separator, noLimit, {}, {}};
+        options.part = part;
+        const auto result = prepareStems(options);
+        INFO((result.error ? result.error->message : ""));
+        REQUIRE(result.stems);
+        checkStems(*result.stems, song, rate, 2, separator->volumes, sameRateTolerance);
+        return result;
+    };
+    const auto name = referenceSha256(wav);
+    // Someone gives it another name, with a copy of the folder for example.
+    fs::rename(prepare(SampleRange{0, rate}).stems->files[0].parent_path(), cache / name);
+    prepare(SampleRange{rate, 2 * rate});
+    auto inUse = prepare(SampleRange{2 * rate, 3 * rate});
+    CHECK(separator->runs == 3);
+
+    const auto whole = prepare({});
+    CHECK(separator->runs == 4);
+    CHECK_FALSE(whole.stems->part);
+    std::set<std::string> folders;
+    for (const auto &entry : fs::directory_iterator(cache))
+        folders.insert(entry.path().filename().string());
+    CHECK(folders == std::set{name, inUse.stems->files[0].parent_path().filename().string()});
+}
+
+TEST_CASE("A damaged whole song serves no part, and leaves when the part is ready", "[stems]")
+{
+    const ScopedTempDir temp("stems_part_damaged");
+    constexpr int rate = 44100;
+    constexpr SampleRange part{rate, 2 * rate};
+    const auto song = makeSong(rate, 2, 3 * rate, 440);
+    const auto separator = std::make_shared<FakeSeparator>();
+    // Each time in a project that was just opened, where nobody holds what the cache has.
+    const auto separate = [&](std::optional<SampleRange> asked) {
+        Session session(temp.path() / "project", separator);
+        const auto stems = session.separate(session.addSong(song, rate), asked);
+        CHECK(stems->part == asked);
+        checkStems(*stems, song, rate, 2, separator->volumes, sameRateTolerance);
+        return stems->files[0].parent_path();
+    };
+    const auto whole = separate({});
+    fs::resize_file(whole / "bass.flac", 1000);
+    const auto folder = separate(part);
+    CHECK(separator->runs == 2);
+    // Or every part would read it again.
+    CHECK_FALSE(fs::exists(whole));
+    CHECK(separate(part) == folder);
+    CHECK(separator->runs == 2);
+}
+
+TEST_CASE("A part needs less room in the disk than the whole song", "[stems]")
+{
+    const ScopedTempDir temp("stems_part_room");
+    constexpr int rate = 44100;
+    const auto wav = temp.path() / "song.wav";
+    writePcmWavFile(wav, rate, 2, makeSong(rate, 2, 10 * rate, 440), true);
+    const auto separator = std::make_shared<FakeSeparator>();
+    constexpr std::uint64_t second = rate * 2 * sizeof(float);
+    const auto fits = [&](std::optional<SampleRange> part, std::uint64_t room) {
+        StemCacheOptions options{wav, temp.path() / "stems", separator, noLimit, {}, {}};
+        options.part = part;
+        detail::StemCacheHooks hooks;
+        hooks.freeBytes = [&] { return room; };
+        const int runs = separator->runs;
+        const auto result = detail::prepareStemsWithHooks(options, hooks);
+        CHECK(separator->runs == runs + (result.stems ? 1 : 0));
+        if (result.error)
+            CHECK(result.error->code == StemErrorCode::WriteFailed);
+        return result.stems != nullptr;
+    };
+    CHECK_FALSE(fits({}, 50 * second - 1));
+    // The song and the four stems.
+    CHECK_FALSE(fits(SampleRange{rate, 6 * rate}, 30 * second - 1));
+    CHECK(fits(SampleRange{rate, 6 * rate}, 30 * second));
+    // The song at the two rates.
+    CHECK_FALSE(fits(SampleRange{7 * rate, 8 * rate}, 20 * second - 1));
+    CHECK(fits(SampleRange{7 * rate, 8 * rate}, 20 * second));
+    CHECK(fits({}, 50 * second));
 }

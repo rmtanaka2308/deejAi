@@ -46,11 +46,14 @@ struct ProgramOptions
 // The arguments in UTF-8 on every system, without the name of the program.
 std::vector<std::string> programArguments(int argc, char **argv);
 
-// deejai_separator --weights <file.th> --input <song.wav> --output <folder>
+// deejai_separator --weights <file.th> --input <song.wav> --output <folder> [--from <frame> --to <frame>]
 //
 // Writes vocals.wav, drums.wav, bass.wav and other.wav in a folder that exists, in 32-bit float and with the rate,
 // channels and length of the song, which must be a 32-bit float WAV at 44.1 kHz. Never replaces a file. The names
 // appear only when all four are whole, and an unfinished file disappears with the process, even if it is killed.
+//
+// With --from and --to, the files only have the frames of the song from the first one up to the second one, which is
+// not included. They are the same as in the stems of the whole song, and take less time. See separate().
 //
 // Lowers the priority of the whole process. Writes one JSON object per line and flushes each one:
 //   {"type":"progress","value":0.25}

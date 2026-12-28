@@ -333,3 +333,22 @@ TEST_CASE("Arguments that make no sense are refused", "[program]")
     for (const auto &arguments : {std::vector<std::string>{}, extra, missing, noValue})
         checkError(test::RunningProgram(test::separatorProgram(), arguments).finish(), ExitCode::BadUsage, "usage");
 }
+
+TEST_CASE("A part that makes no sense is refused, and one that the song does not have is a failure", "[program]")
+{
+    using Part = std::vector<std::string>;
+    const Folders folders;
+    test::writeWav(folders.song, test::noise(1000, 2));
+    const auto run = [&](const Part &part) {
+        auto arguments = folders.arguments(test::falseModel("gains"));
+        arguments.insert(arguments.end(), part.begin(), part.end());
+        return test::RunningProgram(test::thisProgram(), arguments).finish();
+    };
+    for (const auto &part : {Part{"--from", "10"}, Part{"--to", "10"}, Part{"--from", "10", "--to", "10"},
+                             Part{"--from", "20", "--to", "10"}, Part{"--from", "-1", "--to", "10"},
+                             Part{"--from", "1.5", "--to", "10"}, Part{"--from", "1", "--to", "10", "--to", "20"}})
+        checkError(run(part), ExitCode::BadUsage, "usage");
+    // The app takes the other answer for a program that does not know parts.
+    checkError(run({"--from", "990", "--to", "1001"}), ExitCode::Failed, "failed");
+    CHECK(folders.out.names().empty());
+}

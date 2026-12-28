@@ -74,8 +74,11 @@ struct StretchJobResult
 struct StemJob
 {
     Id mediaId;
-    // All that whoever asks needs of the song, which takes less time. Without it, the whole song.
+    // All that whoever asks needs of the song, which takes less time. It may pass the ends of the song. Without it, the
+    // whole song.
     std::optional<SampleRange> part = std::nullopt;
+
+    auto operator<=>(const StemJob &) const = default;
 };
 
 struct StemJobResult

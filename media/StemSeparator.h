@@ -41,8 +41,9 @@ struct SeparationRequest
     std::filesystem::path input;
 
     // Where each stem goes, in the order of Stem. The files do not exist yet and the folder does. Each one must be a
-    // 32-bit float WAV with the same rate, channels and number of frames as the input, and frame n of a stem must be
-    // the sound of frame n of the input: any delay of the model is removed before writing. Values above 1 are fine.
+    // 32-bit float WAV with the same rate and channels as the input. Without a part, it also has the same number of
+    // frames, and frame n of a stem must be the sound of frame n of the input: any delay of the model is removed before
+    // writing. Values above 1 are fine.
     // Temporary files may be in that folder during the work, but are gone when separate() returns, also after an error
     // or a cancellation, and no file is still open. The caller then deletes the folder, and only takes the four stems.
     std::array<std::filesystem::path, kStemCount> outputs;
@@ -53,8 +54,8 @@ struct SeparationRequest
     // Poll it at least every 200 ms, and return Cancelled soon after it becomes true.
     std::function<bool()> isCancelled;
 
-    // Only these frames of the input, which takes less time. Each stem then has only them, and they must sound as they
-    // do when the whole input is separated. Without it, all of the input.
+    // Only these frames of the input, all of them inside it, which takes less time. Each stem then has only them, and
+    // they must sound as they do when the whole input is separated. Without it, all of the input.
     std::optional<SampleRange> part = std::nullopt;
 };
 
@@ -71,6 +72,8 @@ enum class SeparationErrorCode
     Unavailable,
     // Only the model is missing, or what was in its place was something else, and is gone.
     ModelMissing,
+    // It came with another version of the app, and does not know something that this one asks for.
+    OtherVersion,
     // An output could not be written, most likely because the disk is full.
     WriteFailed,
     // The disk of the outputs is of a kind that the separator cannot use. Making room in it does not help.

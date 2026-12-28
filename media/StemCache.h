@@ -13,6 +13,20 @@
 
 namespace deejai::media
 {
+// What to separate of a song of this length for whoever asks for this part of it, which may pass the ends of the song.
+// Empty for the whole song, also when that is what the part has of it. When the part has nothing of the song, the
+// length of the answer is 0 or less.
+std::optional<SampleRange> partOfSong(const std::optional<SampleRange> &asked, std::int64_t durationSamples);
+
+// What someone asked for and that waits for its turn.
+struct WaitingStems
+{
+    // The WAV of the song.
+    std::filesystem::path sourcePath;
+    // As partOfSong() answers.
+    std::optional<SampleRange> part = std::nullopt;
+};
+
 struct StemCacheOptions
 {
     // The WAV of an imported song. The cache goes by its content, never by its path.
@@ -31,24 +45,25 @@ struct StemCacheOptions
 
     std::function<bool()> isCancelled;
 
-    // The WAVs of other songs that someone asked for and that wait for their turn. Their stems do not leave to make
+    // Other songs that someone asked for and that wait for their turn. The stems that serve them do not leave to make
     // room. Called on the thread of this call, and only when something may have to leave. It is asked again until the
     // list has nothing new, with the caches locked, so it has to answer from memory and must not call a cache.
-    std::function<std::vector<std::filesystem::path>()> waitingSongs = nullptr;
+    std::function<std::vector<WaitingStems>()> waitingSongs = nullptr;
 
     // Only gives stems that are ready. Without them, the answer is NotReady: nothing was separated, and no song left.
     // What an interrupted separation left half made is still cleaned.
     bool onlyReady = false;
 
-    // Only this part of the song, which takes less time. The answer may have more than that, when a larger part or the
-    // whole song is ready. Without it, the whole song.
+    // Only this part of the song, which takes less time. It may pass the ends of the song, where there is nothing to
+    // separate. The answer may have more than that, when a larger part or the whole song is ready. Without it, the
+    // whole song.
     std::optional<SampleRange> part = std::nullopt;
 };
 
 struct CachedStems
 {
-    // 16-bit FLAC, in the order of Stem, with the rate, channels and length of the song. Sample n of each one is the
-    // sound of sample n of the song.
+    // 16-bit FLAC, in the order of Stem, with the rate and channels of the song. Without a part, they have the length
+    // of the song, and sample n of each one is the sound of sample n of the song.
     std::array<std::filesystem::path, kStemCount> files;
     int sampleRate = 0;
     int channels = 0;
@@ -77,6 +92,8 @@ enum class StemErrorCode
     SeparatorUnavailable,
     // The separator only needs its model, which can be downloaded.
     ModelMissing,
+    // The separator came with another version of the app, and does not know what this one asks for.
+    SeparatorOtherVersion,
     // It gave up, or what it wrote does not have the length, rate or channels of the song, or cannot be sound.
     SeparatorFailed,
     WriteFailed,
@@ -116,9 +133,13 @@ struct StemCacheResult
 // used the longest ago until the rest fits in the limit. It also deletes them before separating, as few as it can, when
 // the disk has no space for the work, and none when that would not be enough. Calls may overlap, on the same folder and
 // even for the same song. Never throws, and must never be called on the audio thread.
+//
+// Each part of a song is kept by itself, in <SHA-256 of the WAV>-<startSample>-<endSample>/, and leaves by itself. It
+// is never taken for the whole song. It only serves who wants something inside it.
 StemCacheResult prepareStems(const StemCacheOptions &options);
 
-// The name of the folder in the cache with the stems of this WAV, which it reads whole. A number may follow it, as in
-// <name>-2. Empty when the WAV cannot be read. Never throws.
+// The name of the folder in the cache with the stems of this WAV, which it reads whole. Numbers may follow it: those of
+// a part, and one more when an old folder holds the name, as in <name>-2 or <name>-<startSample>-<endSample>-2. Empty
+// when the WAV cannot be read. Never throws.
 std::optional<std::string> stemsFolderOf(const std::filesystem::path &wav);
 } // namespace deejai::media

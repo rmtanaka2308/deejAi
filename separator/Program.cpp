@@ -8,12 +8,14 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <chrono>
 #include <deque>
 #include <exception>
 #include <new>
 #include <ostream>
 #include <string_view>
+#include <system_error>
 
 #if defined(_WIN32)
 #ifndef NOMINMAX
@@ -45,23 +47,46 @@ class BadUsage : public std::runtime_error
 struct Request
 {
     std::filesystem::path weights, input, output;
+    // Without it, the whole song.
+    std::optional<SampleRange> part;
 };
+
+// Only digits.
+std::optional<std::int64_t> frameIn(const std::string &text)
+{
+    std::int64_t frame = 0;
+    const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), frame);
+    return error == std::errc{} && end == text.data() + text.size() && frame >= 0 ? std::optional(frame) : std::nullopt;
+}
 
 Request parse(std::span<const std::string> arguments)
 {
     Request request;
+    std::optional<std::int64_t> from, to;
     for (std::size_t i = 0; i < arguments.size(); i += 2)
     {
         auto *path = arguments[i] == "--weights"  ? &request.weights
                      : arguments[i] == "--input"  ? &request.input
                      : arguments[i] == "--output" ? &request.output
                                                   : nullptr;
-        if (!path || !path->empty() || i + 1 == arguments.size())
-            throw BadUsage("Usage: deejai_separator --weights <file.th> --input <song.wav> --output <folder>");
-        *path = detail::utf8ToPath(arguments[i + 1]);
+        auto *frame = arguments[i] == "--from" ? &from : arguments[i] == "--to" ? &to : nullptr;
+        const bool known = path ? path->empty() : frame && !*frame;
+        if (!known || i + 1 == arguments.size())
+            throw BadUsage("Usage: deejai_separator --weights <file.th> --input <song.wav> --output <folder> "
+                           "[--from <frame> --to <frame>]");
+        if (path)
+            *path = detail::utf8ToPath(arguments[i + 1]);
+        else if (*frame = frameIn(arguments[i + 1]); !*frame)
+            throw BadUsage("--from and --to are frames of the song, counted from 0");
     }
     if (request.weights.empty() || request.input.empty() || request.output.empty())
         throw BadUsage("--weights, --input and --output are all needed");
+    if (from || to)
+    {
+        if (!from || !to || *from >= *to)
+            throw BadUsage("--from and --to go together, and --from is the smaller one");
+        request.part = SampleRange{*from, *to};
+    }
     return request;
 }
 
@@ -162,16 +187,25 @@ void run(const Request &request, const ProgramOptions &options, std::ostream &ou
         throw std::runtime_error(message);
     if (song.sampleRate() != kSampleRate)
         throw std::runtime_error("The song is not at 44.1 kHz");
+    const SampleRange whole{0, song.frames()};
+    const auto part = request.part.value_or(whole);
+    if (!whole.contains(part))
+        throw std::runtime_error("The song ends before the part that was asked for");
     // Before the minutes of work, because the folder may be wrong.
-    StemFiles stems(request.output, song.channels(), song.frames(), options.failWriteAfterBytes);
+    StemFiles stems(request.output, song.channels(), part.length(), options.failWriteAfterBytes);
     const auto model = options.openModel(request.weights);
 
     const auto channels = static_cast<std::size_t>(song.channels());
+    std::int64_t position = 0;
     separate(
-        song.frames(), song.channels(),
-        [&](std::span<float> interleaved) {
-            if (!song.readInterleaved(interleaved.data(), interleaved.size() / channels, message))
+        song.frames(), song.channels(), part,
+        [&](std::int64_t first, std::span<float> interleaved) {
+            const auto count = interleaved.size() / channels;
+            // Only before the first ones is there something to pass over.
+            if ((first > position && !song.skipFrames(first - position, message)) ||
+                !song.readInterleaved(interleaved.data(), count, message))
                 throw std::runtime_error(message);
+            position = first + static_cast<std::int64_t>(count);
         },
         *model, [&](std::span<const std::span<const float>, kStems> interleaved) { stems.write(interleaved); },
         [&](double progress) {
