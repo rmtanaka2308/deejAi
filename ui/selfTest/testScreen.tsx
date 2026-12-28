@@ -188,7 +188,9 @@ async function testDrag(expect: Expect) {
   const home = ids.map(name), step = home[1].y - home[0].y
   const { x } = home[0]
   /** The point of the page where the name of a song would be in that row, counted from 0. */
-  const at = (place: number, right = 0) => ({ x: x + right, y: home[0].y + place * step })
+  const at = (place: number, right = 0) => ({ x: x + right, y: home[0].y + place * step - scroller().scrollTop })
+  /** A short window may leave a row below the visible part of the list. */
+  const showRow = (id: string) => row(id).scrollIntoView({ block: 'nearest' })
   const header = middle(screen.place.querySelector('header .brand, .room-header .brand')!)
   const player = { x: innerWidth * 0.6, y: middle(screen.place.querySelector('[aria-label="Reprodução"] h2')!).y }
   const covered = ({ x, y }: Point) => !document.elementFromPoint(x, y)?.closest('header, .room-header')
@@ -249,6 +251,10 @@ async function testDrag(expect: Expect) {
     hand = from
     pointer('pointerdown', from, options)
   }
+  const takeRow = (id: string, options?: Parameters<typeof pointer>[2]) => {
+    showRow(id)
+    take(at(ids.indexOf(id)), options)
+  }
   const drop = (options?: Parameters<typeof pointer>[2]) => pointer('pointerup', hand, options)
   /** Taken by the name, so the name stays under the mouse. */
   async function inHand(id: string, where: string) {
@@ -260,7 +266,7 @@ async function testDrag(expect: Expect) {
   expect(!screen.place.innerText.includes('Mover'), 'the rows have no Mover button', 'one')
   motion(true)
   let calm = screen.place.innerHTML
-  take(at(0))
+  takeRow(ids[0])
   await pass(50)
   expect(screen.place.innerHTML === calm, 'a quick click changes nothing while the mouse is pressed', 'another page')
   drop()
@@ -270,7 +276,7 @@ async function testDrag(expect: Expect) {
   const sizes = () => [document.documentElement, screen.place.querySelector('.room')!, scroller()]
     .map(({ scrollWidth, scrollHeight }) => scrollWidth + ' x ' + scrollHeight).join(', ')
   const size = sizes(), width = button(ids[0]).x - x
-  take(at(0))
+  takeRow(ids[0])
   for (const [where, to] of [['the header', header], ['the player', player],
     ['the corner of the window', { x: innerWidth - 4, y: innerHeight - 4 }]] as const) {
     go(to)
@@ -302,18 +308,18 @@ async function testDrag(expect: Expect) {
   await lands('letting go between two songs')
   await placed([2, 0, 1, 3], 'after letting go between two songs')
   await drops(ids[0], 2, 'letting go between two songs')
-  take(at(2))
+  takeRow(ids[2])
   go(player)
   await inHand(ids[2], 'the player')
   await placed([0, 1, undefined, 3], 'with the third song over the player')
   drop()
   await lands('letting go over the player')
   await rest('after letting go over the player')
-  take(at(0))
+  takeRow(ids[0])
   go(at(1, 200))
   drop()
   await pass(20)
-  take(at(3))
+  takeRow(ids[3])
   go(header)
   await pass(50)
   await inHand(ids[3], 'the header, taken while another one still slides to its place')
@@ -323,13 +329,13 @@ async function testDrag(expect: Expect) {
   // With less motion, everything is in its place at once.
   motion(false)
   await soon(() => !slides().length)
-  take(at(0))
+  takeRow(ids[0])
   go(at(1, 100))
   await placed([undefined, 0, 2, 3], 'with less motion and the first song over the second row', { atOnce: true })
   drop()
   await placed([1, 0, 2, 3], 'with less motion, after letting go', { atOnce: true })
   await drops(ids[0], 1, 'letting go with less motion')
-  take(at(0))
+  takeRow(ids[0])
   go(at(2))
   go(header)
   drop()
@@ -339,24 +345,28 @@ async function testDrag(expect: Expect) {
   // Nothing goes before a song whose change is about to start.
   const late = songs.map((song, i) => i ? song : { ...song, blocked: 'A troca já vai começar.' })
   screen.show({ queue: late })
-  // Its reason makes it taller.
-  const below = home.map((_, i) => name(ids[i]).y)
-  const inOrder = () => ids.every((id, i) => Math.abs(name(id).y - below[i]) <= 1 && Math.abs(name(id).x - home[i].x) <= 1)
-  take({ x, y: below[2] })
-  go({ x, y: below[0] - 2 })
+  // Its reason makes it taller and, in a short window, may scroll the list.
+  const below = home.map((_, i) => name(ids[i]).y + scroller().scrollTop)
+  const inOrder = () => ids.every((id, i) => Math.abs(name(id).y + scroller().scrollTop - below[i]) <= 1 && Math.abs(name(id).x - home[i].x) <= 1)
+  showRow(ids[0])
+  take(name(ids[2]))
+  go({ x, y: name(ids[0]).y - 2 })
   await pass(20)
-  expect(Math.abs(name(ids[1]).y - below[1]) <= 1, 'with a song over the blocked one, no space opens', name(ids[1]).y - below[1])
+  const opened = name(ids[1]).y + scroller().scrollTop - below[1]
+  expect(Math.abs(opened) <= 1, 'with a song over the blocked one, no space opens', opened)
   drop()
   await answered()
   asks([], 'letting go over the blocked song')
-  expect(inOrder(), 'letting go over the blocked song, everything goes back', ids.map(id => name(id).y - below[ids.indexOf(id)]))
-  take({ x, y: below[2] })
-  go({ x, y: below[1] })
+  expect(inOrder(), 'letting go over the blocked song, everything goes back', ids.map(id => name(id).y + scroller().scrollTop - below[ids.indexOf(id)]))
+  showRow(ids[2])
+  take(name(ids[2]))
+  go(name(ids[1]))
   drop()
   await answered()
   asks([{ type: 'moveSong', songId: ids[2], afterId: ids[0] }], 'letting go right after the blocked song')
   screen.show({ queue: late })
-  take({ x, y: below[0] })
+  showRow(ids[0])
+  take(name(ids[0]))
   go(header)
   await pass(20)
   expect(inOrder(), 'a blocked song cannot be taken', name(ids[0]))
@@ -370,7 +380,7 @@ async function testDrag(expect: Expect) {
     ['the button was let go outside the window', () => pointer('pointermove', header, { held: false })],
     ['the song was blocked', () => screen.show({ queue: songs.map((song, i) => i ? song : { ...song, blocked: '' + song.name }) })],
   ] as const) {
-    take(at(0))
+    takeRow(ids[0])
     go(at(2))
     go(header)
     await soon(() => covered(header))
@@ -386,7 +396,7 @@ async function testDrag(expect: Expect) {
   // Holding still also takes the song. A finger that moves at once is scrolling the list.
   for (const by of ['mouse', 'touch'] as const) {
     calm = screen.place.innerHTML
-    take(at(0), { by })
+    takeRow(ids[0], { by })
     await soon(() => screen.place.innerHTML !== calm)
     expect(screen.place.innerHTML !== calm, `holding the ${by} still for half a second shows that the song was taken`, 'the same page')
     go(at(1, 60), { by })
@@ -395,12 +405,12 @@ async function testDrag(expect: Expect) {
     await drops(ids[0], 1, `letting go a song taken by a still ${by}`)
     // Something else of the queue is drawn during the last step.
     calm = screen.place.innerHTML
-    take(at(0), { by })
+    takeRow(ids[0], { by })
     await soon(() => screen.place.innerHTML !== calm)
     screen.show({ notices: [] }, { drawn: () => go(at(1, 60), { by }), settled: () => drop({ by }) })
     await drops(ids[0], 1, `letting go with the ${by} while the page is drawn`)
   }
-  take(at(0), { by: 'touch' })
+  takeRow(ids[0], { by: 'touch' })
   go(at(1), { by: 'touch' })
   await pass(20)
   await placed([0, 1, 2, 3], 'with a finger that moves at once')
@@ -408,9 +418,10 @@ async function testDrag(expect: Expect) {
   await rest('after a finger that moved at once')
 
   // One pointer at a time.
-  take(at(0))
+  takeRow(ids[0])
   go(at(1))
   await placed([undefined, 0, 2, 3], 'with the first song in the mouse')
+  showRow(ids[3])
   pointer('pointerdown', at(3), { by: 'pen' })
   pointer('pointermove', at(2), { by: 'pen' })
   await placed([undefined, 0, 2, 3], 'with a pen on another song')
@@ -429,14 +440,15 @@ async function testDrag(expect: Expect) {
   }
 
   // The first song starts to play, so the others go up while the mouse stays where the second one was.
-  take(at(1))
+  scroller().scrollTop = 0
+  takeRow(ids[1])
   go({ x, y: at(1).y + 6 })
   await pass(20)
   screen.show({ queue: screen.state.queue.slice(1) })
   drop()
   await drops(ids[1], 2, 'letting go without moving the mouse after the song above left the queue')
   screen.show(manySongs(1))
-  take(at(0))
+  takeRow(ids[0])
   go(at(1))
   screen.show({ queue: [] })
   drop()
@@ -492,7 +504,7 @@ async function testDrag(expect: Expect) {
   expect(spoken() === `${songs[0].name} ficou na posição 2.`, 'Enter says where the song stays', spoken())
   await drops(ids[0], 1, 'Enter, an arrow and Enter on a row')
   for (const [what, giveUp] of [['Esc', () => press('Escape')], ['leaving the row', () => focus(ids[2])],
-    ['a click on another song', () => { take(at(3)); drop() }]] as const) {
+    ['a click on another song', () => { takeRow(ids[3]); drop() }]] as const) {
     focus(ids[0])
     press('Enter')
     press('ArrowDown')
