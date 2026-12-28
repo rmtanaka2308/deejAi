@@ -1,7 +1,7 @@
 // The card with the suggestion of the next song (#73). Part of testScreen.tsx, for the same real page.
 import { scenes } from '../room/scenes'
 import type { RoomAction, RoomState } from '../room/state'
-import { button, motion, open, pass, soon, type Expect } from './openRoom'
+import { button, motion, open, openIn, pass, soon, type Expect } from './openRoom'
 import { focusOn, pointer, press } from './testScreen'
 
 const { suggestion, ...rest } = scenes.playing.state
@@ -10,8 +10,43 @@ const accepted = { suggestion: undefined, queue: [lume, brisa, pulso] }
 const accept: RoomAction = { type: 'acceptSuggestion', suggestionId: suggestion!.id }
 const dismiss: RoomAction = { type: 'dismissSuggestion', suggestionId: suggestion!.id }
 
+/** The kind is whole and in the same corner of every card, also in a narrow window with long names (#539). */
+function testKinds(expect: Expect) {
+  const names = ['Uma música com o nome bem comprido '.repeat(3).trim(), 'Outramúsicacomonomecompridoesemespaços'.repeat(2)]
+  const long = (state: RoomState): RoomState => {
+    const named = <S extends { id: string, name: string }>(song: S): S => {
+      const at = state.queue.findIndex(({ id }) => id === song.id)
+      return { ...song, name: names[at] ?? song.name }
+    }
+    const { queue, suggestion } = state
+    return { ...state, queue: queue.map(named), suggestion: suggestion && { ...suggestion, song: named(suggestion.song) } }
+  }
+  for (const width of [360, 1000])
+    for (const [scene, card, kind, count] of [
+      ['playing', '.ghost', 'Transição', 1], ['editing', '.offer', 'Transição', 1], ['mashup', '.strip li', 'Mashup', 4],
+    ] as const) {
+      const { page, close } = openIn(width, 800, long(scenes[scene].state))
+      const when = `with ${width} px, in ${scene}`, cards = [...page.querySelectorAll<HTMLElement>(card)]
+      const kinds = cards.map(card => card.querySelector<HTMLElement>('.suggested'))
+      expect(cards.length === count && kinds.every(label => label?.innerText.trim() === kind && label.checkVisibility()),
+        `${when}, every suggestion says ${kind}`, kinds.map(label => label?.innerText))
+      const places = kinds.map((label, i) => {
+        const at = label?.getBoundingClientRect(), { left, top } = cards[i].getBoundingClientRect()
+        return at && { left: at.left - left, top: at.top - top, height: at.height }
+      })
+      expect(places.every(at => at && at.left <= 20 && at.top <= 20 && at.height <= 30), `${when}, the kind is in the first corner, in one line`, places)
+      const { scrollWidth, clientWidth } = page.querySelector('.room')!
+      const over = cards.flatMap(card => [...card.querySelectorAll('*')]
+        .filter(part => part.getBoundingClientRect().right > card.getBoundingClientRect().right))
+      expect(scrollWidth <= clientWidth && !over.length, `${when}, everything fits in the card`,
+        [scrollWidth, over.map(({ outerHTML }) => outerHTML.slice(0, 90))])
+      close()
+    }
+}
+
 export async function testSuggestion(expect: Expect) {
   motion(false)
+  testKinds(expect)
   const start = async (state: RoomState = { ...rest, suggestion }) => {
     const screen = open(state)
     await pass(20)

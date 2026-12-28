@@ -130,7 +130,7 @@ export const Queue = memo(function Queue({
     <MashupProgress act={act} />
     {suggestionsOn === false && <p>{shuffle ? suggestionsOffInShuffle : suggestionsOff}</p>}
     {suggestion && <Suggestion id={suggestion.id} keys={keys} act={answer}>
-      <small>Sugestão para a próxima</small>
+      <small>{' · '}Sugestão para a próxima</small>
       <h3 className="title">{[suggestion.song.name, suggestion.song.artist].filter(Boolean).join(' · ')}</h3>
       {suggestion.reason} {longTransition(suggestion.transition)}. {transitions[suggestion.transition.type].help}
     </Suggestion>}
