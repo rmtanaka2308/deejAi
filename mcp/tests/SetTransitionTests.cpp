@@ -1364,4 +1364,85 @@ TEST_CASE("A pending choice never brings the old transition back into get_queue"
         }
     }
 }
+
+TEST_CASE("After a move that was undone, the transition that is there again changes nothing",
+          "[set_transition][planned][undoneMove]")
+{
+    enum class By
+    {
+        Nobody,
+        Ai,
+        Person
+    };
+    const auto by = GENERATE(By::Nobody, By::Ai, By::Person);
+    CAPTURE(int(by));
+    Desk desk;
+    desk.add("a", 124);
+    desk.add("b", 130);
+    desk.add("c", 130);
+    desk.add("far", 90);
+    desk.turns(30);
+    const auto there = changeInto(desk, "c");
+    REQUIRE(there);
+    const auto c = desk.entry("c").id;
+    const auto secondsOnScreen = [&] {
+        const auto state = desk.room->state();
+        const auto row =
+            std::ranges::find(state.queue, c, [](const room::QueuedSong &queued) { return queued.song.id; });
+        REQUIRE(row != state.queue.end());
+        return row->transition.value().seconds;
+    };
+    REQUIRE(secondsOnScreen() == 8);
+    // With "far" before them, "b" plays at another speed, and the same beats between "b" and "c" take 7 s.
+    if (by == By::Person)
+    {
+        REQUIRE_FALSE(desk.room->move(desk.entry("far").id, desk.entry("a").id));
+        desk.turns();
+        REQUIRE(changeInto(desk, "c") == there);
+        CHECK(secondsOnScreen() == 7);
+        REQUIRE(desk.undo());
+        desk.turns();
+    }
+    Ai ai(desk);
+    if (by == By::Ai)
+    {
+        ai.use("move_in_queue", {{"songId", desk.entry("far").id}, {"afterId", desk.entry("a").id}});
+        const auto moved = plannedInto(ai.use("get_queue", {}), c);
+        REQUIRE(recordOf(moved) == there);
+        CHECK(moved->seconds == 7);
+        ai.use("undo", {});
+    }
+    REQUIRE(changeInto(desk, "c") == there);
+    CHECK(secondsOnScreen() == 8);
+    const auto told = plannedInto(ai.use("get_queue", {}), c);
+    REQUIRE(recordOf(told) == there);
+    CHECK(told->seconds == 8);
+    const auto answer = ai.choose("c", there->type, there->beats);
+    CHECK(answer["before"]["seconds"].number() == 8);
+    CHECK_FALSE(answer["soundChanges"].boolean());
+    CHECK(ai.commands().empty());
+    CHECK_FALSE(desk.entry("c").chosenTransition);
+}
+
+TEST_CASE("Between songs that do not line up, the crossfade that is already there changes nothing",
+          "[set_transition][planned][plainCrossfade]")
+{
+    // The record keeps fewer decimals of the beats than the last one has.
+    const double bpm = GENERATE(120., 97., 123.45678912345);
+    CAPTURE(bpm);
+    Desk desk;
+    desk.add("a", bpm);
+    desk.add("b", 124, 96, Beat::None);
+    const auto there = changeInto(desk, "b");
+    REQUIRE(there);
+    REQUIRE(there->type == Crossfade);
+    Ai ai(desk);
+    const auto told = plannedInto(ai.use("get_queue", {}), desk.entry("b").id);
+    REQUIRE(recordOf(told) == there);
+    const auto answer = ai.choose("b", Crossfade, told->record.beats);
+    CHECK(answer["before"]["seconds"].number() == 3);
+    CHECK_FALSE(answer["soundChanges"].boolean());
+    CHECK(ai.commands().empty());
+    CHECK_FALSE(desk.entry("b").chosenTransition);
+}
 } // namespace
