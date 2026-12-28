@@ -1,5 +1,6 @@
 // Acceptance tests for #434: a song of the project is separated in the background, by any separator, and its stems stay
 // in the cache. Everything is the real thing, down to the files, except the separator.
+#include "CacheFiles.h"
 #include "PlatformFile.h"
 #include "ProjectStems.h"
 #include "StemCacheInternal.h"
@@ -25,6 +26,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <numbers>
 #include <optional>
 #include <string>
@@ -871,6 +873,59 @@ TEST_CASE("When the disk is almost full, only the songs that have to leave do, t
 #endif
     for (const char *file : {"stems/notes.txt", "stems/mine/vocals.flac", "media/400.wav", "media/500.wav"})
         CHECK((filesIn(temp.path())[file] == before.at(file)));
+}
+
+TEST_CASE("Making room keeps the stems of a song asked for while the songs that wait are read", "[stems]")
+{
+    const ScopedTempDir temp("stems_race");
+    const auto cache = temp.path() / "stems";
+    const auto separator = std::make_shared<FakeSeparator>();
+    const auto wav = [&](int hz) { return temp.path() / (std::to_string(hz) + ".wav"); };
+    const auto folderOf = [&](int hz) { return cache / referenceSha256(wav(hz)); };
+    for (const int hz : {300, 400, 500, 600})
+        writePcmWavFile(wav(hz), 44100, 2, makeSong(44100, 2, 44100, hz), true);
+    for (const int hz : {300, 400, 500})
+        REQUIRE(prepareStems({wav(hz), cache, separator, noLimit, {}, {}}).stems);
+
+    // 500 waits from the start, so it is read before anything leaves. Someone asks for 300 in the middle of that. The
+    // order is always the same, because reading asks whether to stop.
+    std::vector<fs::path> waiting{wav(500)};
+    bool listed = false, locked = false;
+    detail::StemCacheHooks hooks;
+    StemCacheOptions options{wav(600), cache, separator, noLimit, {}, {}};
+    options.waitingSongs = [&] {
+        listed = true;
+        return waiting;
+    };
+    options.isCancelled = [&] {
+        if (listed && waiting.size() == 1)
+        {
+            waiting.push_back(wav(300));
+            // Reading takes long, so nobody else may have to wait for it.
+            std::thread([&] {
+                const std::unique_lock lock(detail::pins().mutex, std::try_to_lock);
+                locked = !lock.owns_lock();
+            }).join();
+        }
+        return false;
+    };
+    SECTION("The cache is over its limit")
+    {
+        options.maxCacheBytes = 1;
+    }
+    SECTION("The disk is full")
+    {
+        // Room for the work only after 400 left. 300 was made first, so it would be the first to leave.
+        hooks.freeBytes = [&] { return fs::exists(folderOf(400)) ? 5 * 44100 * 2 * sizeof(float) - 1 : noLimit; };
+    }
+    const auto result = detail::prepareStemsWithHooks(options, hooks);
+    INFO((result.error ? result.error->message : ""));
+    CHECK(result.stems);
+    CHECK(waiting.size() == 2);
+    CHECK_FALSE(locked);
+    CHECK(fs::exists(folderOf(300)));
+    CHECK(fs::exists(folderOf(500)));
+    CHECK_FALSE(fs::exists(folderOf(400))); // Nobody asked for it, so it still makes room.
 }
 
 TEST_CASE("Making room does not take the stems of a song that the open project already asked for", "[stems]")
