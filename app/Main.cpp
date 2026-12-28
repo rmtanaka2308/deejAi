@@ -10,7 +10,6 @@ class DeejAi final : public deejai::App
     {
     }
 };
-int  probe=0;
 } // namespace
 
 START_JUCE_APPLICATION(DeejAi)
