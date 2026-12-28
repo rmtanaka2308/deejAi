@@ -29,7 +29,7 @@ macro(add_test test_name test_command)
         math(EXPR found "${found} + 1")
         if("${test_name}" STREQUAL "ui.bridge")
             list(APPEND needed ui/stamps/types)
-        elseif("${test_name}" MATCHES "^(bridge[.](acceptance|errors|models)|contract[.](generated|generator)|build[.](juce_unique|node))$")
+        elseif("${test_name}" MATCHES "^(bridge[.](acceptance|errors|models)|contract[.](generated|generator)|build[.](juce_unique|node)|media[.]download)$")
             # The ones above use only the source or the build rules.
         else()
             cmake_path(IS_PREFIX build_dir "${test_command}" NORMALIZE ours)
