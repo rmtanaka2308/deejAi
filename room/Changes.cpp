@@ -4,7 +4,6 @@
 #include "Timeline.h"
 
 #include <algorithm>
-#include <ranges>
 #include <string>
 #include <variant>
 
@@ -73,15 +72,25 @@ const Changes::Change *Changes::find(const mix::MixSong &from, const mix::MixSon
     return &answer.change.emplace(std::move(change));
 }
 
-std::optional<int> Changes::secondsOf(const Transition &record) const
+std::optional<int> Changes::secondsOf(const PlacedSong &from, const PlacedSong &to) const
 {
-    const auto answers = answers_.find({record.fromClipId, record.toClipId});
-    if (answers == answers_.end())
+    const auto answers = answers_.find({from.clip.id, to.clip.id});
+    if (answers == answers_.end() || !from.transition || from.transition->toClipId != to.clip.id)
         return {};
-    // The latest answer is the last one.
-    for (const auto &answer : answers->second | std::views::reverse)
-        if (answer.change && answer.change->type == record.type &&
-            quantizeDouble(answer.change->lengthBeats) == quantizeDouble(record.lengthBeats))
+    const auto &record = *from.transition;
+    // The clip that enters also has its own end, which is about the next change.
+    const auto isThere = [&](const Change &change) {
+        const auto &out = change.from.clip, &in = change.to.clip;
+        // The place in beats may round it by a sample.
+        const auto moved = to.start - from.start - change.entry;
+        return change.onBeat && change.type == record.type &&
+               quantizeDouble(change.lengthBeats) == quantizeDouble(record.lengthBeats) &&
+               out.speed == from.clip.speed && out.sourceOffsetSamples == from.clip.sourceOffsetSamples &&
+               out.lengthSamples == from.clip.lengthSamples && in.speed == to.clip.speed &&
+               in.sourceOffsetSamples == to.clip.sourceOffsetSamples && moved >= -1 && moved <= 1;
+    };
+    for (const auto &answer : answers->second)
+        if (answer.change && isThere(*answer.change))
             return answer.change->seconds;
     return {};
 }

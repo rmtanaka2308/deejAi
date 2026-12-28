@@ -1436,6 +1436,11 @@ struct Room::Impl
             return {};
         return withoutRecord(mix, index, when);
     }
+    // The project keeps fewer decimals of the beats than mix/ gives, and the seconds are only for reading.
+    static bool isSameTransition(const ShownTransition &a, const ShownTransition &b)
+    {
+        return a.type == b.type && quantizeDouble(a.beats) == quantizeDouble(b.beats);
+    }
     static bool hasRecord(const PlacedSong &from, const PlacedSong &to)
     {
         return from.transition && from.transition->toClipId == to.clip.id;
@@ -1444,7 +1449,7 @@ struct Room::Impl
     ShownTransition recorded(const Timeline &mix, std::size_t index) const
     {
         const auto &record = *mix.songs[index - 1].transition;
-        const auto known = changes.secondsOf(record);
+        const auto known = changes.secondsOf(mix.songs[index - 1], mix.songs[index]);
         const auto seconds = known ? double(*known) : std::round(changeSeconds(mix, index));
         return {record.type, record.lengthBeats, record.type == TransitionType::Cut ? 0 : seconds};
     }
@@ -1532,7 +1537,7 @@ struct Room::Impl
                  const ShownTransition &there) const
     {
         if (hasRecord(mix.songs[index - 1], mix.songs[index]))
-            return wanted == there;
+            return isSameTransition(wanted, there);
         const auto plain = plainChange(mix, index);
         // The place in beats may round it by a sample.
         return wanted.type == plain.type && std::abs(wanted.beats - plain.beats) < 0.001;
@@ -1650,7 +1655,7 @@ struct Room::Impl
                 const auto fall = mix::fallOf(duration, from.clip.speed);
                 const auto start =
                     from.start - heardRange(from.clip).start + std::llround(fall.value_or(0) / from.clip.speed);
-                if (fall && start < when.entry && shown != there)
+                if (fall && start < when.entry && !(there && isSameTransition(shown, *there)))
                     choice.reason = kTooLateForLonger;
                 else
                     choice.durations.push_back({shown.beats, shown.seconds});
