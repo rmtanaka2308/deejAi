@@ -97,12 +97,13 @@ class Session
 {
   public:
     explicit Session(fs::path projectFolder, std::uint64_t cacheLimit = media::kStretchCacheLimit,
-                     const ProjectSnapshot *saved = {})
+                     const ProjectSnapshot *saved = {}, std::size_t preparedAtOnce = 2)
         : limit(cacheLimit), folder(std::move(projectFolder))
     {
         bus = saved ? CommandBus::fromSnapshot(*saved).bus : std::make_unique<CommandBus>();
         REQUIRE(bus);
         JobManager::Options options;
+        options.urgentWorkers = preparedAtOnce;
         options.prepare = [this](const JobRequest &request, const CommandBus &) {
             return stretches->prepare(std::get<StretchJob>(request));
         };
@@ -396,7 +397,8 @@ TEST_CASE("Songs at another speed are prepared by themselves in the order they p
           "[stretchJobs]")
 {
     const ScopedTempDir temp("stretch_jobs");
-    Session session(temp.path() / "project");
+    // One at a time, so that they end in the order in which they began.
+    Session session(temp.path() / "project", media::kStretchCacheLimit, nullptr, 1);
     const auto a = session.addSong(300), b = session.addSong(400), c = session.addSong(500), d = session.addSong(600);
     const auto late = session.place(a, 20, 1.25).song, first = session.place(b, 2, 0.9).song,
                middle = session.place(c, 8, 1.1).song;
@@ -716,7 +718,8 @@ TEST_CASE("A song that cannot be prepared says why once, and the others go on", 
 TEST_CASE("Asking for a song that is already on its way answers with the same preparation", "[stretchJobs]")
 {
     const ScopedTempDir temp("stretch_jobs_again");
-    Session session(temp.path() / "project");
+    // One at a time, so that the second one has to wait.
+    Session session(temp.path() / "project", media::kStretchCacheLimit, nullptr, 1);
     session.pauseHalfway = true;
     const std::vector songs{session.place(session.addSong(300), 0, 1.1).song,
                             session.place(session.addSong(400), 2, 1.1).song};

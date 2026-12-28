@@ -6,10 +6,14 @@
 #include "ProjectSpectra.h"
 #include "SongAnalyses.h"
 
+#include <cstdint>
 #include <filesystem>
+#include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
+#include <vector>
 
 namespace deejai::media
 {
@@ -22,8 +26,11 @@ namespace deejai::media
 class ProjectAnalyses final : public SongAnalyses
 {
   public:
+    using Analyze = std::function<AnalyzeResult(const AnalyzeOptions &)>;
+
+    // Tests replace `analyze` to choose when each analysis ends. Runs on the thread of the job.
     ProjectAnalyses(JobManager &jobs, const CommandBus &bus, const ProjectFolder &files,
-                    std::filesystem::path modelPath);
+                    std::filesystem::path modelPath, Analyze analyze = analyzeAudio);
     ~ProjectAnalyses() override;
 
     ProjectAnalyses(const ProjectAnalyses &) = delete;
@@ -33,6 +40,11 @@ class ProjectAnalyses final : public SongAnalyses
     // the file again.
     JobManager::Preparation prepare(const AnalyzeJob &request);
     void jobChanged(const JobStatus &status);
+    // What plays first is analyzed first (RF-30). Call it a few times per second, playing or not, with the next sample
+    // to be heard. The analysis of a song that plays later gives way to the one of the next change of songs, once two
+    // calls in a row find the same next song, so moving songs around quickly throws no work away. Each one gives way
+    // only once, and one that someone asked for never does.
+    void update(std::int64_t sample);
 
     Status read(const Id &mediaId, const std::optional<Range> &range) const override;
     Spectrum readSpectrum(const Id &mediaId, const Range &range) override;
@@ -49,6 +61,14 @@ class ProjectAnalyses final : public SongAnalyses
         std::shared_ptr<const AudioAnalysis> analysis;
         std::optional<JobError> error;
     };
+    // A song of the queue. One that is not in the mix yet comes after all that is.
+    struct Place
+    {
+        Id mediaId;
+        std::int64_t start = std::numeric_limits<std::int64_t>::max(), end = start;
+    };
+
+    void readQueue();
 
     JobDefinition define(const MediaItem &media, bool automatic);
 
@@ -56,7 +76,13 @@ class ProjectAnalyses final : public SongAnalyses
     const CommandBus &bus_;
     const ProjectFolder files_;
     const std::filesystem::path modelPath_;
+    const Analyze analyze_;
     std::map<Id, Song> songs_;
+    // The queue of the project, and the revision that it was made from.
+    std::vector<Place> queue_;
+    std::optional<std::uint64_t> revision_;
+    // The songs of now and the next one, at the last update().
+    std::vector<Id> needed_;
     ProjectSpectra spectra_;
 };
 

@@ -53,7 +53,10 @@ class ProjectStretches final
     ProjectStretches &operator=(const ProjectStretches &) = delete;
 
     // Everything is decided here. Call it a few times per second, playing or not, with the next sample to be heard. A
-    // speed is only prepared when two calls in a row find it in the project, so dragging it starts nothing.
+    // speed is only prepared when two calls in a row find it in the project, so dragging it starts nothing. While songs
+    // of the queue are being read or analyzed, their order and their speeds may still change, so only the ones that
+    // play soon are prepared. The file of the next change waits for no other: one that is halfway gives way and starts
+    // over, once at most.
     void update(std::int64_t sample);
 
     // For PlaybackEngine::FindStretched. Answers from memory, and nothing while the song is not ready.
@@ -80,6 +83,9 @@ class ProjectStretches final
         // The preparation that is not finished. Its job writes to `found` before it ends.
         Id jobId;
         bool running = false;
+        // It already stopped once for another song, so it does not stop again until there is a file. Not even in a new
+        // job, when it left the cache's turn and came back.
+        bool gaveWay = false;
         // Someone cancelled it, and it did not stop yet.
         bool stopping = false;
         std::shared_ptr<File> found;
@@ -87,12 +93,16 @@ class ProjectStretches final
         File file;
         // The last preparation failed or was cancelled by someone.
         bool gaveUp = false;
+        // How many times in a row update() did not find it in the project.
+        int absent = 0;
 
         // Where the first clip that was not heard to its end starts. Nothing when all of them were.
         std::optional<std::int64_t> nextStart(std::int64_t sample) const;
     };
 
     void readProject();
+    void letGoOfAbsent(const std::vector<Song> &hold);
+    bool isOrderSettled();
     std::vector<Song> songsToHold(std::int64_t sample) const;
     JobDefinition define(const Song &song, Entry &entry, bool automatic);
     void cancel(Entry &entry);
@@ -103,6 +113,11 @@ class ProjectStretches final
     // The revision of the project that songs_ was made from.
     std::optional<std::uint64_t> revision_;
     int sampleRate_ = 0;
+    bool hasQueue_ = false;
+    // How many times in a row update() found no song being read or analyzed.
+    int calm_ = 0;
+    // The songs of now and the next one, at the last update().
+    std::vector<Song> needed_;
     std::map<Song, Entry> songs_;
     // Which file is the next one to be checked on the disk.
     std::size_t checks_ = 0;

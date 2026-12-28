@@ -9,10 +9,13 @@
 #include <condition_variable>
 #include <deque>
 #include <exception>
+#include <functional>
 #include <iterator>
 #include <list>
+#include <memory>
 #include <mutex>
 #include <thread>
+#include <unordered_map>
 #include <utility>
 
 namespace deejai
@@ -30,6 +33,8 @@ enum class Phase
 struct Ticket
 {
     std::atomic<Phase> phase{Phase::Open};
+    // A job that cannot wait needs its thread. Not a cancellation: this one runs again later.
+    std::atomic<bool> givesWay{false};
 
     bool advance(Phase next) noexcept
     {
@@ -39,6 +44,11 @@ struct Ticket
     bool stopRequested() const noexcept
     {
         return phase.load() == Phase::StopRequested;
+    }
+    bool shouldStop() const noexcept
+    {
+        const auto now = phase.load();
+        return now == Phase::StopRequested || (now == Phase::Open && givesWay.load());
     }
 };
 
@@ -74,6 +84,57 @@ struct QueuedJob
     std::function<JobOutcome(JobContext &)> run;
     bool automatic = false;
     std::function<std::optional<JobOutcome>(JobContext &)> tryFirst;
+    bool canStartOver = false;
+    // The highest progress told so far, which stays when the job starts over.
+    double announced = -1.0;
+};
+
+// What runFirst() asked for.
+class Order
+{
+  public:
+    Order(const std::vector<Id> &ids, std::size_t needed) : size_(ids.size()), needed_(std::min(needed, ids.size()))
+    {
+        for (std::size_t i = 0; i < ids.size(); ++i)
+            places_.emplace(ids[i], i);
+    }
+    bool has(const Id &id) const
+    {
+        return places_.contains(id);
+    }
+    // The ones that are not in it come last.
+    std::size_t placeOf(const Id &id) const
+    {
+        const auto it = places_.find(id);
+        return it == places_.end() ? size_ : it->second;
+    }
+    bool isNeeded(const Id &id) const
+    {
+        return placeOf(id) < needed_;
+    }
+    void sort(std::deque<QueuedJob> &queue) const
+    {
+        const auto rank = [this](const QueuedJob &job) {
+            if (isNeeded(job.id))
+                return std::pair{0, placeOf(job.id)};
+            // Between them, those that someone asked for stay in the order in which they came.
+            return job.automatic ? std::pair{2, placeOf(job.id)} : std::pair{1, std::size_t(0)};
+        };
+        if (!std::ranges::is_sorted(queue, {}, rank))
+            std::ranges::stable_sort(queue, {}, rank);
+    }
+
+  private:
+    std::unordered_map<Id, std::size_t> places_;
+    std::size_t size_, needed_;
+};
+
+struct RunningJob
+{
+    Id id;
+    std::shared_ptr<Ticket> ticket;
+    Lane lane = Lane::Normal;
+    bool canStartOver = false;
 };
 
 struct Record
@@ -122,7 +183,9 @@ struct JobManager::Impl
     std::mutex mutex;
     std::condition_variable queueChanged;
     std::array<std::deque<QueuedJob>, 4> queues;
-    std::vector<std::shared_ptr<Ticket>> running;
+    // The latest one of each lane.
+    std::array<std::shared_ptr<const Order>, 4> orders;
+    std::vector<RunningJob> running;
     std::vector<Message> inbox;
     bool wakePending = false;
     bool closing = false;
@@ -133,13 +196,14 @@ struct JobManager::Impl
     {
         try
         {
-            for (std::size_t i = 0; i < std::max<std::size_t>(1, options.workers); ++i)
+            for (std::size_t i = 0; i < threadsOf(Lane::Normal); ++i)
                 threads.emplace_back([this] { work(Lane::Normal); });
             for (const auto lane : {Lane::Background, Lane::Urgent, Lane::Lengthy})
-                threads.emplace_back([this, lane] {
-                    lowerThreadPriority();
-                    work(lane);
-                });
+                for (std::size_t i = 0; i < threadsOf(lane); ++i)
+                    threads.emplace_back([this, lane] {
+                        lowerThreadPriority();
+                        work(lane);
+                    });
         }
         catch (...)
         {
@@ -160,8 +224,8 @@ struct JobManager::Impl
             closing = true;
             for (auto &queue : queues)
                 queue.clear();
-            for (auto &ticket : running)
-                ticket->advance(Phase::StopRequested);
+            for (auto &job : running)
+                job.ticket->advance(Phase::StopRequested);
         }
         queueChanged.notify_all();
         for (auto &thread : threads)
@@ -170,6 +234,13 @@ struct JobManager::Impl
     }
 
     // Any thread.
+
+    std::size_t threadsOf(Lane lane) const
+    {
+        if (lane == Lane::Normal)
+            return std::max<std::size_t>(1, options.workers);
+        return lane == Lane::Urgent ? std::max<std::size_t>(1, options.urgentWorkers) : 1;
+    }
 
     void wake()
     {
@@ -220,18 +291,59 @@ struct JobManager::Impl
         queue.insert(place, std::move(job));
     }
 
-    // False when someone cancelled it meanwhile. Whoever cancels from here on finds it in the queue.
-    bool waitAgain(QueuedJob &job)
+    // Under the mutex.
+    void stopRunning(const QueuedJob &job)
     {
-        job.tryFirst = nullptr;
+        std::erase_if(running, [&](const RunningJob &other) { return other.ticket == job.ticket; });
+    }
+
+    // The first job that waits gets a thread now, if it is one of the needed ones. Under the mutex.
+    void makeWay(Lane lane, const Order &order)
+    {
+        const auto &queue = queueOf(lane);
+        if (queue.empty() || !order.isNeeded(queue.front().id))
+            return;
+        std::size_t busy = 0;
+        const RunningJob *last = nullptr;
+        for (const auto &job : running)
+        {
+            if (job.lane != lane)
+                continue;
+            // Its thread is about to be free.
+            if (job.ticket->shouldStop())
+                return;
+            ++busy;
+            if (job.canStartOver && !order.isNeeded(job.id) &&
+                (last == nullptr || order.placeOf(job.id) > order.placeOf(last->id)))
+                last = &job;
+        }
+        if (busy >= threadsOf(lane) && last != nullptr)
+            last->ticket->givesWay = true;
+    }
+
+    // False when someone cancelled it meanwhile. Whoever cancels from here on finds it in the queue.
+    bool waitAgain(QueuedJob &job, Lane lane)
+    {
         {
             const std::lock_guard lock(mutex);
             if (job.ticket->stopRequested())
                 return false;
-            std::erase(running, job.ticket);
+            stopRunning(job);
             inbox.push_back({job.id, WaitsAgain{}});
             if (!closing)
-                enqueue(Lane::Lengthy, std::move(job));
+            {
+                auto &queue = queueOf(lane);
+                if (job.ticket->givesWay.exchange(false))
+                {
+                    // Only once, or a queue that never stops changing would never let it end.
+                    job.canStartOver = false;
+                    // Its thread may take another one before the next runFirst().
+                    queue.push_front(std::move(job));
+                    orders[static_cast<std::size_t>(lane)]->sort(queue);
+                }
+                else
+                    enqueue(lane, std::move(job));
+            }
         }
         wake();
         queueChanged.notify_all();
@@ -397,12 +509,12 @@ struct JobContext::Access
     JobManager::Impl &impl;
     const Id &id;
     Ticket &ticket;
-    double announced = -1.0;
+    double &announced;
 };
 
 bool JobContext::cancelRequested() const noexcept
 {
-    return access_.ticket.stopRequested();
+    return access_.ticket.shouldStop();
 }
 
 void JobContext::setProgress(double fraction)
@@ -438,13 +550,15 @@ void JobManager::Impl::work(Lane lane)
                 return;
             job = std::move(queue.front());
             queue.pop_front();
-            running.push_back(job.ticket);
+            running.push_back({job.id, job.ticket, lane, job.canStartOver});
+            // Here, so that the news come in the order in which the jobs left the queue.
+            inbox.push_back({job.id, Started{}});
         }
-        post(job.id, Started{});
+        wake();
         std::optional<JobOutcome> outcome = JobCancelled{};
         try
         {
-            JobContext::Access access{*this, job.id, *job.ticket};
+            JobContext::Access access{*this, job.id, *job.ticket, job.announced};
             JobContext context(access);
             if (!context.cancelRequested())
                 outcome = job.tryFirst ? job.tryFirst(context) : job.run(context);
@@ -459,10 +573,13 @@ void JobManager::Impl::work(Lane lane)
         }
         if (!outcome)
         {
-            if (waitAgain(job))
+            job.tryFirst = nullptr;
+            if (waitAgain(job, Lane::Lengthy))
                 continue;
             outcome = JobCancelled{};
         }
+        if (std::holds_alternative<JobCancelled>(*outcome) && job.ticket->givesWay && waitAgain(job, lane))
+            continue;
         // Release what the body captured here, not on the message thread.
         job.run = nullptr;
         job.tryFirst = nullptr;
@@ -470,7 +587,7 @@ void JobManager::Impl::work(Lane lane)
             post(job.id, FinalStage{});
         {
             const std::lock_guard lock(mutex);
-            std::erase(running, job.ticket);
+            stopRunning(job);
         }
         post(job.id, std::move(*outcome));
     }
@@ -528,8 +645,8 @@ JobManager::StartResult JobManager::start(JobDefinition definition)
                           : !definition.background ? Lane::Normal
                           : definition.urgent      ? Lane::Urgent
                                                    : Lane::Background;
-        impl_->enqueue(lane,
-                       {id, ticket, std::move(definition.run), definition.automatic, std::move(definition.tryFirst)});
+        impl_->enqueue(lane, {id, ticket, std::move(definition.run), definition.automatic,
+                              std::move(definition.tryFirst), definition.canStartOver});
     }
     // One may wake a thread that does not take this kind of job.
     impl_->queueChanged.notify_all();
@@ -537,11 +654,21 @@ JobManager::StartResult JobManager::start(JobDefinition definition)
     return id;
 }
 
-void JobManager::runFirst(const std::vector<Id> &ids)
+void JobManager::runFirst(const std::vector<Id> &ids, std::size_t needed)
 {
+    // Before the mutex, which the threads of the jobs wait for.
+    const auto order = std::make_shared<const Order>(ids, needed);
     const std::lock_guard lock(impl_->mutex);
-    for (auto &queue : impl_->queues)
-        std::ranges::stable_sort(queue, {}, [&](const QueuedJob &job) { return std::ranges::find(ids, job.id); });
+    for (const auto lane : {Lane::Normal, Lane::Background, Lane::Urgent, Lane::Lengthy})
+    {
+        auto &queue = impl_->queueOf(lane);
+        // Another list may have put the jobs of this lane in order.
+        if (std::ranges::none_of(queue, [&](const QueuedJob &job) { return order->has(job.id); }))
+            continue;
+        order->sort(queue);
+        impl_->orders[static_cast<std::size_t>(lane)] = order;
+        impl_->makeWay(lane, *order);
+    }
 }
 
 bool JobManager::cancel(const Id &id)
