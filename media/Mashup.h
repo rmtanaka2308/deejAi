@@ -35,6 +35,8 @@ struct MashupOptions
     // long as the base, give or take 10 ms.
     double voiceSpeed = 1;
     int voiceSemitones = 0;
+    // How much louder than in its own song the voice gets. Absent, it gets the loudness of the base.
+    std::optional<double> voiceVolumeDb;
 
     // Never overwritten. Temporary files go to the same folder and are gone when the call returns.
     std::filesystem::path outputPath;
@@ -55,6 +57,8 @@ struct MashupInfo
     std::int64_t durationSamples = 0;
     // "Voz de X com a base de Y", the same text that is in the file.
     std::string title;
+    // How much louder than in its own song each part ended up.
+    double voiceVolumeDb = 0, baseVolumeDb = 0;
 };
 
 enum class MashupStatus
@@ -95,10 +99,10 @@ struct MashupResult
 };
 
 // Writes a WAV with the voice of one song over the base of another (RF-40, ADR 0016). It chooses nothing: the parts,
-// the speed and the pitch come from mix::suggestMashups. The voice gets the loudness of the base, but is never raised
-// by more than kMaxLoudnessGainDb. The base keeps its volume, unless the sum would pass full scale: then both are
-// turned down together by one fixed gain. Reads and writes in blocks, so memory grows neither with the songs nor with
-// the parts. The output appears atomically, and cancelling or failing leaves nothing behind. Never throws, and must
-// never be called on the audio thread.
+// the speed and the pitch come from mix::suggestMashups. Unless its volume comes too, the voice gets the loudness of
+// the base, but is never raised by more than kMaxLoudnessGainDb. The base keeps its volume, unless the sum would pass
+// full scale: then both are turned down together by one fixed gain. Reads and writes in blocks, so memory grows neither
+// with the songs nor with the parts. The output appears atomically, and cancelling or failing leaves nothing behind.
+// Never throws, and must never be called on the audio thread.
 MashupResult renderMashup(const MashupOptions &options);
 } // namespace deejai::media

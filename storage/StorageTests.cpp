@@ -1046,6 +1046,73 @@ TEST_CASE("A v1 project without clip speeds opens the same and a broken speed is
     CHECK(readRawFile(path) == text);
 }
 
+// The test above already opens and saves a media without this field.
+TEST_CASE("What a mashup was made from survives saving and reopening, and a broken recipe is refused", "[storage]")
+{
+    TempDir temp;
+    const auto dir = temp.path / "mashup";
+    const auto file = dir / utf8ToPath(kProjectFileName);
+    ProjectSession session;
+    REQUIRE(session.createProject(dir, {generateId(), "Mashup", 48000, 124.0, {4, 4}}).ok);
+    // The project does not have the song of the base.
+    const auto voice = generateId(), base = generateId(), mashup = generateId();
+    REQUIRE(session.bus().execute(ImportMediaCommand{voice, "media/a.wav", "sha256:a", 480000}).ok);
+    REQUIRE(session.bus()
+                .execute(ImportMediaCommand{
+                    mashup, "media/m.wav", "sha256:m", 96000, "", "",
+                    MashupRecipe{{voice, 1000, 480000}, {base, 0, 96000}, 1 / 1.03, 2, 14.1, -0.2, true}})
+                .ok);
+    const auto saved = session.bus().snapshot();
+    REQUIRE(session.saveProject().ok);
+    const auto text = readRawFile(file);
+    const auto written = wire::parse(text);
+    CHECK(written["formatVersion"].number() == 1);
+    CHECK_FALSE(written["media"].array().at(0).has("mashup"));
+    REQUIRE(session.openProject(dir).ok);
+    CHECK(session.bus().snapshot() == saved);
+    REQUIRE(session.saveProject().ok);
+    CHECK(readRawFile(file) == text);
+
+    const auto song = written["media"].array().at(1).object();
+    const auto refuse = [&](const std::string &field, const std::optional<wire::Json> &value, StorageErrorCode code,
+                            const std::string &says) {
+        INFO(field);
+        auto recipe = song.at("mashup").object();
+        recipe.erase(field);
+        if (value)
+            recipe.emplace(field, *value);
+        auto broken = song;
+        broken["mashup"] = recipe;
+        auto project = written.object();
+        project["media"] = wire::Array{written["media"].array().at(0), broken};
+        writeRawFile(file, wire::encodePretty(project));
+        const auto result = session.openProject(dir);
+        REQUIRE_FALSE(result.ok);
+        const auto said = result.error->path + ": " + result.error->message;
+        INFO(said);
+        CHECK(result.error->code == code);
+        CHECK(said.find(says) != std::string::npos);
+        CHECK(session.bus().snapshot() == saved);
+    };
+    refuse("bridge", {}, StorageErrorCode::SchemaViolation, "media[1].mashup.bridge");
+    refuse("voiceSemitones", 3, StorageErrorCode::SchemaViolation, "media[1].mashup.voiceSemitones");
+    refuse("drums", 1, StorageErrorCode::UnknownField, "media[1].mashup.drums");
+    refuse("voice", wire::Object{{"mediaId", voice}, {"startSample", 1000}, {"endSample", 480001}},
+           StorageErrorCode::ModelValidationFailed, "Media " + mashup);
+
+    // The command bus never lets these in, so writing the file is the last place to refuse them.
+    auto tooLong = saved, silent = saved;
+    tooLong.media.at(1).mashup.value().base.endSample = std::int64_t{1} << 53;
+    silent.media.at(1).mashup.value().baseVolumeDb = -std::numeric_limits<double>::infinity();
+    for (const auto &broken : {tooLong, silent})
+    {
+        const auto unwritten = serializeProject(broken);
+        REQUIRE_FALSE(unwritten.ok);
+        CHECK(unwritten.error->code == StorageErrorCode::UnrepresentableValue);
+        CHECK(unwritten.error->path == "media[1].mashup");
+    }
+}
+
 TEST_CASE("JSON integer precision boundary refuses integers above 2^53-1 without rounding", "[storage]")
 {
     TempDir temp;

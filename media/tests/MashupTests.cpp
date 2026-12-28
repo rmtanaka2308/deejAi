@@ -432,6 +432,44 @@ TEST_CASE("The voice gets the loudness of the base and the sum stays within full
         CHECK(worst < 2.0 / 32768);
 }
 
+TEST_CASE("The voice gets the volume that was chosen, and the answer says how loud each part ended up", "[mashup]")
+{
+    struct Case
+    {
+        // How much louder than in its song. Absent, the voice follows the base.
+        std::optional<double> voiceDb;
+        double baseLevel;
+        bool turnedDown = false;
+    };
+    const auto [voiceDb, baseLevel, turnedDown] =
+        GENERATE(Case{0, 0.2}, Case{6, 0.2}, Case{0, 0.95, true}, Case{{}, 0.2}, Case{{}, 0.9, true});
+    // The cache turned the voice down only to fit in its file, so nobody may hear it.
+    const double gainDb = GENERATE(0.0, -6.0);
+    CAPTURE(voiceDb.value_or(-1), baseLevel, gainDb);
+    // The two waves are at the top together only because one is not a multiple of the other.
+    Songs songs(tone(440, 0.1), tone(250, baseLevel), {.gainDb = gainDb});
+    songs.options.voiceVolumeDb = voiceDb;
+    const auto result = renderMashup(songs.options);
+    REQUIRE(result.info);
+    const auto wav = readWavWithJuce(songs.options.outputPath);
+    REQUIRE(wav.ok);
+    const auto heard = apart(wav.interleaved);
+    const auto louderDb = [&](int channel, double level) {
+        const double rms = measureRmsAmplitude(heard, 2, channel, wav.numFrames / 4, wav.numFrames / 2);
+        return 20 * std::log10(rms * std::numbers::sqrt2 / level);
+    };
+    const double voice = louderDb(0, 0.1), base = louderDb(1, baseLevel);
+    CAPTURE(voice, base);
+    // Far below the 1 dB that an ear notices, and above what the 16 bits of the cache get wrong.
+    constexpr double tolerance = 0.01;
+    CHECK(std::abs(result.info->voiceVolumeDb - voice) < tolerance);
+    CHECK(std::abs(result.info->baseVolumeDb - base) < tolerance);
+    // What does not fit in the file turns down both parts alike.
+    if (voiceDb)
+        CHECK(std::abs(voice - base - *voiceDb) < tolerance);
+    CHECK((base < -0.2) == turnedDown);
+}
+
 TEST_CASE("The mashup starts and ends without a click, and the first beat keeps its strength", "[mashup]")
 {
     const int semitones = GENERATE(0, 1);
@@ -567,6 +605,8 @@ TEST_CASE("What cannot become a mashup says why and leaves nothing behind", "[ma
         {Code::InvalidArgument, [&] { songs.cut(2, 13, 8); }}, // one second past the end
         {Code::InvalidArgument, [&] { options.voiceSemitones = 3; }},
         {Code::InvalidArgument, [&] { options.voiceSpeed = std::nan(""); }},
+        {Code::InvalidArgument, [&] { options.voiceVolumeDb = std::nan(""); }},
+        {Code::InvalidArgument, [&] { options.voiceVolumeDb = 121; }},
         {Code::InvalidArgument, [&] { options.voiceSpeed = 1.05; }}, // the voice would end early
         {Code::SourceUnreadable, [&] { options.backingSongPath = songs.temp.path() / "missing.wav"; }},
         {Code::SourceUnreadable, [&] { otherStems([&](auto &stems) { stems.files[0] = "missing.flac"; }); }},

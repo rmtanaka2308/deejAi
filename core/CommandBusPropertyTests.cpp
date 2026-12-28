@@ -127,6 +127,23 @@ void assertModelInvariants(const ProjectSnapshot &snap)
         REQUIRE(m.durationSamples > 0);
         mediaDurations.emplace(m.id, m.durationSamples);
     }
+    for (const auto &m : snap.media)
+    {
+        if (!m.mashup)
+            continue;
+        for (const auto &excerpt : {m.mashup->voice, m.mashup->base})
+        {
+            REQUIRE(isValidUuid(excerpt.mediaId));
+            REQUIRE(excerpt.startSample >= 0);
+            REQUIRE(excerpt.startSample < excerpt.endSample);
+            // The song may be gone.
+            const auto song = mediaDurations.find(excerpt.mediaId);
+            REQUIRE((song == mediaDurations.end() || excerpt.endSample <= song->second));
+        }
+        REQUIRE(m.mashup->voiceSpeed == quantizeDouble(m.mashup->voiceSpeed));
+        REQUIRE(std::abs(m.mashup->voiceSemitones) <= kMaxVoiceSemitones);
+        REQUIRE(std::abs(m.mashup->voiceVolumeDb) <= kMaxMashupVolumeDb);
+    }
 
     std::unordered_set<Id> clipIds, leaving, entering, queuedClips;
     std::unordered_map<Id, Id> mediaOfClip;
@@ -467,6 +484,19 @@ Command randomCommand(std::mt19937_64 &rng, std::uint64_t seed, std::uint64_t &i
         return rng() % 2 == 0 ? transition.fromClipId : transition.toClipId;
     };
     const auto effects = collectAllEffects(snap);
+    // Often past the end of the song or one of the limits, and must then be refused.
+    const auto randomRecipe = [&] {
+        const auto excerpt = [&] {
+            const auto start = static_cast<std::int64_t>(rng() % 96000);
+            return MashupExcerpt{pickMedia(), start, start + static_cast<std::int64_t>(rng() % 96000)};
+        };
+        MashupRecipe recipe{excerpt(), excerpt()};
+        recipe.voiceSpeed = randomSpeed();
+        recipe.voiceSemitones = static_cast<int>(rng() % 6) - kMaxVoiceSemitones - 1;
+        recipe.voiceVolumeDb = static_cast<double>(rng() % 2500) / 10 - 125;
+        recipe.bridge = rng() % 2 == 0;
+        return recipe;
+    };
 
     switch (op)
     {
@@ -478,9 +508,13 @@ Command randomCommand(std::mt19937_64 &rng, std::uint64_t seed, std::uint64_t &i
         return RenameTrackCommand{pickTrack(), "R" + std::to_string(rng() % 1000)};
     case 3:
         return ReorderTrackCommand{pickTrack(), snap.tracks.empty() ? 0 : (rng() % snap.tracks.size())};
-    case 4:
-        return ImportMediaCommand{nextId(), "media/x.wav", "sha256:x",
-                                  96000 + static_cast<std::int64_t>(rng() % 480000)};
+    case 4: {
+        ImportMediaCommand media{nextId(), "media/x.wav", "sha256:x",
+                                 96000 + static_cast<std::int64_t>(rng() % 480000)};
+        if (rng() % 2 == 0)
+            media.mashup = randomRecipe();
+        return media;
+    }
     case 5: {
         const auto mediaId = pickMedia();
         std::int64_t dur = 96000;
@@ -839,7 +873,17 @@ Objects objectsOf(const ProjectSnapshot &project)
                 all["curve " + owner + " " + curve.param] += asText(point.beat, point.value);
     };
     for (const auto &media : project.media)
-        all["media " + media.id] = asText(media.path, media.hash, media.durationSamples, media.title, media.artist);
+    {
+        auto &text = all["media " + media.id] =
+            asText(media.path, media.hash, media.durationSamples, media.title, media.artist);
+        if (const auto &recipe = media.mashup)
+        {
+            for (const auto &excerpt : {recipe->voice, recipe->base})
+                text += asText(excerpt.mediaId, excerpt.startSample, excerpt.endSample);
+            text += asText(recipe->voiceSpeed, recipe->voiceSemitones, recipe->voiceVolumeDb, recipe->baseVolumeDb,
+                           recipe->bridge);
+        }
+    }
     for (const auto &track : project.tracks)
     {
         addChannel("track ", track);

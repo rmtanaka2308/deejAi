@@ -254,8 +254,14 @@ struct Randomizer
             return RenameTrackCommand{track, "Faixa " + std::to_string(below(9))};
         case 3:
             return ReorderTrackCommand{track, below(project.tracks.size())};
-        case 4:
-            return ImportMediaCommand{id, "a.wav", "abc", 480000};
+        case 4: {
+            ImportMediaCommand media{id, "a.wav", "abc", 480000};
+            // Without drawing anything else, which would change every edit after this one.
+            if (const auto song = project.media.empty() ? id : project.media.front().id; ids % 2 == 0)
+                media.mashup = MashupRecipe{
+                    {song, 0, 48000 + ids}, {song, 48000, 480000}, 0.97, ids % 5 - 2, db, db / 3, ids % 4 == 0};
+            return media;
+        }
         case 5:
             return MoveClipCommand{clip.id, track, beat()};
         case 6:

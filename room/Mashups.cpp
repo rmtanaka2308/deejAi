@@ -209,7 +209,9 @@ std::optional<Mashups::End> Mashups::build()
     mashup.backingSongPath = tools_.files.find(base.path);
     mashup.voiceSpeed = parts.reason.voiceSpeed;
     mashup.voiceSemitones = parts.reason.voiceSemitones;
-    auto prepared = media::prepareMashupJob(std::move(mashup), tools_.render, bus_, tools_.files.directory());
+    auto prepared = media::prepareMashupJob(
+        std::move(mashup), {parts.voice, parts.backing, parts.reason.voiceSpeed, parts.reason.voiceSemitones},
+        tools_.render, bus_, tools_.files.directory());
     auto *job = std::get_if<JobDefinition>(&prepared);
     if (!job)
         return stop(Notice::Tone::Error, media::kMashupFailed);

@@ -1068,6 +1068,8 @@ TEST_CASE("The schema covers the entire bus and uses its limits")
     limits("Pan", kMinPan, kMaxPan);
     limits("Bpm", kMinBpm, kMaxBpm);
     limits("ClipSpeed", kMinClipSpeed, kMaxClipSpeed);
+    limits("VoiceSemitones", -kMaxVoiceSemitones, kMaxVoiceSemitones);
+    limits("MashupVolumeDb", -kMaxMashupVolumeDb, kMaxMashupVolumeDb);
     limits("Numerator", kMinTimeSignatureNumerator, kMaxTimeSignatureNumerator);
     std::set<int> allowed;
     for (auto &n : defs["Denominator"]["enum"].array())
@@ -1217,6 +1219,34 @@ TEST_CASE("Optional media tags survive a project round trip")
     REQUIRE(reopened == bus.snapshot());
     REQUIRE(reopened.media.front().title == "Manhã");
     REQUIRE(reopened.media.front().artist == "Grupo");
+}
+
+TEST_CASE("The page reads what a mashup was made from, and only the app writes it")
+{
+    CommandBus bus;
+    const Id id = generateId(), voice = generateId(), base = generateId();
+    REQUIRE(bus.execute(ImportMediaCommand{
+                            id, "media/m.wav", "", 1152000, "Voz de A com a base de B", "",
+                            MashupRecipe{{voice, 480000, 1632000}, {base, 96000, 1248000}, 0.96875, -1, 3.5, -1.25}})
+                .ok);
+    const auto saved = success(bus, R"({"op":"readProject"})")["project"];
+    CHECK(decodeSnapshot(saved) == bus.snapshot());
+    const auto &media = saved["media"].array().front();
+    const auto excerpt = [](const Id &song, int start, int end) {
+        return Json(Object{{"mediaId", song}, {"startSample", start}, {"endSample", end}});
+    };
+    CHECK(encode(media["mashup"]) == encode(Object{{"voice", excerpt(voice, 480000, 1632000)},
+                                                   {"base", excerpt(base, 96000, 1248000)},
+                                                   {"voiceSpeed", 0.96875},
+                                                   {"voiceSemitones", -1},
+                                                   {"voiceVolumeDb", 3.5},
+                                                   {"baseVolumeDb", -1.25},
+                                                   {"bridge", false}}));
+
+    auto command = media.object();
+    command["kind"] = "import_media";
+    command["id"] = generateId();
+    rejected(bus, execute(command), "UnknownField", "command.mashup");
 }
 
 TEST_CASE("Jobs are started, listed and cancelled through the contract")

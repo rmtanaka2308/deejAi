@@ -4,7 +4,6 @@
 #include "ProjectModel.h"
 
 #include <cstddef>
-#include <cstdint>
 #include <limits>
 #include <span>
 #include <string>
@@ -23,14 +22,8 @@ struct MashupSong
     const media::AudioAnalysis *analysis = nullptr;
 };
 
-struct MashupExcerpt
-{
-    Id mediaId;
-    // Samples of the original, from a downbeat to the exclusive end. On the beat itself, not on its 20 ms mark.
-    std::int64_t startSample = 0, endSample = 0;
-
-    bool operator==(const MashupExcerpt &) const = default;
-};
+// Here it starts on a downbeat and ends on a beat. On the beat itself, not on its 20 ms mark.
+using deejai::MashupExcerpt;
 
 struct MashupReason
 {

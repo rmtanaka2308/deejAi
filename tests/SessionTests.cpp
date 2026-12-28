@@ -3874,6 +3874,22 @@ TEST_CASE("A mashup of two songs goes to the end of the queue, and there it is a
     CHECK(session.room->state().queue.back().song.name == "Voz de Maré com a base de Lume");
     CHECK(encode(session.actions()) == R"(["undo","dismiss"])");
 
+    // Its media keeps what it was made from.
+    const auto mediaOf = [&](const char *name) {
+        return std::ranges::find(before.queue, name, &QueueEntry::fileName)->mediaId;
+    };
+    const auto recipe = std::ranges::find(after.media, mashup.mediaId, &MediaItem::id)->mashup;
+    REQUIRE(recipe);
+    CHECK(recipe->voice.mediaId == mediaOf("Maré.wav"));
+    CHECK(recipe->base.mediaId == mediaOf("Lume.wav"));
+    CHECK(recipe->base.endSample - recipe->base.startSample == 24 * rate);
+    CHECK(recipe->voiceSpeed == quantizeDouble(120.0 / 124));
+    CHECK(recipe->voiceSemitones == 0);
+    // The two were about equally loud, and the sum fits in the file.
+    CHECK(std::abs(recipe->voiceVolumeDb) < 1);
+    CHECK(recipe->baseVolumeDb == 0);
+    CHECK_FALSE(recipe->bridge);
+
     // Drawing the others, or putting them back in order, leaves it there. An undo would now take that back.
     session.act("setShuffle", "on", !shuffled);
     CHECK(session.bus().queue().back().id == mashup.id);
@@ -3897,6 +3913,7 @@ TEST_CASE("A mashup of two songs goes to the end of the queue, and there it is a
     REQUIRE(session.child("Fim de tarde/stems").deleteRecursively());
     session.openAgain("Fim de tarde");
     CHECK(session.bus().queue() == after.queue);
+    CHECK(session.bus().snapshot().media == after.media);
     REQUIRE(session.songs().size() == 4);
     const auto song = session.songs().back();
     // 48 beats of the base, which plays at its own speed.
