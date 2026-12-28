@@ -3698,6 +3698,37 @@ struct Mashing : OnBeat
             },
             120000));
     }
+    // Only the simulated device advances the song. The job stays at the chosen step until the test lets it go.
+    void playLastDuring(const std::string &step)
+    {
+        addPair();
+        settle(2);
+        separator->hold = step == "separating";
+        holdBuilding = step == "building";
+        REQUIRE(make("Maré", "Lume")["ok"].boolean());
+        waitStep(step);
+        transport(Object{{"op", "seek"}, {"sample", songs().back().end - rate}});
+        ok(ask("play"));
+        REQUIRE(playback->status().state == Transport::State::playing);
+    }
+    void reachEndDuringMashup()
+    {
+        listenUntil([&] { return playback->status().state != Transport::State::playing; });
+        REQUIRE(playback->status().sample == songs().back().end);
+        const auto now = page();
+        REQUIRE(now.has("mashup"));
+        // Pause must still be available even though the device is silent.
+        CHECK(now["playback"]["state"].str() == "playing");
+        const auto &notices = now["notices"].array();
+        CHECK(notices.size() == 1);
+        if (!notices.empty())
+        {
+            CHECK(notices.front()["tone"].str() == "info");
+            const auto &text = notices.front()["text"].str();
+            CHECK(text.find("mashup") != std::string::npos);
+            CHECK(text.find("volta sozinho") != std::string::npos);
+        }
+    }
     // Until the work ends, with the notice that tells it.
     Json waitEnd()
     {
@@ -4141,6 +4172,94 @@ TEST_CASE("Leaving the project in the middle of a mashup leaves nothing of it on
     CHECK(session.files(left) == files);
     CHECK(session.bus().snapshot() == before);
     CHECK_FALSE(session.page().has("mashup"));
+}
+
+TEST_CASE("When the queue runs out during a mashup, the first song ready plays from its start", "[mashup][mashupWait]")
+{
+    Mashing session;
+    session.playLastDuring("building");
+    session.reachEndDuringMashup();
+    SECTION("The mashup is ready first")
+    {
+        session.holdBuilding = false;
+        CHECK(session.waitEnd()["tone"].str() == "success");
+    }
+    SECTION("Another song enters while the mashup is still being made")
+    {
+        session.add("a.wav", 8 * rate);
+        session.waitForSongs(3, 60000);
+        CHECK(session.page()["notices"].array().empty());
+        REQUIRE(session.building);
+    }
+    const auto songs = session.songs();
+    REQUIRE(songs.size() == 3);
+    CHECK(session.playback->status().sample == songs.back().start);
+    REQUIRE(session.playback->status().state == Transport::State::playing);
+    // Tracktion opens the file in the background. A peak above 0.01 is well below either test signal.
+    REQUIRE(waitUntil([&] {
+        session.turn();
+        return session.deliver().getMagnitude(0, block) > 0.01f;
+    }));
+}
+
+TEST_CASE("Pausing before or during the wait keeps the finished mashup silent", "[mashup][mashupWait]")
+{
+    Mashing session;
+    session.playLastDuring("separating");
+    SECTION("Pause before the end")
+    {
+        session.deliver();
+    }
+    SECTION("Pause while waiting")
+    {
+        session.reachEndDuringMashup();
+    }
+    session.ok(ask("pause"));
+    CHECK(session.page()["notices"].array().empty());
+    CHECK(session.page()["playback"]["state"].str() != "playing");
+    session.separator->hold = false;
+    CHECK(session.waitEnd()["tone"].str() == "success");
+    REQUIRE(session.songs().size() == 3);
+    CHECK(session.page()["playback"]["state"].str() != "playing");
+    CHECK(session.playback->status().state != Transport::State::playing);
+}
+
+TEST_CASE("After pausing the wait, Play starts over even while the mashup is being made", "[mashup][mashupWait]")
+{
+    Mashing session;
+    session.playLastDuring("separating");
+    session.reachEndDuringMashup();
+    session.ok(ask("pause"));
+    session.ok(ask("play"));
+    CHECK(session.playback->status().state == Transport::State::playing);
+    CHECK(session.playback->status().sample == 0);
+    CHECK(session.page()["notices"].array().empty());
+    REQUIRE(session.separator->running);
+}
+
+TEST_CASE("A failed or cancelled mashup ends the wait and Play starts the queue over",
+          "[mashup][mashupStops][mashupWait]")
+{
+    Mashing session;
+    session.playLastDuring("separating");
+    session.reachEndDuringMashup();
+    SECTION("Failure")
+    {
+        session.separator->fail = true;
+        session.separator->hold = false;
+        CHECK(session.waitEnd()["tone"].str() == "error");
+    }
+    SECTION("Cancellation from the Sala")
+    {
+        session.ok(ask("cancelMashup"));
+        CHECK(session.waitEnd()["text"].str() == "Separação cancelada");
+    }
+    CHECK(session.songs().size() == 2);
+    CHECK(session.page()["playback"]["state"].str() != "playing");
+    CHECK(session.playback->status().state != Transport::State::playing);
+    session.ok(ask("play"));
+    CHECK(session.playback->status().state == Transport::State::playing);
+    CHECK(session.playback->status().sample == 0);
 }
 
 TEST_CASE("The Sala plays on, without a gap or a click, while a mashup is made", "[mashup]")

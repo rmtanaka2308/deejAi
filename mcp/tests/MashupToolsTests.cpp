@@ -416,6 +416,33 @@ TEST_CASE("The mashup that the AI cancels stops when the request ends, and leave
     CHECK(desk.files() == files);
 }
 
+TEST_CASE("Cancelling a mashup from the chat ends the wait at the end of the queue", "[mashup_tools][mashupWait]")
+{
+    Desk desk;
+    desk.add("Maré");
+    desk.add("Lume");
+    desk.holdBuilding = true;
+    Ai ai(desk);
+    ai.use("make_mashup", ai.pair("Maré", "Lume"));
+    REQUIRE_FALSE(ai.apply().error);
+    desk.waitStep(Step::Building);
+    // Past the end of both 48-second songs, even without a transition.
+    desk.playAt(100);
+    REQUIRE(desk.clock.now.state != Transport::State::playing);
+    ai.ask();
+    ai.use("cancel_mashup");
+    desk.turns();
+    // The request has not been applied yet.
+    CHECK(desk.room->state().playback->state == Transport::State::playing);
+    CHECK(desk.room->state().notices.size() == 1);
+    REQUIRE_FALSE(ai.apply().error);
+    CHECK(desk.waitEnd().text == "Mashup cancelado");
+    CHECK(desk.room->state().notices.size() == 1);
+    CHECK(desk.room->state().playback->state != Transport::State::playing);
+    CHECK(desk.clock.now.state != Transport::State::playing);
+    CHECK(desk.names() == Names{"Maré", "Lume"});
+}
+
 TEST_CASE("A pair that will not do comes back with the reason, for the AI to pass on, and nothing starts",
           "[mashup_tools]")
 {
