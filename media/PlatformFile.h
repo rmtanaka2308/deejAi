@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -125,6 +126,10 @@ enum class Durability
     Rebuildable,
 };
 
+// Tests set it to learn which files waited for the storage device, each by the path it was created for. Called on the
+// thread that waited.
+inline std::atomic<void (*)(const std::filesystem::path &)> onDeviceWait = nullptr;
+
 // RAII temporary output file created exclusively (CREATE_NEW / O_EXCL) in the
 // target's parent directory. Always deletes itself on destruction unless
 // publishing succeeds, so errors, cancellations, and exceptions never
@@ -173,6 +178,7 @@ class AtomicTempFile
     int fd_ = -1;
 #endif
     std::filesystem::path tempPath_;
+    std::filesystem::path targetPath_;
     std::filesystem::path parentDir_;
     Durability durability_ = Durability::Durable;
     bool created_ = false;

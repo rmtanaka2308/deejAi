@@ -51,6 +51,10 @@ struct DecodeOptions
 
     // Polled frequently during I/O, demuxing, decoding, resampling, and hashing.
     std::function<bool()> isCancelled;
+
+    // For an output that the caller deletes or can make again. Nobody waits for the disk to confirm it, so a power cut
+    // may lose or damage it.
+    bool rebuildable = false;
 };
 
 struct DecodedMediaInfo

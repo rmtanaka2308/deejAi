@@ -266,7 +266,9 @@ class Preparation
             throw Failure{problem->code, problem->message};
 
         std::string message;
-        detail::WavWriter writer; // Deletes its temporary file on every way out except a successful publish.
+        // Deletes its temporary file on every way out except a successful publish. The hash in the name tells a file
+        // damaged by a power cut, which is then made again, so nobody waits for the disk.
+        detail::WavWriter writer(detail::Durability::Rebuildable);
         if (!writer.open(folder_ / "new.wav", reader.sampleRate(), reader.channels(), detail::kRf64ThresholdBytes,
                          hooks_.failWriteAfterBytes, message))
             throw Failure{Code::WriteFailed, message};

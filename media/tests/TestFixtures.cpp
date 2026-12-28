@@ -24,6 +24,7 @@ extern "C"
 #include <cstring>
 #include <fstream>
 #include <memory>
+#include <mutex>
 #include <numbers>
 #include <random>
 #include <stdexcept>
@@ -134,6 +135,35 @@ void drainEncodedPackets(AVCodecContext *enc, AVFormatContext *fmt, AVStream *st
     }
 }
 } // namespace
+
+namespace
+{
+std::mutex waitsMutex;
+std::vector<std::string> waits;
+} // namespace
+
+DeviceWaits::DeviceWaits()
+{
+    {
+        const std::lock_guard lock(waitsMutex);
+        waits.clear();
+    }
+    detail::onDeviceWait = [](const std::filesystem::path &path) {
+        const std::lock_guard lock(waitsMutex);
+        waits.push_back(detail::pathToUtf8(path.filename()));
+    };
+}
+
+DeviceWaits::~DeviceWaits()
+{
+    detail::onDeviceWait = nullptr;
+}
+
+std::vector<std::string> DeviceWaits::names() const
+{
+    const std::lock_guard lock(waitsMutex);
+    return waits;
+}
 
 ReadWavResult readWavWithJuce(const std::filesystem::path &path)
 {

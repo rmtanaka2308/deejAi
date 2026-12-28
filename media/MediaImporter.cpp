@@ -1398,7 +1398,7 @@ DecodeResult decodeToWavWithHooks(const DecodeOptions &options, const DecodeHook
         if (!packet || !frame)
             return DecodeResult::failure(DecodeErrorCode::InternalError, "Failed to allocate AVPacket/AVFrame");
 
-        WavWriter writer;
+        WavWriter writer(options.rebuildable ? Durability::Rebuildable : Durability::Durable);
         ResamplerState resampler;
 
         int initialSourceRate = audioStream->codecpar->sample_rate;

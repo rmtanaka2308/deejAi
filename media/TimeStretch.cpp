@@ -336,7 +336,7 @@ StretchResult detail::stretchWavWithHooks(const StretchOptions &options, const S
 
         std::string message;
         // Deletes its temporary file on every way out except a successful publish.
-        WavWriter writer;
+        WavWriter writer(options.rebuildable ? Durability::Rebuildable : Durability::Durable);
         if (!writer.open(options.outputPath, reader.sampleRate(), reader.channels(), kRf64ThresholdBytes,
                          hooks.failWriteAfterBytes, message))
             return fail(Code::WriteFailed, message);
