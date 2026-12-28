@@ -1,6 +1,8 @@
 #include "SeparatorProgram.h"
 
+#include "CacheFiles.h"
 #include "PlatformFile.h"
+#include "Sha256.h"
 
 #include <algorithm>
 #include <array>
@@ -307,14 +309,35 @@ std::optional<double> progressIn(std::string_view line)
 }
 } // namespace
 
-SeparatorProgram::SeparatorProgram(std::filesystem::path program, std::filesystem::path weights)
-    : program_(std::move(program)), weights_(std::move(weights))
+SeparatorProgram::SeparatorProgram(std::filesystem::path program, std::filesystem::path weights,
+                                   std::string weightsSha256)
+    : program_(std::move(program)), weights_(std::move(weights)), weightsSha256_(std::move(weightsSha256))
 {
 }
 
 SeparatorIdentity SeparatorProgram::identity() const
 {
     return {"htdemucs-955717e8", "1", 44100};
+}
+
+std::optional<SeparationError> SeparatorProgram::missing(const std::function<void()> &poll) const
+{
+    // Without arguments it ends at once, but the system had to open it, with its libraries.
+    Process process;
+    if (const auto problem = process.start({program_}))
+        return SeparationError{*problem, "The system did not open the separator"};
+    for (std::string ignored; process.follow(ignored);)
+        poll();
+    if (process.problem() == Code::Unavailable)
+        return SeparationError{Code::Unavailable, "The separator or one of its libraries is missing"};
+
+    std::string message;
+    const auto hash = detail::hashFile<detail::Sha256>(weights_, [&](double) { poll(); }, message);
+    if (!hash)
+        return SeparationError{Code::Unavailable, "Cannot read the weights: " + message};
+    if (!weightsSha256_.empty() && *hash != weightsSha256_)
+        return SeparationError{Code::Unavailable, "The weights are not those of the model"};
+    return {};
 }
 
 SeparationResult SeparatorProgram::separate(const SeparationRequest &request)

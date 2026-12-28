@@ -151,6 +151,7 @@ Separa uma música do projeto em voz, bateria, baixo e outros (RF-21). O separad
 **Programa à parte.** `SeparatorProgram` abre o `deejai_separator`, que o build põe ao lado do executável do app, com a licença do Demucs em `separator/LICENSE-demucs.txt`. No Windows ele precisa ficar nessa pasta, onde está a nossa `onnxruntime.dll`: em outra, o sistema daria a ele uma versão antiga.
 
 - **Pesos:** `955717e8-8726e21a.th`, em `deejAi/models` dentro da pasta local da pessoa (`%LOCALAPPDATA%` no Windows, `~/.config` no Linux). Eles nunca vão com o app nem para o repositório ([ADR 0015](../docs/adr/0015-stems-com-demucs.md)). Sem eles, o trabalho termina com `Unavailable`. O aviso e o download são a segunda parte da #483.
+- **Antes de começar:** `missing()` abre o programa sem argumentos, o que mostra se ele e as bibliotecas dele estão no lugar, e lê os pesos inteiros para conferir o SHA-256. Falta de memória só aparece com a separação andando.
 - **Fim:** cancelar, trocar de projeto ou fechar o app encerra o programa sem pedir, e a espera por esse fim é de no máximo 3 s. Se o app morrer, o sistema encerra o programa: Job Object no Windows, sinal de morte do pai no Linux.
 - **Memória no Linux:** o sistema pode matar o programa sem que ele diga nada. Esse fim conta como `NoMemory`.
 
@@ -167,7 +168,7 @@ Separa uma música do projeto em voz, bateria, baixo e outros (RF-21). O separad
 
 **Volume (`gainDb`).** Um stem pode passar do máximo de 16 bits mesmo quando a música não passa. Aí os quatro baixam juntos e `gainDb` diz quanto. Quem tocar precisa devolver esse volume.
 
-**Espaço.** O disco precisa ter lugar para cinco cópias da música sem compressão, cerca de 460 MB em 4 minutos estéreo a 48 kHz. Isso é conferido antes de separar. Se faltar, saem os stems usados há mais tempo, só os necessários. Ficam os que estão em uso, os da própria música e os das músicas que o projeto já pediu e esperam a vez (`waitingSongs`), que o limite de tamanho também respeita. Se nem assim couber, nada é apagado e o erro é `WriteFailed`.
+**Espaço.** O disco precisa ter lugar para cinco cópias da música sem compressão, cerca de 460 MB em 4 minutos estéreo a 48 kHz. Isso é conferido antes de separar, e depois de `StemSeparator::missing()`, para nenhuma música sair por uma separação que nem começaria. Se faltar, saem os stems usados há mais tempo, só os necessários. Ficam os que estão em uso, os da própria música e os das músicas que o projeto já pediu e esperam a vez (`waitingSongs`), que o limite de tamanho também respeita. Se nem assim couber, nada é apagado e o erro é `WriteFailed`.
 
 **Trabalho.** `ProjectStems` cuida de um projeto aberto. Pedir de novo uma música que já está a caminho devolve o mesmo trabalho. Eles são `lengthy` no `JobManager`: um por vez, em uma thread de prioridade baixa só deles. Com outra separação em andamento, o pedido primeiro procura a música no cache, na fila `background` (`onlyReady`), para o que está pronto não esperar minutos. Se não está, o mesmo trabalho entra na fila demorada. O que ficou pronto é segurado enquanto o projeto está aberto, então o limite de 5 GB só vale de fato na primeira separação depois de reabrir.
 

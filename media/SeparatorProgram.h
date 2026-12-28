@@ -3,6 +3,9 @@
 #include "StemSeparator.h"
 
 #include <filesystem>
+#include <functional>
+#include <optional>
+#include <string>
 
 namespace deejai::media
 {
@@ -12,12 +15,16 @@ class SeparatorProgram final : public StemSeparator
 {
   public:
     // Both may be missing, also later: then separate() says Unavailable. See separator/Program.h for the program.
-    SeparatorProgram(std::filesystem::path program, std::filesystem::path weights);
+    // Without the SHA-256 of the weights, only the program notices that they have something else inside.
+    SeparatorProgram(std::filesystem::path program, std::filesystem::path weights, std::string weightsSha256 = {});
 
     SeparatorIdentity identity() const override;
+    // Opens the program and reads the weights whole. Memory that is too little only shows up in separate().
+    std::optional<SeparationError> missing(const std::function<void()> &poll) const override;
     SeparationResult separate(const SeparationRequest &request) override;
 
   private:
     const std::filesystem::path program_, weights_;
+    const std::string weightsSha256_;
 };
 } // namespace deejai::media
