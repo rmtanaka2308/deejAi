@@ -230,6 +230,10 @@ struct JobDefinition
     // For a job that loses nothing but time when it is stopped halfway. It gives way to one that cannot wait, and runs
     // again later, from the start and with the same id. Only once: from then on nothing stops it. See runFirst().
     bool canStartOver = false;
+    // Runs on the message thread right before the commands edit the project, for a job whose edit depends on what the
+    // project is like by then. May change them. With an error, the job fails and nothing is edited. Not called when
+    // there are no commands or no project to edit.
+    std::function<std::optional<JobError>(JobSuccess &)> beforeEdit{};
     // Set it when the id must be known before the job starts. Generated when empty.
     Id id{};
     std::optional<JobSubject> subject{};
