@@ -10,6 +10,8 @@ import { testBars, testChange, testLiveBars, testPassage, testReading } from './
 import { testEditor } from './testEditor'
 import { testModels } from './testModels'
 import { testIcons } from './testIcons'
+import { testMashup } from './testMashup'
+import { testMashupWork } from './testMashupWork'
 import { testColors, testPanel } from './testPanel'
 import { testPlayed } from './testPlayed'
 import { testPlayNow } from './testPlayNow'
@@ -59,6 +61,11 @@ export function focusOn(next: HTMLElement | null, options?: FocusOptions) {
   else last.blur()
   // A window behind the others, as in the CI, moves the focus without telling the page.
   if (!document.hasFocus()) last.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
+}
+/** The same, for a control whose focus the Sala must have heard of. */
+export function enter(next: HTMLElement) {
+  focusOn(next)
+  if (!document.hasFocus()) next.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
 }
 const leaveWindow = () => dispatchEvent(new FocusEvent('blur'))
 export const press = (key: string) =>
@@ -563,7 +570,7 @@ const parts = {
   controls: { icons: testIcons, question: testSaveQuestion, recovery: testRecoveryQuestion, version: testVersionQuestion, stemModel: testStemModelQuestion },
   player: { panel: testPanel, volume: testVolume, shuffle: testShuffle, colors: testColors, bars: testBars, liveBars: testLiveBars, reading: testReading },
   change: { change: testChange, passage: testPassage, playNow: testPlayNow },
-  editor: { suggestion: testSuggestion, editor: testEditor },
+  editor: { suggestion: testSuggestion, editor: testEditor, mashup: testMashup, mashupWork: testMashupWork },
   // The songs that go back to the queue are here only because this part has the most time left.
   chat: { ...testChat, ...testChatSize, ...testModels, requeue: testRequeue, requeueDrag: testRequeueDrag },
   setup: testSetup,

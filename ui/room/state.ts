@@ -106,6 +106,22 @@ export type TransitionChoice = {
   blocked?: string
 }
 
+/** Two songs that fit in a mashup, and why. */
+export type MashupPair = { voiceId: string, baseId: string, reason: string }
+
+/** The app is making a mashup, which takes minutes. Its end is a notice. */
+export type MashupWork = { kind: 'making', voice: string, base: string } & (
+  /** `progress` goes from 0 to 1 through the two steps. */
+  | { step: 'separating' | 'building', progress: number }
+  /** Only before the first one, while the model that separates the songs arrives (#483). `bytes` is the size of all of it. */
+  | { step: 'downloading', progress: number, bytes: number })
+
+/** A song with the voice of one song and the base of another, from the choice of the two until it is in the queue. */
+export type Mashup =
+  /** The person is choosing. The pairs that fit best, the best one first, and none while no two songs fit. */
+  | { kind: 'choosing', pairs: MashupPair[] }
+  | MashupWork
+
 /** What is missing here is missing on the screen too, so a part appears as soon as the engine has it. */
 export type RoomState = {
   /**
@@ -162,6 +178,8 @@ export type RoomState = {
     /** The automatic order waits for the edit. It belongs to this computer, like the volume. */
     orderWaits?: boolean
   }
+  /** After `chooseMashup`. It goes away with `cancelMashup` or when the new song is in the queue. */
+  mashup?: Mashup
 }
 
 export type RoomAction =
@@ -192,6 +210,10 @@ export type RoomAction =
   | { type: 'applyTransition', songId: string, transition: Pick<Transition, 'type' | 'beats'> }
   | { type: 'setOrderWaits', on: boolean }
   | { type: 'setShuffle', on: boolean }
+  /** `cancelMashup` closes the choice or stops the work. */
+  | { type: 'chooseMashup' | 'cancelMashup' }
+  /** Any two songs on the screen: of the queue, playing or already played. */
+  | { type: 'makeMashup', voiceId: string, baseId: string }
   | { type: 'acceptSuggestion' | 'dismissSuggestion', suggestionId: string }
   | { type: 'setSuggestions', on: boolean }
   | { type: 'retryNotice' | 'dismissNotice', noticeId: string }

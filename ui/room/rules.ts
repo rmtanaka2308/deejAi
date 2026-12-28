@@ -1,6 +1,6 @@
 // What the keys do and what is said aloud, apart from the components so it can be tested without a browser.
-import type { Duration, Notice, Playback, QueuedSong, RoomAction, RoomState, Suggestion, Transition, TransitionType } from './state'
-import { longTransition, suggestionsOff } from './texts'
+import type { Duration, Notice, Playback, QueuedSong, RoomAction, RoomState, Song, Suggestion, Transition, TransitionType } from './state'
+import { longTransition, mashupStep, suggestionsOff } from './texts'
 
 type Editor = NonNullable<RoomState['editor']>
 export type Key = { key: string, shiftKey?: boolean, ctrlKey?: boolean, altKey?: boolean, metaKey?: boolean, repeat?: boolean }
@@ -143,6 +143,11 @@ export function applyDraft({ songId, transition }: Editor, { type, beats }: Tran
   return { type: 'applyTransition', songId, transition: { type, beats } }
 }
 
+/** Every song of the Sala, in the order in which they play. */
+export const songsOf = ({ played = [], playback, queue }: {
+  played?: Song[], playback?: { song: Song, mix?: { to: Song } }, queue: Song[]
+}): Song[] => [...played, ...playback ? [playback.song] : [], ...playback?.mix ? [playback.mix.to] : [], ...queue]
+
 /** One suggestion at a time: an open editor hides the one of the queue. */
 export const queueSuggestion = ({ editor, suggestion }: Pick<RoomState, 'editor' | 'suggestion'>) =>
   editor ? undefined : suggestion
@@ -182,11 +187,16 @@ export function allNotices(notices: Notice[], { copyProblem, missing, allMissing
   return own.length ? [...own, ...notices] : notices
 }
 
+/** The step of the mashup that is being made, without its progress. */
+const making = ({ mashup }: RoomState) => mashup?.kind === 'making' ? mashupStep(mashup) + '.' : ''
+
 /** What a screen reader says when the state changes. Empty when there is nothing worth saying. */
 export function announcement(before: RoomState, after: RoomState): string {
   if (before === after) return ''
   const [old, shown] = [before, after].map(s => allNotices(s.notices, s.project))
   const said = shown.filter(n => !old.some(b => b.id === n.id && b.text === n.text)).map(n => n.text)
+  const step = making(after)
+  if (step && step !== making(before)) said.push(step)
   const now = sound(after.playback)
   if (now && now !== sound(before.playback)) said.push(now)
   if (!before.playback && after.playback?.state === 'stopped') said.push(`${after.playback.song.name} já pode tocar.`)

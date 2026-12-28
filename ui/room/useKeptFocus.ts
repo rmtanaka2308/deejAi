@@ -1,9 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, type FocusEvent } from 'react'
 import type { QueuedSong } from './state'
 
+const isFocusLost = () => !document.activeElement || document.activeElement === document.body
+
 /**
- * Finds a new place for the focus when the control that had it leaves the queue: a removed row, a closed editor
- * or an answered suggestion. Without this the focus would be lost, and the next Space would pause the music.
+ * Finds a new place for the focus when the control that had it leaves the queue: a removed row, a closed editor,
+ * an answered suggestion or a mashup that ended. Without this the focus would be lost, and the next Space would pause the music.
  * Spread the result on the section. Rows and editor carry the id of their song in `data-song`.
  */
 export function useKeptFocus(queue: QueuedSong[]) {
@@ -17,6 +19,8 @@ export function useKeptFocus(queue: QueuedSong[]) {
   const before = useRef(queue)
 
   function restore(gone: Element, last: QueuedSong[], now: QueuedSong[]) {
+    // The work of a mashup ended, so another one can start.
+    if (gone.closest('.job')) return ref.current?.querySelector<HTMLElement>('.mashup')?.focus()
     const id = gone.closest('[data-song]')?.getAttribute('data-song')
     const place = (songs: QueuedSong[]) => songs.findIndex(s => s.id === id)
     // The row of the same song, or the one that took its place.
@@ -42,7 +46,8 @@ export function useKeptFocus(queue: QueuedSong[]) {
       pending.current = { gone, last }
       return
     }
-    restore(gone, last, queue)
+    // What came in its place may already have taken the focus, as the work of a mashup does.
+    if (isFocusLost()) restore(gone, last, queue)
   })
 
   useEffect(() => {
@@ -50,7 +55,7 @@ export function useKeptFocus(queue: QueuedSong[]) {
       blurred.current = false
       const lost = pending.current
       pending.current = undefined
-      if (lost && (!document.activeElement || document.activeElement === document.body))
+      if (lost && isFocusLost())
         restore(lost.gone, lost.last, latest.current)
     }
     addEventListener('focus', onWindowFocus)

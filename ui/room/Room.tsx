@@ -1,12 +1,15 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent } from 'react'
 import type { Scene } from './bars'
 import { Header } from './Header'
+import { MashupChoice, MashupNow, MashupProgress } from './Mashup'
 import { Notices } from './Notices'
 import { Player } from './Player'
 import { AddSongs, Queue } from './Queue'
-import { allNotices, announcement, changeIsComing, queueSuggestion, screenKey } from './rules'
+import { allNotices, announcement, changeIsComing, queueSuggestion, screenKey, songsOf } from './rules'
 import type { RoomAction, RoomState } from './state'
+import { mashupWaits } from './texts'
 import { Tip } from './Tip'
+import { useLateClick } from './useLateClick'
 import { useSongChange } from './useSongChange'
 import './room.css'
 
@@ -15,11 +18,13 @@ import './room.css'
  * `levels` gives how strong a song is now. Without it, the player has no bars.
  */
 export function Room({ state, act, levels }: { state: RoomState, act: (action: RoomAction) => void, levels?: Scene['levels'] }) {
-  const { project, blocked, output, playback, played, queue, suggestionsOn, automaticOrder, shuffle, dropping, editor } = state
-  // The same list while nothing in it changes, or the queue is drawn on every tick.
+  const { project, blocked, output, playback, played, queue, suggestionsOn, automaticOrder, shuffle, dropping, editor, mashup } = state
+  // The same lists while nothing in them changes, or the queue and the choice of a mashup are drawn on every tick.
   const { copyProblem, missing, allMissing } = project ?? {}
   const notices = useMemo(() => allNotices(state.notices, { copyProblem, missing, allMissing }),
     [state.notices, copyProblem, missing, allMissing])
+  const song = playback?.song, to = playback?.mix?.to
+  const songs = useMemo(() => songsOf({ played, playback: song && { song, mix: to && { to } }, queue }), [played, song, to, queue])
   const [spoken, setSpoken] = useState('')
   // Readers skip a text equal to the last one, so a repeated one gains an invisible difference.
   const say = useCallback((text: string) => setSpoken(last => last === text ? text + '\u00a0' : text), [])
@@ -47,10 +52,20 @@ export function Room({ state, act, levels }: { state: RoomState, act: (action: R
     return () => removeEventListener('keydown', onKeyDown)
   }, [state, act])
 
+  const work = mashup?.kind === 'making' ? mashup : undefined
+  const isChoosing = mashup?.kind === 'choosing', wasChoosing = useRef(false)
+  const screen = useRef<HTMLDivElement>(null), lateClick = useLateClick()
+  useLayoutEffect(() => {
+    // The choice left with the control that had the focus, and the button that opened it is back.
+    if (wasChoosing.current && !isChoosing && document.activeElement === document.body)
+      screen.current!.querySelector<HTMLElement>('.mashup')?.focus()
+    wasChoosing.current = isChoosing
+  }, [isChoosing])
+
   const files = (event: DragEvent) => event.dataTransfer.types.includes('Files')
   const empty = !playback && !queue.length
   const canUndo = !blocked.undo
-  return <div className={dropping ? 'room dropping' : 'room'}
+  return <MashupNow value={work}><div ref={screen} className={dropping ? 'room dropping' : 'room'} {...lateClick}
     onDragEnter={event => { if (files(event)) act({ type: 'addDragged' }) }}
     // Or the browser would leave the app to open a file dropped too soon.
     onDragOver={event => { if (files(event)) event.preventDefault() }}
@@ -58,17 +73,22 @@ export function Room({ state, act, levels }: { state: RoomState, act: (action: R
     <Header project={project} blocked={blocked} act={act} />
     {empty ? <section className="empty stack" aria-label="Começar">
       <Notices notices={notices} canUndo={canUndo} act={act} />
+      <MashupProgress act={act} />
       <h2 className="display">Comece com suas músicas</h2>
       <p>Arraste arquivos ou uma pasta para cá. A Sala {automaticOrder && 'escolhe a ordem e '}mistura as músicas.</p>
       <div className="row"><AddSongs act={act} /></div>
     </section> : <>
       <Player playback={playback} queue={queue} blocked={blocked} output={output} shuffle={shuffle} levels={levels} coming={coming} change={change} act={act} />
-      <Queue queue={queue} played={played} current={(playback?.mix?.to ?? playback?.song)?.id} notices={notices} canUndo={canUndo}
-        counting={!!playback && playback.state !== 'stopped'} automaticOrder={automaticOrder} shuffle={shuffle}
+      {mashup?.kind === 'choosing' ? <section className="queue" aria-label="Fila">
+        <Notices notices={notices} canUndo={canUndo} act={act} />
+        <MashupChoice pairs={mashup.pairs} songs={songs} act={act} say={say} />
+      </section>
+      : <Queue queue={queue} played={played} current={(to ?? song)?.id} notices={notices} canUndo={canUndo}
+        busy={work && mashupWaits(work)} counting={!!playback && playback.state !== 'stopped'} automaticOrder={automaticOrder} shuffle={shuffle}
         suggestionsOn={suggestionsOn} suggestion={queueSuggestion(state)} editor={editor}
-        coming={coming} change={change} act={act} say={say} />
+        coming={coming} change={change} act={act} say={say} />}
     </>}
     <p className="spoken" role="status">{spoken}</p>
     <Tip />
-  </div>
+  </div></MashupNow>
 }
