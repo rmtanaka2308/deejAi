@@ -87,15 +87,15 @@ class Mashups
         // Its part of the whole work, and how much of it is done.
         double work = 0, done = 0;
         // Once it ends.
-        std::shared_ptr<const media::CachedStems> stems;
+        std::shared_ptr<const media::CachedStems> stems{};
     };
     struct Making
     {
         Recipe recipe;
         // Of the voice and of the base.
-        std::array<Separation, 2> separations;
+        std::array<Separation, 2> separations{};
         // The job that makes the new song, once both are separated, and the place of this song in the queue.
-        Id building, entry;
+        Id building{}, entry{};
         double built = 0;
     };
 

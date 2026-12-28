@@ -66,7 +66,8 @@ struct Work
     std::unique_ptr<Mashups> mashups;
     JobManager jobs{bus,
                     {.prepare = [this](const JobRequest &request, const CommandBus &) { return prepare(request); },
-                     .onChange = [this](const JobStatus &status) { tell(status); }}};
+                     .onChange = [this](const JobStatus &status) { tell(status); },
+                     .wake = [] {}}};
 
     Work()
     {
