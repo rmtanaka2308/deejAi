@@ -7,6 +7,7 @@
 #include "SongAnalyses.h"
 
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -22,8 +23,11 @@ namespace deejai::media
 class ProjectAnalyses final : public SongAnalyses
 {
   public:
+    using Analyze = std::function<AnalyzeResult(const AnalyzeOptions &)>;
+
+    // Tests replace `analyze` to choose when each analysis ends. Runs on the thread of the job.
     ProjectAnalyses(JobManager &jobs, const CommandBus &bus, const ProjectFolder &files,
-                    std::filesystem::path modelPath);
+                    std::filesystem::path modelPath, Analyze analyze = analyzeAudio);
     ~ProjectAnalyses() override;
 
     ProjectAnalyses(const ProjectAnalyses &) = delete;
@@ -56,6 +60,7 @@ class ProjectAnalyses final : public SongAnalyses
     const CommandBus &bus_;
     const ProjectFolder files_;
     const std::filesystem::path modelPath_;
+    const Analyze analyze_;
     std::map<Id, Song> songs_;
     ProjectSpectra spectra_;
 };

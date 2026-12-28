@@ -109,8 +109,9 @@ SongAnalyses::Summary detail::summarize(const AudioAnalysis &analysis)
 }
 
 ProjectAnalyses::ProjectAnalyses(JobManager &jobs, const CommandBus &bus, const ProjectFolder &files,
-                                 std::filesystem::path modelPath)
-    : jobs_(jobs), bus_(bus), files_(files), modelPath_(std::move(modelPath)), spectra_(jobs, bus, files)
+                                 std::filesystem::path modelPath, Analyze analyze)
+    : jobs_(jobs), bus_(bus), files_(files), modelPath_(std::move(modelPath)), analyze_(std::move(analyze)),
+      spectra_(jobs, bus, files)
 {
     const auto project = bus_.snapshot();
     for (const auto &media : project.media)
@@ -136,9 +137,9 @@ JobDefinition ProjectAnalyses::define(const MediaItem &media, bool automatic)
     job.id = generateId();
     // Every file that this leaves behind is a whole cache entry, so cancelling is fine at any moment.
     job.run = [found, mediaId = media.id, wav = files_.find(media.path),
-               cache = files_.directory() / "cache" / "analise",
-               model = modelPath_](JobContext &context) -> JobOutcome {
-        auto result = analyzeAudio(
+               cache = files_.directory() / "cache" / "analise", model = modelPath_,
+               analyze = analyze_](JobContext &context) -> JobOutcome {
+        auto result = analyze(
             {wav,
              cache,
              model,
