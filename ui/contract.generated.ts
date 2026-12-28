@@ -842,7 +842,7 @@ export type RoomChooseMashup = {
   kind: "chooseMashup"
 }
 
-/** Makes a new song with the voice of one song over the base of another (ADR 0016). A pair that does not fit is refused at once, before any work. Otherwise the answer comes at once too, and `mashup` of `RoomStatus` tells of the work, which can take up to two minutes. The new song enters at the end of the queue, in a place that the app does not change, as one undo step. */
+/** Makes a new song with the voice of one song over the base of another (ADR 0016). A pair that does not fit is refused at once, before any work. Otherwise the answer comes at once too, and `mashup` of `RoomStatus` tells of the work, which can take up to two minutes. The new song enters the queue as one undo step, in a place that the app does not change. When the base is right after the voice in the queue, that is between the two, and it joins them. Otherwise it is the end. */
 export type RoomMakeMashup = {
   kind: "makeMashup"
   /** Song that gives the voice: any song of the Sala, also the one that plays and the ones that played. */

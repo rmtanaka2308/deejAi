@@ -143,7 +143,7 @@ TEST_CASE("A mashup asked for in the chat starts when the person agrees, and the
     talk.answer();
     CHECK(talk.turn().state == State::Done);
     talk.desk.holdSeparating = false;
-    CHECK(talk.desk.waitEnd().text == "Mashup adicionado ao fim da fila.");
+    CHECK(talk.desk.waitEnd().text == "Mashup adicionado entre “Maré” e “Lume”.");
 }
 
 TEST_CASE("When the mashup can no longer start, the person reads why in the chat", "[mashup_request]")

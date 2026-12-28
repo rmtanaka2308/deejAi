@@ -108,11 +108,8 @@ struct Desk
             room::Rhythm{[this](const Id &media) { return analyses.whole(media); },
                          [](const Id &, double) { return true; }},
             room::Ordering{}, std::nullopt,
-            room::MashupTools{[this](const StemJob &wanted) -> std::shared_ptr<const media::CachedStems> {
-                                  return separated.contains(wanted.mediaId) ? std::make_shared<media::CachedStems>()
-                                                                            : nullptr;
-                              },
-                              folder, [this](const media::MashupOptions &mashup) { return build(mashup); }});
+            room::MashupTools{[this](const StemJob &wanted) { return stemsOf(wanted.mediaId); }, folder,
+                              [this](const media::MashupOptions &mashup) { return build(mashup); }});
     }
     ~Desk()
     {
@@ -262,6 +259,15 @@ struct Desk
     }
 
   private:
+    // Always of the whole song. Nobody measured the voice, so any part of it will do.
+    std::shared_ptr<const media::CachedStems> stemsOf(const Id &media) const
+    {
+        if (!separated.contains(media))
+            return nullptr;
+        const auto stems = std::make_shared<media::CachedStems>();
+        stems->durationSamples = analyses.songs.at(media).analysis->durationSamples;
+        return stems;
+    }
     JobManager::Preparation read(const std::string &path)
     {
         JobDefinition job{.kind = JobKind::ImportMedia, .editsProject = true};

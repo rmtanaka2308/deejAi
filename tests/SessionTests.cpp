@@ -1,7 +1,8 @@
 // Acceptance tests for F1-27, part 1: the session plays the project through the contract. Then those for F1-17, part 2:
 // the songs that play at another speed are prepared and heard by themselves. At last, those for saving (RF-01, #29),
 // for closing without losing the mix (RNF-07, #214) and for changing projects (RF-01, #117), also with a mix on the
-// beat (#70). The last ones separate songs (RF-21, #481) and make mashups of them (RF-40, #484).
+// beat (#70). The last ones separate songs (RF-21, #481) and make mashups of them (RF-40, #484), also between two songs
+// in a row (#536).
 #include "AnalysisCache.h"
 #include "CommandBridge.h"
 #include "CopySeparator.h"
@@ -23,6 +24,7 @@
 #include "TestDevice.h"
 #include "TestMusic.h"
 #include "Timeline.h"
+#include "Transition.h"
 #include <algorithm>
 #include <atomic>
 #include <catch2/catch_message.hpp>
@@ -31,9 +33,11 @@
 #include <chrono>
 #include <cmath>
 #include <fstream>
+#include <iterator>
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <map>
 #include <numbers>
+#include <numeric>
 #include <optional>
 #include <set>
 #include <thread>
@@ -148,7 +152,12 @@ struct Session
     std::unique_ptr<PlaybackSession> playback;
     std::unique_ptr<media::ProjectAnalyses> analyses;
     std::unique_ptr<media::ProjectStretches> stretches;
-    juce::TimedCallback stretchClock{[this] { stretches->update(playback->status().sample); }};
+    // Both, as in the app (#538).
+    juce::TimedCallback preparationClock{[this] {
+        const auto sample = playback->status().sample;
+        analyses->update(sample);
+        stretches->update(sample);
+    }};
     // Missing in the tests that do not separate songs.
     std::shared_ptr<media::StemSeparator> separator;
     std::unique_ptr<media::ProjectStems> stems;
@@ -163,6 +172,10 @@ struct Session
     // What the analysis finds in each of these files, by name, because the tests have no model. It goes to the cache of
     // the project, where the app looks first, also when the project is opened again.
     std::map<std::string, media::AudioAnalysis> tunes;
+    // The volume that the loudness of each of these files asks for, by name, in dB. The others play as they are.
+    std::map<std::string, double> volumes;
+    // How the next Sala orders the queue by itself. Without this, the songs stay as they arrived.
+    room::Ordering ordering;
     // What the page receives without asking.
     std::vector<Json> roomEvents;
     bool roomChanged = false;
@@ -256,21 +269,25 @@ struct Session
             const auto directory = project->files().directory();
             auto prepared = media::prepareImportJob(request, current, directory);
             std::optional<media::AudioAnalysis> tune;
+            double volume = 0;
             if (const auto *import = std::get_if<ImportJob>(&request))
-                if (const auto known =
-                        tunes.find(media::detail::pathToUtf8(media::detail::utf8ToPath(import->path).filename()));
-                    known != tunes.end())
+            {
+                const auto name = media::detail::pathToUtf8(media::detail::utf8ToPath(import->path).filename());
+                if (const auto known = tunes.find(name); known != tunes.end())
                     tune = known->second;
+                if (const auto known = volumes.find(name); known != volumes.end())
+                    volume = known->second;
+            }
             // Nobody hears a constant level, so its loudness says nothing about its volume.
             if (auto *job = std::get_if<JobDefinition>(&prepared))
-                job->run = [this, directory, tune, read = std::move(job->run)](JobContext &context) {
+                job->run = [this, directory, tune, volume, read = std::move(job->run)](JobContext &context) {
                     auto outcome = read(context);
                     if (const auto *done = std::get_if<JobSuccess>(&outcome); done && tune)
                         keepAnalysis(directory, std::get<ImportResult>(done->result).mediaId, *tune);
                     while (holdReading && (slowDisk || !context.cancelRequested()))
                         std::this_thread::sleep_for(std::chrono::milliseconds(1));
                     if (auto *done = std::get_if<JobSuccess>(&outcome))
-                        std::get<ImportResult>(done->result).gainDb = 0;
+                        std::get<ImportResult>(done->result).gainDb = volume;
                     return outcome;
                 };
             return prepared;
@@ -322,7 +339,7 @@ struct Session
                 return file ? std::optional(StretchedFile{file->path, file}) : std::nullopt;
             });
         services.transport = playback.get();
-        stretchClock.startTimerHz(4);
+        preparationClock.startTimerHz(4);
     }
     void startStems()
     {
@@ -334,7 +351,7 @@ struct Session
     // The order matters: the engine closes the files, their owner stops the preparations, and the jobs end.
     void stopProject()
     {
-        stretchClock.stopTimer();
+        preparationClock.stopTimer();
         services.reviewHistory = nullptr;
         services.room = nullptr;
         services.transport = nullptr;
@@ -401,7 +418,7 @@ struct Session
                       [this](const Id &media, double speed) { return stretches->find(media, speed) != nullptr; }};
         room = std::make_unique<room::Room>(
             bus(), *jobs, *playback, *analyses, [this] { roomChanged = true; }, std::function<void()>{},
-            std::move(rhythm), room::Ordering{}, std::nullopt,
+            std::move(rhythm), ordering, std::nullopt,
             room::MashupTools{[this](const StemJob &wanted) { return stems->find(wanted); }, project->files(),
                               [this](const media::MashupOptions &options) { return build(options); }});
         services.room = room.get();
@@ -3177,6 +3194,11 @@ struct OnBeat : Changing
     // The whole mix, without moving the playback: going back to before a Next takes it back.
     Sound sound() const
     {
+        return sound(0, songs().back().end);
+    }
+    // From one sample of the mix to another.
+    Sound sound(std::int64_t from, std::int64_t to) const
+    {
         PlaybackEngine engine([this](const std::string &path) { return project->files().find(path); }, block,
                               [this](const Id &media, double speed) -> std::optional<StretchedFile> {
                                   auto file = stretches->find(media, speed);
@@ -3185,7 +3207,7 @@ struct OnBeat : Changing
         engine.apply(bus().snapshot());
         for (const auto &file : engine.stretched())
             REQUIRE(file.status == MediaStatus::ready);
-        return engine.render(0, int(songs().back().end));
+        return engine.render(from, int(to - from));
     }
     // Another day, without the files at another speed. `recover` is what the person answers about a newer copy.
     void openAgain(const char *name, bool recover = false)
@@ -3623,6 +3645,12 @@ struct Mashing : OnBeat
     struct Parts
     {
         std::vector<float> voice, base;
+
+        void hear(float left, float right)
+        {
+            voice.push_back((left + right) / 2);
+            base.push_back((left - right) / 2);
+        }
     };
 
     const std::shared_ptr<media::test::CopySeparator> separator = std::make_shared<media::test::CopySeparator>();
@@ -3637,23 +3665,34 @@ struct Mashing : OnBeat
     void addSong(const std::string &name, const Music &music)
     {
         const auto &tune = tunes[name + ".wav"] = mix::test::music(name, music.bpm, music.key, music.beat, music.beats);
-        juce::AudioBuffer<float> audio(2, int(tune.durationSamples));
+        Parts parts;
+        for (std::int64_t i = 0; i < tune.durationSamples; ++i)
+        {
+            const double turn = 2 * std::numbers::pi * double(i) / rate;
+            parts.voice.push_back(float(0.1 * std::sin(turn * music.voice)));
+            parts.base.push_back(float(0.1 * std::sin(turn * music.base)));
+        }
+        addParts(name, parts, music.title);
+    }
+    void addParts(const std::string &name, const Parts &parts, const std::string &title = {})
+    {
+        juce::AudioBuffer<float> audio(2, int(parts.voice.size()));
         for (int i = 0; i < audio.getNumSamples(); ++i)
         {
-            const double turn = 2 * std::numbers::pi * i / rate;
-            const double voice = 0.1 * std::sin(turn * music.voice), base = 0.1 * std::sin(turn * music.base);
-            audio.setSample(0, i, float(voice + base));
-            audio.setSample(1, i, float(voice - base));
+            const auto voice = parts.voice[std::size_t(i)], base = parts.base[std::size_t(i)];
+            audio.setSample(0, i, voice + base);
+            audio.setSample(1, i, voice - base);
         }
         const auto file = child(("input/" + name + ".wav").c_str());
-        writeWav(file, audio, music.title);
+        writeWav(file, audio, title);
         room->add({file.getFullPathName().toStdString()});
     }
-    // Two songs that fit. With the same beat no file at another speed is made, which is slow.
+    // Two songs that fit, for a mashup that goes to the end of the queue: the voice is of the one that comes later
+    // (#536). With the same beat no file at another speed is made, which is slow.
     void addPair()
     {
-        addSong("Maré", {.voice = 330, .base = 1500});
         addSong("Lume", {.voice = 2100, .base = 660});
+        addSong("Maré", {.voice = 330, .base = 1500});
     }
     Id place(const std::string &name) const
     {
@@ -3769,10 +3808,7 @@ struct Mashing : OnBeat
         {
             const auto audio = deliver();
             for (int i = 0; i < block; ++i)
-            {
-                heard.voice.push_back((audio.getSample(0, i) + audio.getSample(1, i)) / 2);
-                heard.base.push_back((audio.getSample(0, i) - audio.getSample(1, i)) / 2);
-            }
+                heard.hear(audio.getSample(0, i), audio.getSample(1, i));
         }
         return heard;
     }
@@ -3813,9 +3849,11 @@ TEST_CASE("A mashup of two songs goes to the end of the queue, and there it is a
     const bool shuffled = GENERATE(false, true);
     CAPTURE(shuffled);
     Mashing session;
+    // The song of the base is the first one, also when the others are drawn, so the one of the voice is never right
+    // before it (#536).
+    session.addSong("Lume", {.voice = 2100, .base = 660});
     session.addSong("Farol", {.bpm = 90, .voice = 550, .base = 770, .beats = 40});
     session.addSong("Maré", {.bpm = 124, .voice = 330, .base = 1500});
-    session.addSong("Lume", {.voice = 2100, .base = 660});
     session.settle(3);
     session.act("setShuffle", "on", shuffled);
     session.settle(3);
@@ -4027,12 +4065,12 @@ TEST_CASE("A mashup that is cancelled or fails leaves the project as it was, and
          {End::NobodySings, "Ninguém canta no trecho escolhido de “Maré”. Escolha outra música para a voz."}}));
     CAPTURE(told, end == End::CancelledSecond);
     Mashing session;
-    session.addSong("Maré", {.voice = end == End::NobodySings ? 0.0 : 330, .base = 1500});
     session.addSong("Lume", {.voice = 2100, .base = 660});
+    session.addSong("Maré", {.voice = end == End::NobodySings ? 0.0 : 330, .base = 1500});
     session.settle(2);
     if (end == End::CancelledSecond)
     {
-        const auto media = session.bus().snapshot().media[0].id;
+        const auto media = session.bus().snapshot().media[1].id;
         session.ok(Separating::request(media));
         session.finishJobs();
         REQUIRE(session.stems->find(media));
@@ -4151,9 +4189,9 @@ TEST_CASE("A mashup goes on when its songs leave the queue and the project is sa
 {
     Mashing session;
     session.addSong("Farol", {.bpm = 90, .voice = 550, .base = 770, .beats = 40});
+    session.addSong("Lume", {.voice = 2100, .base = 660});
     // The title of a song may have what the name of a file cannot.
     session.addSong("Maré", {.voice = 330, .base = 1500, .title = "Maré / Ao vivo"});
-    session.addSong("Lume", {.voice = 2100, .base = 660});
     session.settle(3);
     session.separator->hold = true;
     REQUIRE(session.make("Maré", "Lume")["ok"].boolean());
@@ -4367,4 +4405,496 @@ TEST_CASE("The Sala plays on, without a gap or a click, while a mashup is made",
     second();
     CHECK(session.builder.load() != std::this_thread::get_id());
     requireSmooth(session.heard);
+}
+
+// A mashup between two songs in a row (RF-40, RF-21, RF-39, #536): the voice of the first goes on over the base of the
+// second, which then goes on from where that base stopped. Around each beat of these songs there is a tone of its own,
+// so what is heard says which beat of the file it is.
+namespace
+{
+constexpr double firstTone = 300, toneStep = 25;
+const std::string bridgeName = "Voz de Maré com a base de Lume";
+// Left out on both sides of the mashup, where in 5 ms one of its two parts comes in or goes out.
+constexpr int bridgeEdge = rate / 50;
+
+struct Bridging : Mashing
+{
+    struct Steps
+    {
+        double bpm = 120;
+        int beats = 80;
+        // Before this beat nobody sings, and that is the loudest part of the song.
+        int singsFrom = 0;
+        double volumeDb = 0;
+    };
+    // As they are in the files.
+    std::map<std::string, Parts> sounds;
+
+    // For the app, two songs with the same beats are the same song.
+    void addSteps(const std::string &name, const Steps &steps = {})
+    {
+        auto &tune = tunes[name + ".wav"] =
+            mix::test::music(name, steps.bpm, "8A", mix::test::Beat::Steady, steps.beats);
+        volumes[name + ".wav"] = steps.volumeDb;
+        // The tone changes halfway between two beats, far from where the songs meet.
+        const auto beatOf = [&](std::int64_t sample) {
+            return int(std::lround((double(sample) / rate - mix::test::beatSecond(0, steps.bpm)) * steps.bpm / 60));
+        };
+        for (auto &window : tune.keyEnergy.energy)
+            if (beatOf(window.startSample) < steps.singsFrom)
+                window.rmsDbfs = -6;
+        auto &parts = sounds[name] = {};
+        double turn = 0;
+        for (std::int64_t i = 0; i < tune.durationSamples; ++i)
+        {
+            const int number = beatOf(i);
+            turn += 2 * std::numbers::pi * (firstTone + toneStep * number) / rate;
+            const auto tone = float(0.1 * std::sin(turn));
+            parts.voice.push_back(number < steps.singsFrom ? 0 : tone);
+            parts.base.push_back(tone);
+        }
+        addParts(name, parts);
+    }
+
+    // Until the mix has this many songs, with their files, and the app has nothing else to do by itself. A mashup is
+    // never analyzed here, because these tests have no model.
+    void ready(std::size_t count)
+    {
+        REQUIRE(waitUntil(
+            [&] {
+                turn();
+                const auto all = songs();
+                return all.size() == count && std::ranges::all_of(all, [&](const room::PlacedSong &song) {
+                           return song.clip.speed == 1 || stretches->find(song.clip.mediaId, song.clip.speed);
+                       });
+            },
+            60000));
+        finishJobs();
+        turns(20);
+    }
+    // Asks for the mashup of these two, and the app starts to make it.
+    void start(const std::string &voice = "Maré", const std::string &base = "Lume")
+    {
+        const auto answer = make(voice, base);
+        INFO(encode(answer));
+        REQUIRE(answer["ok"].boolean());
+    }
+    // Until it is in the queue and in the mix.
+    Json bridge(const std::string &voice = "Maré", const std::string &base = "Lume")
+    {
+        const auto count = songs().size();
+        start(voice, base);
+        auto notice = waitEnd();
+        INFO(notice["text"].str());
+        REQUIRE(notice["tone"].str() == "success");
+        ready(count + 1);
+        return notice;
+    }
+    void step(const char *op, std::size_t count)
+    {
+        ok(Object{{"op", op}});
+        ready(count);
+    }
+
+    room::PlacedSong song(const std::string &name) const
+    {
+        const auto all = songs();
+        const auto found = std::ranges::find(all, name, &room::PlacedSong::name);
+        REQUIRE(found != all.end());
+        return *found;
+    }
+    // Without the ids that the app gives again to the changes when it opens a project.
+    std::vector<room::PlacedSong> places() const
+    {
+        auto all = songs();
+        for (auto &song : all)
+        {
+            if (song.transition)
+                song.transition->id = {};
+            if (song.bass)
+                song.bass->eq.id = {};
+        }
+        return all;
+    }
+    // The mix has these songs, in the order of the queue and without a hole.
+    void requireMix(const std::vector<std::string> &names) const
+    {
+        const auto all = songs();
+        INFO(mix());
+        std::vector<std::string> played;
+        std::ranges::transform(all, std::back_inserter(played), &room::PlacedSong::name);
+        REQUIRE(played == names);
+        REQUIRE(std::ranges::equal(bus().queue(), all, {}, &QueueEntry::id, &room::PlacedSong::entryId));
+        for (std::size_t i = 1; i < all.size(); ++i)
+            REQUIRE(all[i].start <= all[i - 1].end);
+    }
+    Parts partsBetween(std::int64_t from, std::int64_t to) const
+    {
+        const auto both = sound(from, to);
+        Parts parts;
+        for (std::size_t i = 0; i < both[0].size(); ++i)
+            parts.hear(both[0][i], both[1][i]);
+        return parts;
+    }
+    // Between these samples of the mix, a part is the one in the file of the song, as if the song played from before
+    // its start until after its end. For songs at their own speed. The tolerance is 5% of the level, or 0.4 dB. One
+    // sample out of place changes the lowest tone by 4% and most of the others by more than 10%. Rounding to 16 bits
+    // and crossing two equal sounds in 5 ms change it by less than 1%.
+    void checkGoesOn(std::vector<float> Parts::*part, const std::string &name, std::int64_t from, std::int64_t to) const
+    {
+        const auto placed = song(name);
+        const auto &file = sounds.at(name).*part;
+        const auto heard = partsBetween(from, to).*part;
+        const double volume = std::pow(10, placed.volumeDb / 20);
+        for (std::size_t i = 0; i < heard.size(); ++i)
+        {
+            const auto at = placed.clip.sourceOffsetSamples + from + std::int64_t(i) - placed.start;
+            const double expected = at < 0 || at >= std::ssize(file) ? 0 : double(file[std::size_t(at)]) * volume;
+            if (std::abs(heard[i] - expected) > 0.05 * 0.1 * volume)
+            {
+                FAIL_CHECK("“" << name << "” does not go on at " << double(from + std::int64_t(i)) / rate
+                               << " s of the mix, " << double(at) / rate << " s of its file: " << heard[i]
+                               << " instead of " << expected << "\n"
+                               << mix());
+                return;
+            }
+        }
+    }
+    void checkVoiceGoesOn() const
+    {
+        const auto start = song(bridgeName).start;
+        checkGoesOn(&Parts::voice, "Maré", start - 2 * rate, start + 2 * rate);
+    }
+    void checkBaseGoesOn() const
+    {
+        const auto start = song("Lume").start;
+        checkGoesOn(&Parts::base, "Lume", start - 2 * rate, start + 2 * rate);
+    }
+    // What the sound device receives from now on, close to twice as fast as real life.
+    void hearFor(int seconds, Parts &heard)
+    {
+        const auto until = heard.voice.size() + std::size_t(seconds) * rate;
+        REQUIRE(waitUntil(
+            [&] {
+                for (int i = 0; i < 4; ++i)
+                {
+                    const auto audio = deliver();
+                    for (int j = 0; j < block; ++j)
+                        heard.hear(audio.getSample(0, j), audio.getSample(1, j));
+                }
+                turn();
+                return heard.voice.size() >= until;
+            },
+            60000));
+    }
+};
+
+struct Beats
+{
+    // In the order in which they are heard, each one once while it lasts. -1 is silence.
+    std::vector<int> numbers;
+    // Where each one starts, in seconds of the sound.
+    std::vector<double> starts;
+    // The level of the tones, in windows of 20 ms.
+    double quietest = 1, loudest = 0;
+};
+
+// Reads the beats of the songs of Bridging. In a tone, the mean of the samples 8 before and 8 after each one is always
+// the same part of it, and this part says which tone it is. Less than 100 ms is the way from one tone to the next.
+Beats beatsIn(const std::vector<float> &sound)
+{
+    constexpr std::size_t window = rate / 50, step = window / 2, lag = 8, steps = 10;
+    Beats beats;
+    int last = -2;
+    std::size_t count = 0;
+    for (auto at = lag; at + window + lag <= sound.size(); at += step)
+    {
+        double power = 0, around = 0;
+        for (auto i = at; i < at + window; ++i)
+        {
+            power += double(sound[i]) * sound[i];
+            around += sound[i] * (double(sound[i - lag]) + sound[i + lag]) / 2;
+        }
+        const double level = std::sqrt(2 * power / window);
+        beats.quietest = std::min(beats.quietest, level);
+        beats.loudest = std::max(beats.loudest, level);
+        const double turn = level < 0.005 ? 0 : std::acos(std::clamp(around / power, -1.0, 1.0)) / lag;
+        const int number =
+            level < 0.005 ? -1 : int(std::lround((turn * rate / (2 * std::numbers::pi) - firstTone) / toneStep));
+        count = number == last ? count + 1 : 1;
+        last = number;
+        if (count == steps && (beats.numbers.empty() || beats.numbers.back() != number))
+        {
+            beats.numbers.push_back(number);
+            beats.starts.push_back(double(at - (steps - 1) * step) / rate);
+        }
+    }
+    return beats;
+}
+
+// At least this many beats, one after the other: none is heard again, missing or silent.
+void checkInARow(const Beats &heard, std::size_t atLeast)
+{
+    REQUIRE_FALSE(heard.numbers.empty());
+    std::vector<int> row(std::max(heard.numbers.size(), atLeast));
+    std::iota(row.begin(), row.end(), heard.numbers.front());
+    CHECK(heard.numbers == row);
+}
+} // namespace
+
+TEST_CASE("The voice of a song goes on over the base of the next one, which goes on from where that base stopped",
+          "[bridge]")
+{
+    // The songs of a group follow the beat of the first one. The second time, it is another song, and it makes these
+    // two play at other speeds.
+    const bool otherSpeeds = GENERATE(false, true);
+    CAPTURE(otherSpeeds);
+    Bridging session;
+    if (otherSpeeds)
+        session.addSteps("Farol", {.bpm = 122, .beats = 48});
+    session.addSteps("Maré", {.volumeDb = -3});
+    session.addSteps("Lume", {.bpm = otherSpeeds ? 124.0 : 120.0, .beats = 88, .volumeDb = -6});
+    session.settle(otherSpeeds ? 3 : 2);
+
+    CHECK(session.bridge()["text"].str() == "Mashup adicionado entre “Maré” e “Lume”.");
+    std::vector<std::string> names{"Maré", bridgeName, "Lume"};
+    if (otherSpeeds)
+        names.insert(names.begin(), "Farol");
+    session.requireMix(names);
+    INFO(session.mix());
+    const auto leaves = session.song("Maré"), mashup = session.song(bridgeName), enters = session.song("Lume");
+    CHECK(mashup.end - mashup.start > 20 * rate);
+    CHECK(mashup.end - mashup.start < 30 * rate);
+    // Both are also heard alone.
+    REQUIRE(leaves.end - leaves.start > 6 * rate);
+    REQUIRE(enters.end - enters.start > 6 * rate);
+
+    const auto from = mashup.start - 4 * rate, to = enters.start + 4 * rate;
+    const auto played = mashup.start + bridgeEdge, silent = mashup.end - bridgeEdge;
+    if (!otherSpeeds)
+    {
+        session.checkGoesOn(&Mashing::Parts::voice, "Maré", from, silent);
+        session.checkGoesOn(&Mashing::Parts::base, "Lume", played, to);
+        return;
+    }
+    const auto heard = session.partsBetween(from, to);
+    const auto voice = beatsIn({heard.voice.begin(), heard.voice.begin() + (silent - from)});
+    const auto base = beatsIn({heard.base.begin() + (played - from), heard.base.end()});
+    checkInARow(voice, 50);
+    checkInARow(base, 50);
+    // Both on the beat of the group, as close as the app asks of two songs that play together.
+    const auto isOnBeat = [&](const Beats &beats, std::int64_t start) {
+        for (std::size_t i = 1; i < beats.starts.size(); ++i)
+        {
+            const double second = beats.starts[i] + double(start - from) / rate;
+            CAPTURE(i, second);
+            CHECK(std::abs(std::remainder(second - voice.starts[1], 60 / 122.0)) * 1000 < mix::kMaxBeatErrorMs);
+        }
+    };
+    isOnBeat(voice, from);
+    isOnBeat(base, played);
+    // As loud as each song alone.
+    for (const auto &[beats, song] : {std::pair{voice, leaves}, std::pair{base, enters}})
+    {
+        const double level = 0.1 * std::pow(10, song.volumeDb / 20);
+        CHECK(beats.quietest > 0.9 * level);
+        CHECK(beats.loudest < 1.1 * level);
+    }
+}
+
+TEST_CASE("A mashup asked for while its first song plays goes in ahead of it, and Next goes on from where it is",
+          "[bridge]")
+{
+    Bridging session;
+    session.addSteps("Maré", {.beats = 120});
+    session.addSteps("Lume");
+    session.settle(2);
+    session.playFrom(1);
+    session.start();
+    // Slower than real life, so that a busy machine still has time.
+    REQUIRE(waitUntil(
+        [&] {
+            session.listen();
+            session.turn();
+            return session.songs().size() == 3;
+        },
+        60000));
+    session.requireMix({"Maré", bridgeName, "Lume"});
+
+    // From close to the change, through it and into the mashup.
+    session.playFrom(int(session.song(bridgeName).start / rate) - 3);
+    Mashing::Parts heard;
+    session.hearFor(8, heard);
+    checkInARow(beatsIn(heard.voice), 14);
+    session.act("next", "change", "cut");
+    session.hearFor(4, heard);
+    CHECK(session.page()["playback"]["song"]["name"].str() == "Lume");
+    // The base of the mashup, and then the one of the song.
+    checkInARow(beatsIn({heard.base.begin() + 5 * rate, heard.base.end()}), 12);
+}
+
+TEST_CASE("Whatever changes in the queue around a mashup, nothing is missing or heard twice, also after opening it",
+          "[bridge]")
+{
+    Bridging session;
+    // The first song of a queue cannot leave it, even when it does not play yet.
+    session.addSteps("Farol", {.beats = 72});
+    session.addSteps("Maré");
+    session.addSteps("Lume", {.beats = 88});
+    session.settle(3);
+    const auto voice = session.place("Maré"), base = session.place("Lume");
+    // Chosen by the person, half as long as the one of the app. It waits while something else is between the two
+    // (ADR 0013).
+    const ChosenTransition chosen{TransitionType::BassSwap, 8, voice};
+    REQUIRE(session.bus().execute(SetChosenTransitionCommand{base, chosen}).ok);
+    session.settle(3);
+    const auto without = session.places();
+    REQUIRE(without[1].transition->type == chosen.type);
+    REQUIRE(without[1].transition->lengthBeats == chosen.beats);
+
+    session.bridge();
+    session.requireMix({"Farol", "Maré", bridgeName, "Lume"});
+    const auto again = session.make("Maré", "Lume");
+    REQUIRE_FALSE(again["ok"].boolean());
+    CHECK(again["error"]["message"].str() == "“Maré” e “Lume” já têm um mashup entre elas.");
+    const auto whole = session.bus().snapshot();
+    session.step("undo", 3);
+    CHECK((session.places() == without));
+    session.step("redo", 4);
+    CHECK((session.bus().snapshot() == whole));
+
+    session.chosen = toPath(session.child("Fim de tarde"));
+    REQUIRE(session.save("saveProject")["ok"].boolean());
+    session.openAgain("Fim de tarde");
+    session.ready(4);
+    CHECK((session.bus().snapshot() == whole));
+    session.checkVoiceGoesOn();
+    session.checkBaseGoesOn();
+
+    // One change at a time, each one undone before the next.
+    const auto mashup = session.song(bridgeName).entryId;
+    const auto undo = [&] {
+        session.step("undo", 4);
+        CHECK((session.bus().snapshot() == whole));
+    };
+    session.act("removeSong", "songId", mashup);
+    session.ready(3);
+    CHECK((session.places() == without));
+    undo();
+
+    session.act("removeSong", "songId", voice);
+    session.ready(3);
+    session.requireMix({"Farol", bridgeName, "Lume"});
+    session.checkBaseGoesOn();
+    undo();
+
+    session.act("removeSong", "songId", base);
+    session.ready(3);
+    session.requireMix({"Farol", "Maré", bridgeName});
+    session.checkVoiceGoesOn();
+    undo();
+
+    // Away from there it is a song like any other, and the two meet as before.
+    REQUIRE_FALSE(session.room->move(mashup, base));
+    session.ready(4);
+    session.requireMix({"Farol", "Maré", "Lume", bridgeName});
+    const auto apart = session.places();
+    CHECK((apart[1] == without[1]));
+    CHECK(apart[2].start == without[2].start);
+    CHECK(apart[2].clip.sourceOffsetSamples == without[2].clip.sourceOffsetSamples);
+    undo();
+}
+
+TEST_CASE("Somebody sings in the whole mashup, even when the loudest part of the song has no voice", "[bridge]")
+{
+    const bool sings = GENERATE(true, false);
+    CAPTURE(sings);
+    Bridging session;
+    session.addSteps("Maré", {.beats = 96, .singsFrom = sings ? 40 : 97});
+    session.addSteps("Lume");
+    session.settle(2);
+    if (!sings)
+    {
+        const auto queue = session.bus().queue();
+        session.start();
+        CHECK(session.waitEnd()["text"].str() ==
+              "Ninguém canta no trecho escolhido de “Maré”. Escolha outra música para a voz.");
+        CHECK((session.bus().queue() == queue));
+        return;
+    }
+    session.bridge();
+    session.requireMix({"Maré", bridgeName, "Lume"});
+    const auto mashup = session.song(bridgeName);
+    checkInARow(beatsIn(session.partsBetween(mashup.start + bridgeEdge, mashup.end - bridgeEdge).voice), 38);
+}
+
+TEST_CASE("A mashup that is late for the song that plays stays out of the queue, and the app says why", "[bridge]")
+{
+    Bridging session;
+    session.addSteps("Maré");
+    session.addSteps("Lume", {.beats = 88});
+    session.settle(2);
+    const auto queue = session.bus().queue();
+    session.playFrom(1);
+    session.separator->hold = true;
+    session.start();
+    session.waitStep("separating");
+    // Less than the 20 s of a mashup are left of this song of 40 s.
+    session.playFrom(27);
+    session.separator->hold = false;
+
+    const std::string late = "“Maré” já passou do ponto em que o mashup entraria.";
+    const auto notice = session.waitEnd();
+    CHECK(notice["text"].str() == late);
+    CHECK(notice["tone"].str() != "success");
+    session.finishJobs();
+    session.turns(20);
+    CHECK(session.bus().snapshot().media.size() == 2);
+    CHECK((session.bus().queue() == queue));
+    // From then on, before separating anything.
+    const auto again = session.make("Maré", "Lume");
+    REQUIRE_FALSE(again["ok"].boolean());
+    CHECK(again["error"]["message"].str() == late);
+}
+
+TEST_CASE("Neither shuffle nor the automatic order parts a mashup from the two songs around it", "[bridge]")
+{
+    const bool shuffles = GENERATE(true, false);
+    CAPTURE(shuffles);
+    Bridging session;
+    if (!shuffles)
+        session.ordering.inBackground = [](const std::function<void()> &work) { work(); };
+    session.openRoom();
+    session.addSteps("Maré");
+    session.addSteps("Lume", {.bpm = 124});
+    session.settle(2);
+    // Whichever the app puts first.
+    const auto before = session.songs();
+    session.bridge(before[0].name, before[1].name);
+    // The first of the two and what comes right after it.
+    const auto together = [&] {
+        std::vector<std::string> names;
+        const auto all = session.songs();
+        for (auto song = std::ranges::find(all, before[0].entryId, &room::PlacedSong::entryId);
+             song != all.end() && names.size() < 3; ++song)
+            names.push_back(song->name);
+        return names;
+    };
+    const std::vector<std::string> expected{
+        before[0].name, "Voz de " + before[0].name + " com a base de " + before[1].name, before[1].name};
+    REQUIRE(together() == expected);
+
+    // They are closer to the first song than the second one is, so the app would put them between the two.
+    for (const int beats : {64, 68, 72, 76})
+        session.addSteps("Farol " + std::to_string(beats), {.beats = beats});
+    session.ready(7);
+    CHECK(together() == expected);
+    for (int i = 0; shuffles && i < 3; ++i)
+        for (const bool on : {true, false})
+        {
+            CAPTURE(i, on);
+            session.act("setShuffle", "on", on);
+            session.ready(7);
+            CHECK(together() == expected);
+        }
 }
