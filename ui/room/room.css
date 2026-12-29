@@ -119,7 +119,8 @@
   isolation: isolate;
 }
 .room .player canvas { position: absolute; z-index: -1; inset: 0; width: 100%; height: 100%; border-radius: inherit; }
-.room .now { grid-area: now; min-width: 0; }
+/* As tall as what comes next with its button, which leaves during a change. Without it, the panel and its bars would jump. */
+.room .now { grid-area: now; min-width: 0; min-height: calc(1.45 * (2 * var(--size-small) + var(--size-title)) + 4 * var(--space-xs) + 2px); }
 .room .bridge-now { display: inline-flex; align-items: center; gap: var(--space-xs); color: var(--action); font-size: var(--size-small); font-weight: var(--weight-strong); }
 .room .bridge-now svg { width: var(--space-lg); height: var(--space-lg); }
 .room .next { grid-area: next; min-width: 0; text-align: right; display: flex; flex-direction: column; align-items: flex-end; gap: var(--space-xs); }
