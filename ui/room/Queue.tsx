@@ -1,6 +1,7 @@
 import { Ban, createLucideIcon, FolderPlus, Layers, Play, Trash2 } from 'lucide-react'
 import { Fragment, memo, useId } from 'react'
 import { Action } from './Action'
+import { AutoMode } from './AutoMode'
 import { BridgeLink, type BridgeEntry } from './BridgeLink'
 import { ChangeButton } from './ChangeButton'
 import { Editor } from './Editor'
@@ -128,6 +129,7 @@ export const Queue = memo(function Queue({
       <h2 className="title" tabIndex={-1}>Fila · {visible.length}</h2>
       <span className="soft">{[shuffle ? 'Aleatório' : automaticOrder && 'Ordem automática',
         counting && ready < visible.length && `${ready} de ${visible.length} prontas`].filter(Boolean).join(' · ')}</span>
+      <AutoMode shuffle={shuffle} />
       <div className="row push">
         {suggestionsOn !== undefined && <button type="button"
           onClick={() => act({ type: 'setSuggestions', on: !suggestionsOn })}>
@@ -141,7 +143,7 @@ export const Queue = memo(function Queue({
     </div>
     <Notices notices={notices} canUndo={canUndo} act={act} />
     <MashupProgress act={act} />
-    {suggestionsOn === false && <p>{shuffle ? suggestionsOffInShuffle : suggestionsOff}</p>}
+    {suggestionsOn === false && <p>{shuffle || !automaticOrder ? suggestionsOffInShuffle : suggestionsOff}</p>}
     {suggestion && <Suggestion id={suggestion.id} keys={keys} act={answer}>
       <small>{' · '}Sugestão para a próxima</small>
       <h3 className="title">{[suggestion.song.name, suggestion.song.artist].filter(Boolean).join(' · ')}</h3>

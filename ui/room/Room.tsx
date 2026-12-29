@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent } from 'react'
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent } from 'react'
+import { Automatic, AutoMode } from './AutoMode'
 import type { Scene } from './bars'
 import { Header } from './Header'
 import { MashupChoice, MashupNow, MashupProgress } from './Mashup'
@@ -18,7 +19,8 @@ import './room.css'
  * `levels` gives how strong a song is now. Without it, the player has no bars.
  */
 export function Room({ state, act, levels }: { state: RoomState, act: (action: RoomAction) => void, levels?: Scene['levels'] }) {
-  const { project, blocked, output, playback, played, queue, suggestionsOn, automaticOrder, shuffle, dropping, editor, mashup } = state
+  const { project, blocked, output, playback, played, queue, suggestionsOn, shuffle, dropping, editor, mashup } = state
+  const automaticOrder = !useContext(Automatic)?.mode?.on && state.automaticOrder
   // The same lists while nothing in them changes, or the queue and the choice of a mashup are drawn on every tick.
   const { copyProblem, missing, allMissing } = project ?? {}
   const notices = useMemo(() => allNotices(state.notices, { copyProblem, missing, allMissing }),
@@ -77,9 +79,11 @@ export function Room({ state, act, levels }: { state: RoomState, act: (action: R
       <h2 className="display">Comece com suas músicas</h2>
       <p>Arraste arquivos ou uma pasta para cá. A Sala {automaticOrder && 'escolhe a ordem e '}mistura as músicas.</p>
       <div className="row"><AddSongs act={act} /></div>
+      <AutoMode shuffle={shuffle} />
     </section> : <>
       <Player playback={playback} queue={queue} blocked={blocked} output={output} shuffle={shuffle} editorSongId={editor?.songId} levels={levels} coming={coming} change={change} act={act} />
       {mashup?.kind === 'choosing' ? <section className="queue" aria-label="Fila">
+        <AutoMode shuffle={shuffle} />
         <Notices notices={notices} canUndo={canUndo} act={act} />
         <MashupChoice pairs={mashup.pairs} mashups={mashup.mashups} songs={songs} act={act} say={say} />
       </section>

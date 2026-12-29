@@ -99,7 +99,7 @@ export function ChatField({ chat, options, act, onBlocked, onNotReady, children 
             setCursor(target.selectionStart)
             setActive(0)
           }} />
-        {last?.state === 'working'
+        {last?.state === 'working' && !last.automatic
           ? <IconButton key="stop" icon={CircleStop} name="Parar pedido" variant="cliOutline" onClick={() => act({ kind: 'stop', turnId: last.id })} />
           : <IconButton key="send" icon={ArrowUp} name="Enviar" variant="cli" blocked={blocked} onClick={send} />}
       </div>

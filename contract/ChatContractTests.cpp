@@ -388,8 +388,7 @@ TEST_CASE("Each request reaches the chat once and brings the new state, or the r
     // Without a good id, the rest of a request never reaches the chat.
     fake.calls.clear();
     for (const auto &[action, code] :
-         {std::pair{R"({"kind":"applyRest"})", "MissingField"},
-          std::pair{R"({"kind":"setAutoMode"})", "MissingField"},
+         {std::pair{R"({"kind":"applyRest"})", "MissingField"}, std::pair{R"({"kind":"setAutoMode"})", "MissingField"},
           std::pair{R"({"kind":"setAutoMode","on":1})", "WrongType"},
           std::pair{R"({"kind":"applyRest","turnId":7})", "WrongType"},
           std::pair{R"({"kind":"applyRest","turnId":"t","rest":[]})", "UnknownField"},

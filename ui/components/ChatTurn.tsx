@@ -69,11 +69,12 @@ export const ChatTurn = memo(function ChatTurn({ turn, last, act, onChoose, onEn
     chooseModel: undefined,
     newConversation: { kind: 'newConversation' },
   }
-  const hasFoot = state === 'proposed' || state === 'done' && changes.length > 0 || last && !!problem?.actions.length
+  // Replaying the automatic label would create a manual request without the automatic restrictions.
+  const actions = (problem?.actions ?? []).filter(action => !turn.automatic || action !== 'sendAgain' && action !== 'applyRest')
+    .sort((a, b) => Number(b === 'applyRest') - Number(a === 'applyRest'))
+  const hasFoot = state === 'proposed' || state === 'done' && changes.length > 0 || last && actions.length > 0
   const started = state === 'conflict' && turn.started?.length ? turn.started : undefined
-  const canApply = !!problem?.actions.includes('applyRest')
-  // What applies without the AI comes first, whatever the order they came in.
-  const actions = [...problem?.actions ?? []].sort((a, b) => Number(b === 'applyRest') - Number(a === 'applyRest'))
+  const canApply = actions.includes('applyRest')
   const list = state !== 'undone' && state !== 'expired' && changes.length > 0 && <ul {...started ? { 'aria-labelledby': id + 'rest' } : { 'aria-label': 'Mudanças' }}
     className={'flex list-none flex-col gap-1 ' + (state === 'proposed' ? '' : 'ml-2 border-l border-cli-line pl-3')}>
     {changes.map(({ what, before, after }, i) => <li key={i} className="flex flex-wrap items-center gap-x-2">
@@ -84,7 +85,7 @@ export const ChatTurn = memo(function ChatTurn({ turn, last, act, onChoose, onEn
     </li>)}
   </ul>
   const foot = hasFoot && <div className={'flex flex-wrap items-center gap-2 ' + (state === 'proposed' ? '' : 'pl-6')}>
-    {started && <p className="text-sm text-cli-muted wrap-anywhere">
+    {started && !turn.automatic && <p className="text-sm text-cli-muted wrap-anywhere">
       {canApply && <><span id={id + 'applyRest'}>{conflictTexts.applyRest}</span>{' '}</>}
       <span id={id + 'sendAgain'}>{conflictTexts.sendAgain}</span>
     </p>}
@@ -95,7 +96,7 @@ export const ChatTurn = memo(function ChatTurn({ turn, last, act, onChoose, onEn
         <Button variant="cli" onClick={() => act({ kind: 'accept', proposalId })}>Aceitar</Button>
         <Button variant="cliOutline" onClick={() => act({ kind: 'decline', turnId })}>Recusar</Button>
       </>}
-      {state === 'done' && changes.length > 0 && <IconButton icon={Undo2} name="Desfazer pedido" variant="cliOutline" blocked={undoBlocked}
+      {state === 'done' && changes.length > 0 && <IconButton icon={Undo2} name={turn.automatic ? 'Desfazer rodada' : 'Desfazer pedido'} variant="cliOutline" blocked={undoBlocked}
         onClick={() => act({ kind: 'undo', turnId })} />}
       {last && problem?.code === 'not_logged_in' && <Button variant="cli" onClick={onEnter}>Entrar</Button>}
       {last && actions.map(action => <Button key={action} variant={action === 'applyRest' ? 'cli' : 'cliOutline'}
@@ -107,12 +108,13 @@ export const ChatTurn = memo(function ChatTurn({ turn, last, act, onChoose, onEn
     </div>
   </div>
   return <article data-slot="chat-turn" className="flex flex-col gap-1">
-    <p role="group" aria-label="Seu pedido"
+    {turn.automatic ? <p className="rounded-sm bg-cli-surface px-3 py-1 font-semibold text-cli-accent">Rodada automática</p>
+      : <p role="group" aria-label="Seu pedido"
       className="flex items-start gap-2 rounded-sm bg-cli-surface px-3 py-1">
       <span aria-hidden="true" className="select-none font-semibold text-cli-accent">&gt;</span>
       <span className="min-w-0 flex-1 wrap-anywhere whitespace-pre-wrap">{request.map((piece, i) =>
         <span key={i} className={piece.kind === 'text' ? undefined : 'font-semibold text-cli-accent'}>{pieceText(piece)}</span>)}</span>
-    </p>
+    </p>}
     {answer && <div role="group" aria-label="Resposta" className="flex items-start gap-2 px-1">
       <span aria-hidden="true" className="select-none text-cli-accent">●</span>
       <ChatAnswer text={answer} arriving={state === 'working'} />
