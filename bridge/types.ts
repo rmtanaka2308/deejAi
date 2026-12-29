@@ -14,6 +14,7 @@ export type AgentErrorCode =
   | 'windows_cmd_unsupported'
   | 'windows_shell_missing'
   | 'not_logged_in'
+  | 'account_folder_missing'
   | 'account_blocked'
   // The plan's own limit, which comes back by itself; out_of_credit needs the person to act.
   | 'usage_limit_reached'
@@ -90,6 +91,9 @@ export type LaunchSpec = {
 export type AgentCommandOptions = {
   command?: string
   commandArgsPrefix?: string[]
+  // Folder for a non-default account (CLAUDE_CONFIG_DIR for Claude, CODEX_HOME for Codex).
+  // When absent, the child process inherits the app's startup environment.
+  configDir?: string
   env?: Record<string, string | undefined>
   // Codex stays locked until the manual PC isolation check passes.
   allowUnverifiedCodex?: boolean

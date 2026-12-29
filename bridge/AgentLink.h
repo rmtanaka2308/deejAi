@@ -23,6 +23,7 @@ enum class ErrorCode
     WindowsCmdUnsupported,
     WindowsShellMissing,
     NotLoggedIn,
+    AccountFolderMissing,
     AccountBlocked,
     UsageLimitReached,
     OutOfCredit,
@@ -181,12 +182,26 @@ class AgentLink
 
     // Whether the agent is installed and connected to the account of the person. Needs no conversation.
     virtual void status(AgentKind kind, StatusDone done) = 0;
+    // Same as status(), using the given account folder (CLAUDE_CONFIG_DIR / CODEX_HOME). Empty means the default
+    // account, inheriting the app's startup environment.
+    virtual void status(AgentKind kind, const std::string & /*configDir*/, StatusDone done)
+    {
+        status(kind, std::move(done));
+    }
     // The models that the agent offers to the account of the person, without asking the AI anything. Empty when it does
     // not say, for whatever reason. Needs no conversation, and holds up no other call.
     virtual void models(AgentKind kind, ModelsDone done) = 0;
+    virtual void models(AgentKind kind, const std::string & /*configDir*/, ModelsDone done)
+    {
+        models(kind, std::move(done));
+    }
     // Opens a new conversation in place of the current one, whose events stop here. If another start() still waits,
     // that one fails.
     virtual void start(AgentKind kind, const McpTarget &target, Done done) = 0;
+    virtual void start(AgentKind kind, const std::string & /*configDir*/, const McpTarget &target, Done done)
+    {
+        start(kind, target, std::move(done));
+    }
     // `choice` counts for this text only, so each one brings its own. When the agent refuses it, the text is not sent.
     // Done when the agent accepts the text. The answer comes as events. Fails right away without an open conversation.
     virtual void prompt(const std::string &text, const ModelChoice &choice, Done done) = 0;

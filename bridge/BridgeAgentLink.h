@@ -44,8 +44,11 @@ class BridgeAgentLink final : public AgentLink
 
     void onEvent(EventCallback callback) override;
     void status(AgentKind kind, StatusDone done) override;
+    void status(AgentKind kind, const std::string &configDir, StatusDone done) override;
     void models(AgentKind kind, ModelsDone done) override;
+    void models(AgentKind kind, const std::string &configDir, ModelsDone done) override;
     void start(AgentKind kind, const McpTarget &target, Done done) override;
+    void start(AgentKind kind, const std::string &configDir, const McpTarget &target, Done done) override;
     void prompt(const std::string &text, const ModelChoice &choice, Done done) override;
     void interrupt(Done done) override;
     void stop(Done done) override;
