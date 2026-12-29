@@ -65,6 +65,17 @@ function openEngine(chat?: ChatStatus) {
 }
 const last = (state?: { turns: ChatTurn[] }) => state?.turns.at(-1)
 
+it('reads why automatic mode stopped even if the refusal comes without a change event', async () => {
+  const { engine, state, act } = openEngine(status(1))
+  await settle()
+  const problem = { text: 'Conecte uma IA.', actions: [] }
+  engine.chat = { ...status(2), autoMode: { on: false, problem } }
+  engine.answer = request => request.op === 'chat' ? refused('Unavailable', problem.text) : undefined
+  expect(await act({ kind: 'setAutoMode', on: true })).toBe(false)
+  await settle()
+  expect(state()?.autoMode?.problem).toEqual(problem)
+})
+
 it('shows what the engine sent', async () => {
   // The same text the engine sends in contract/ChatContractTests.cpp.
   const sent = JSON.parse('{"agent":"claude","agents":[{"agent":"claude","ready":true},{"agent":"codex","problem":{"actions":["checkAgents"],"hint":"Instale o Codex e verifique de novo.","text":"O Codex não está instalado."},"ready":false}],"askFirst":true,"blocked":"Responda à proposta antes de pedir outra coisa.",' +

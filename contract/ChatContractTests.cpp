@@ -201,6 +201,27 @@ TEST_CASE("The page gets the whole state of the chat, by asking and by the event
     CHECK(encode(asked["revision"]) == encode(event["revision"]));
 }
 
+TEST_CASE("The Sala sees automatic rounds and why automatic mode waits or stops", "[chat]")
+{
+    FakeChat fake;
+    Session session(&fake);
+    CHECK_FALSE(session.read().has("autoMode"));
+    auto &now = fake.current;
+    now.autoMode.on = true;
+    now.turns = {working("round")};
+    now.turns.back().automatic = true;
+    const auto running = session.hear().second;
+    CHECK(running["autoMode"]["on"].boolean());
+    CHECK(running["turns"].array().front()["automatic"].boolean());
+
+    now.turns.back().state = Turn::State::Done;
+    now.autoMode.waiting = "Limite de rodadas atingido.";
+    CHECK(encode(session.hear().second["autoMode"]) == R"({"on":true,"waiting":"Limite de rodadas atingido."})");
+    now.autoMode = {.problem = chat::Problem{"Sem cota.", {}, {}, {Action::SwitchAgent}}};
+    CHECK(encode(session.read()["autoMode"]) ==
+          R"({"on":false,"problem":{"actions":["switchAgent"],"text":"Sem cota."}})");
+}
+
 TEST_CASE("The page tells every state of a request and what to do about each problem", "[chat]")
 {
     FakeChat fake;
@@ -330,6 +351,8 @@ TEST_CASE("Each request reaches the chat once and brings the new state, or the r
         CHECK(answer["chat"]["blocked"].str() == call);
     };
     const std::vector<std::pair<std::string, std::string>> refusable{
+        {R"({"kind":"setAutoMode","on":true})", "auto mode on"},
+        {R"({"kind":"setAutoMode","on":false})", "auto mode off"},
         {R"({"kind":"chooseAgent","agent":"claude"})", "choose claude"},
         {R"({"kind":"chooseAgent","agent":"codex"})", "choose codex"},
         {R"({"kind":"send","request":[{"kind":"text","text":"Troca "},{"kind":"song","id":"s3","name":"Pulso"},)"
@@ -366,6 +389,8 @@ TEST_CASE("Each request reaches the chat once and brings the new state, or the r
     fake.calls.clear();
     for (const auto &[action, code] :
          {std::pair{R"({"kind":"applyRest"})", "MissingField"},
+          std::pair{R"({"kind":"setAutoMode"})", "MissingField"},
+          std::pair{R"({"kind":"setAutoMode","on":1})", "WrongType"},
           std::pair{R"({"kind":"applyRest","turnId":7})", "WrongType"},
           std::pair{R"({"kind":"applyRest","turnId":"t","rest":[]})", "UnknownField"},
           std::pair{R"({"kind":"chooseModel","model":"sonnet"})", "MissingField"},

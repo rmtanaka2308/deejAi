@@ -578,7 +578,8 @@ Como na Sala, o C++ manda o estado pronto para desenhar, e a página só mostra 
 | `chooseAgent` | Escolhe quem recebe os pedidos e começa uma conversa nova | `agent`: `claude` ou `codex` |
 | `chooseModel` | Escolhe o modelo e o esforço de um agente, a partir do próximo pedido. Os dois vão juntos: o que falta volta ao padrão. A conversa continua, a não ser que o agente seja outro: aí também vale por `chooseAgent` | `agent`, `model` e `effort` |
 | `checkAgents` | Confere de novo se os agentes estão instalados e conectados | |
-| `setAskFirst` | Aprovar antes (`true`) ou aplicar direto (`false`), a partir do próximo pedido | `on` |
+| `setAskFirst` | Aprovar antes (`true`) ou aplicar direto (`false`), a partir do próximo pedido manual | `on` |
+| `setAutoMode` | Ligar ou desligar o modo automático da Sala. Usa a cota da IA conectada e aplica as mudanças direto | `on` |
 | `setLayout` | Guarda o lugar e o tamanho do chat neste computador | `layout`: `place` (`bottom` ou `side`) e, se a pessoa escolheu, `height` e `width` em pixels |
 | `send` | Envia um pedido | `request`, em partes: texto, música (`id`) ou troca (`fromId` e `toId`). Os ids são de lugares na fila, e são eles que contam. `name` é só o que a pessoa viu |
 | `sendAgain` | Repete um pedido em `conflict` ou `failed`, sobre o projeto de agora | `turnId` |
@@ -620,6 +621,8 @@ Como na Sala, o C++ manda o estado pronto para desenhar, e a página só mostra 
   - Modelo recusado pela conta no meio de um pedido vira `failed`, com os botões `chooseModel` e `sendAgain`. O pedido continua ali.
 - **Lugar do chat:** `layout` é o último guardado e serve só para a página que abre. Mudá-lo não muda a `revision` nem gera evento, porque quem o muda é a própria página. Fica nas preferências do app, como o volume. O que cabe na janela é a página que decide.
 - **Chat que não abriu:** `failed` traz a frase pronta para mostrar no lugar do chat. O resto do estado deixa de valer. O próximo projeto tenta de novo, e `failed` some se der certo.
+- O modo automático começa desligado, sem `autoMode`. Quando `autoMode.on` é verdadeiro, `waiting` explica uma espera que termina sozinha. Se não pôde ligar ou parou, `on` é falso e `problem` traz o motivo e as ações. Mesmo uma tentativa recusada pode mudar esse estado.
+- Uma rodada com `automatic: true` traz um rótulo em `request`. Quando é a última e está em `working`, o modo está trabalhando. As mudanças e o desfazer usam os mesmos campos e a mesma ação dos pedidos manuais.
 - **Situação do pedido:** está em `state`, e cada valor é explicado em `ChatTurnState`. `proposed` também acontece sem “aprovar antes”, quando algo precisa ser confirmado, e `question` diz por quê.
 - **Conflito:** um pedido em `conflict` não bloqueia o próximo. Se a pessoa enviar outro, ele é descartado junto e passa a `declined`. Já uma proposta aberta bloqueia, com o motivo em `blocked`.
 - **Prazo para responder:** `timeLeft` traz os segundos que faltam, só em `proposed`. Quem implementa o chat conta o prazo e o envia de 1 a 120, sempre inteiro e arredondado para cima: com 0,2 s restantes, vai 1. O 0 é recusado pelo esquema, porque nesse ponto o pedido já é `expired`. A página só mostra o número: não conta nem decide que venceu.
