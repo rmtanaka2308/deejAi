@@ -1176,25 +1176,25 @@ TEST_CASE("The stem levels of a clip are saved only when present and invalid one
     refuseSchema(wire::Object{{"drums", wire::Array{wire::Object{{"sample", 0}, {"db", 13}}}}},
                  StorageErrorCode::SchemaViolation, "tracks[0].clips[0].stemLevels.drums[0].db");
 
-    // Semantic violations are refused when opening the project.
+    // Semantic violations are refused when opening the project, matching mashup ("Clip <id>" and stem in message).
     ProjectSession checker;
     REQUIRE(checker.openProject(dir).ok);
-    const auto refuseModel = [&](wire::Json levels, const std::string &expectedPath) {
+    const auto refuseModel = [&](wire::Json levels) {
         writeRawFile(path, withStemLevels(std::move(levels)));
         const auto result = checker.openProject(dir);
         REQUIRE_FALSE(result.ok);
-        INFO(result.error->path + ": " + result.error->message);
+        const auto said = result.error->path + ": " + result.error->message;
+        INFO(said);
         CHECK(result.error->code == StorageErrorCode::ModelValidationFailed);
-        CHECK(result.error->path == expectedPath);
+        CHECK(result.error->path == "$");
+        CHECK(said.find("Clip " + clip) != std::string::npos);
+        CHECK(said.find("stemLevels.drums") != std::string::npos);
     };
-    refuseModel(wire::Object{{"drums", wire::Array{wire::Object{{"sample", 480001}, {"db", 0}}}}},
-                "tracks[0].clips[0].stemLevels.drums[0].sample");
-    refuseModel(wire::Object{{"drums", wire::Array{wire::Object{{"sample", 2000}, {"db", -6}},
-                                                   wire::Object{{"sample", 1000}, {"db", 0}}}}},
-                "tracks[0].clips[0].stemLevels.drums[1].sample");
-    refuseModel(wire::Object{{"drums", wire::Array{wire::Object{{"sample", 1000}, {"db", 0}},
-                                                   wire::Object{{"sample", 1000}, {"db", -6}}}}},
-                "tracks[0].clips[0].stemLevels.drums[1].sample");
+    refuseModel(wire::Object{{"drums", wire::Array{wire::Object{{"sample", 480001}, {"db", 0}}}}});
+    refuseModel(wire::Object{
+        {"drums", wire::Array{wire::Object{{"sample", 2000}, {"db", -6}}, wire::Object{{"sample", 1000}, {"db", 0}}}}});
+    refuseModel(wire::Object{
+        {"drums", wire::Array{wire::Object{{"sample", 1000}, {"db", 0}}, wire::Object{{"sample", 1000}, {"db", -6}}}}});
 
     // Non-finite dB and sample above 2^53 - 1 are refused before writing JSON.
     auto badDb = saved, badSample = saved;

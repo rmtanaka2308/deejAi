@@ -118,6 +118,24 @@ Clip decodeClip(const Json &v, const std::string &path)
         c.speed = v["stretch"]["speed"].number();
     if (v.has("pitchSemitones"))
         c.pitchSemitones = checkedInt(v["pitchSemitones"], path + ".pitchSemitones");
+    if (v.has("stemLevels"))
+    {
+        for (const auto &[stem, list] : v["stemLevels"].object())
+        {
+            if (list.array().empty())
+                continue;
+            const std::string sp = path + ".stemLevels." + stem;
+            auto &dest = c.stemLevels[stem];
+            dest.reserve(list.array().size());
+            for (std::size_t i = 0; i < list.array().size(); ++i)
+            {
+                const auto &point = list.array()[i];
+                dest.push_back(
+                    {checkedSafeInt64(point["sample"], sp + "[" + std::to_string(i) + "].sample"),
+                     point["db"].number()});
+            }
+        }
+    }
     return c;
 }
 
@@ -152,6 +170,22 @@ Object item(const Clip &c)
         clip.emplace("stretch", Object{{"speed", c.speed}});
     if (c.pitchSemitones != 0)
         clip.emplace("pitchSemitones", c.pitchSemitones);
+    if (!c.stemLevels.empty())
+    {
+        Object levels;
+        for (const auto &[stem, points] : c.stemLevels)
+        {
+            if (points.empty())
+                continue;
+            Array list;
+            list.reserve(points.size());
+            for (const auto &point : points)
+                list.emplace_back(Object{{"sample", point.sample}, {"db", point.db}});
+            levels.emplace(stem, std::move(list));
+        }
+        if (!levels.empty())
+            clip.emplace("stemLevels", std::move(levels));
+    }
     return clip;
 }
 Object item(const Effect &e)

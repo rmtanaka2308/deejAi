@@ -228,6 +228,25 @@ void assertModelInvariants(const ProjectSnapshot &snap)
             REQUIRE(c.speed == quantizeDouble(c.speed));
             REQUIRE(c.pitchSemitones >= kMinClipPitchSemitones);
             REQUIRE(c.pitchSemitones <= kMaxClipPitchSemitones);
+            for (const auto &[stem, points] : c.stemLevels)
+            {
+                REQUIRE(std::find(kStemNames.begin(), kStemNames.end(), stem) != kStemNames.end());
+                REQUIRE_FALSE(points.empty());
+                REQUIRE(points.size() <= kMaxStemLevelPointsPerStem);
+                const StemLevelPoint *previous = nullptr;
+                for (const auto &point : points)
+                {
+                    REQUIRE(point.sample >= 0);
+                    REQUIRE(point.sample <= dur);
+                    REQUIRE(std::isfinite(point.db));
+                    REQUIRE(point.db >= kMinVolumeDb);
+                    REQUIRE(point.db <= kMaxVolumeDb);
+                    REQUIRE(point.db == quantizeDouble(point.db));
+                    if (previous != nullptr)
+                        REQUIRE(point.sample > previous->sample);
+                    previous = &point;
+                }
+            }
         }
     }
 
@@ -709,8 +728,22 @@ Command randomCommand(std::mt19937_64 &rng, std::uint64_t seed, std::uint64_t &i
     }
     case 32:
         // From -3 to 3, so that some are refused.
-        if (rng() % 3 == 0)
+        if (rng() % 4 == 0)
             return SetClipPitchCommand{pickClip(), static_cast<int>(rng() % 7) - 3};
+        if (rng() % 4 == 1)
+        {
+            StemLevels levels;
+            if (rng() % 3 != 0)
+            {
+                const auto stem = std::string(kStemNames[rng() % kStemCount]);
+                const auto sample1 = static_cast<std::int64_t>(rng() % 48000);
+                const auto sample2 = sample1 + 1 + static_cast<std::int64_t>(rng() % 48000);
+                const double db1 = -120.0 + static_cast<double>(rng() % 133);
+                const double db2 = -120.0 + static_cast<double>(rng() % 133);
+                levels.emplace(stem, std::vector<StemLevelPoint>{{sample1, db1}, {sample2, db2}});
+            }
+            return SetClipStemLevelsCommand{pickClip(), std::move(levels)};
+        }
         return SetClipSpeedCommand{pickClip(), rng() % 4 == 0 ? 1.0 : randomSpeed()};
     case 33: {
         // Invalid speeds, and changes below the grid of the model.

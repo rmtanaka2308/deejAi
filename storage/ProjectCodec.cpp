@@ -110,6 +110,16 @@ std::optional<StorageError> checkRepresentableInJson(const ProjectSnapshot &snap
             if (!std::isfinite(clip.speed))
                 return StorageError{StorageErrorCode::UnrepresentableValue, cp + ".stretch.speed",
                                     "Non-finite speed cannot be represented in JSON"};
+            for (const auto &[stem, points] : clip.stemLevels)
+            {
+                const std::string sp = cp + ".stemLevels." + stem;
+                for (const auto &point : points)
+                {
+                    if (!isSafeJsonInteger(point.sample) || !std::isfinite(point.db))
+                        return StorageError{StorageErrorCode::UnrepresentableValue, sp,
+                                            "Stem level point cannot be represented in JSON"};
+                }
+            }
         }
     }
 

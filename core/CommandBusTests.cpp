@@ -1152,6 +1152,7 @@ TEST_CASE("Clip stem levels validate, ignore no-ops, and undo and redo", "[comma
     Fixture f;
     const auto before = f.bus.snapshot();
     const auto startRevision = f.bus.revision();
+    const auto startCanUndo = f.bus.canUndo();
     constexpr std::int64_t kMediaDuration = 480000;
 
     // Invalid clip ids and missing clip.
@@ -1190,13 +1191,13 @@ TEST_CASE("Clip stem levels validate, ignore no-ops, and undo and redo", "[comma
 
     CHECK(f.bus.snapshot() == before);
     CHECK(f.bus.revision() == startRevision);
-    CHECK_FALSE(f.bus.canUndo());
+    CHECK(f.bus.canUndo() == startCanUndo);
 
     // Setting empty levels or a part with no points on a clip without stemLevels is a no-op.
     REQUIRE(f.bus.execute(SetClipStemLevelsCommand{f.clip1, {}}).ok);
     REQUIRE(f.bus.execute(SetClipStemLevelsCommand{f.clip1, {{"drums", {}}}}).ok);
     CHECK(f.bus.revision() == startRevision);
-    CHECK_FALSE(f.bus.canUndo());
+    CHECK(f.bus.canUndo() == startCanUndo);
 
     // Valid edit including silence (-120 dB), boost (+12 dB) and endpoint at mediaDuration.
     const StemLevels levels{{"drums", {{0, 0.0}, {96000, kMinVolumeDb}}},

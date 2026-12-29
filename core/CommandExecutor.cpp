@@ -464,6 +464,54 @@ std::optional<CommandError> validateClipPitch(int semitones)
     return std::nullopt;
 }
 
+bool isValidStemName(std::string_view name) noexcept
+{
+    return std::find(kStemNames.begin(), kStemNames.end(), name) != kStemNames.end();
+}
+
+std::optional<CommandError> validateClipStemLevels(const StemLevels &levels, std::int64_t mediaDurationSamples)
+{
+    for (const auto &[stem, points] : levels)
+    {
+        if (!isValidStemName(stem))
+            return CommandError{ErrorCode::InvalidValue, "Unknown stem name '" + stem + "'"};
+        if (points.size() > kMaxStemLevelPointsPerStem)
+            return CommandError{ErrorCode::OutOfRange,
+                                "stemLevels." + stem + " exceeds maximum of " +
+                                    std::to_string(kMaxStemLevelPointsPerStem) + " points"};
+        const StemLevelPoint *previous = nullptr;
+        for (const auto &point : points)
+        {
+            if (point.sample < 0 || point.sample > mediaDurationSamples)
+                return CommandError{ErrorCode::OutOfRange,
+                                    "stemLevels." + stem + ": sample must be within [0, media duration]"};
+            if (!isFiniteInRange(point.db, kMinVolumeDb, kMaxVolumeDb))
+                return CommandError{ErrorCode::OutOfRange,
+                                    "stemLevels." + stem + ": db must be finite and within [-120, 12]"};
+            if (previous != nullptr && point.sample <= previous->sample)
+                return CommandError{ErrorCode::InvalidValue,
+                                    "stemLevels." + stem + ": points must be in sample order without duplicates"};
+            previous = &point;
+        }
+    }
+    return std::nullopt;
+}
+
+StemLevels normalizeStemLevels(const StemLevels &levels)
+{
+    StemLevels out;
+    for (const auto &[stem, points] : levels)
+    {
+        if (points.empty())
+            continue;
+        auto &dest = out[stem];
+        dest.reserve(points.size());
+        for (const auto &point : points)
+            dest.push_back({point.sample, quantizeDouble(point.db)});
+    }
+    return out;
+}
+
 // `durationOf` is empty for a song that the project does not have. That is no reason to refuse, because the mashup
 // plays without its songs.
 template <class DurationOf>
@@ -1279,6 +1327,36 @@ ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const Set
 
     notifyMutate(beforeMutate);
     loc.clip.setProperty(kPitchSemitones, cmd.pitchSemitones, um);
+    return ExecutionOutcome::mutated({toStdString(loc.track[kId]), cmd.clipId});
+}
+
+ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const SetClipStemLevelsCommand &cmd,
+                         const BeforeMutate &beforeMutate)
+{
+    if (!isValidUuid(cmd.clipId))
+        return ExecutionOutcome::failure(ErrorCode::InvalidId, "clipId must be a canonical lowercase UUID");
+
+    auto loc = findClip(root, cmd.clipId);
+    if (!loc.clip.isValid())
+        return ExecutionOutcome::failure(ErrorCode::NotFound, "Clip not found");
+
+    const auto mediaId = toStdString(loc.clip[kMediaId]);
+    const auto media = findChildById(root.getChildWithName(kMediaList), mediaId);
+    if (!media.isValid())
+        return ExecutionOutcome::failure(ErrorCode::NotFound, "Clip media not found");
+
+    if (auto err = validateClipStemLevels(cmd.stemLevels, toInt64(media[kDurationSamples])))
+        return ExecutionOutcome::failure(err->code, std::move(err->message));
+
+    auto normalized = normalizeStemLevels(cmd.stemLevels);
+    if (readStemLevels(loc.clip) == normalized)
+        return ExecutionOutcome::noOp();
+
+    notifyMutate(beforeMutate);
+    if (normalized.empty())
+        loc.clip.removeProperty(kStemLevels, um);
+    else
+        loc.clip.setProperty(kStemLevels, toStemLevelsVar(std::move(normalized)), um);
     return ExecutionOutcome::mutated({toStdString(loc.track[kId]), cmd.clipId});
 }
 
@@ -2192,6 +2270,8 @@ std::optional<CommandError> validateProjectSnapshot(const ProjectSnapshot &snaps
                 return err;
             if (auto err = validateClipPitch(clip.pitchSemitones))
                 return err;
+            if (auto err = validateClipStemLevels(clip.stemLevels, mediaIt->second))
+                return CommandError{err->code, "Clip " + clip.id + ": " + err->message};
         }
     }
 

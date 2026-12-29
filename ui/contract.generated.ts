@@ -36,6 +36,29 @@ export type ClipStretch = {
 /** How many semitones above the original a clip plays, for the same time. Negative is lower. */
 export type ClipPitch = number
 
+/** Volume of a separated part in dB: 0 keeps the part as it is, and -120 is silence. */
+export type StemVolumeDb = number
+
+/** Volume of a separated part at one sample of the original song. */
+export type StemLevelPoint = {
+  /** Position in the original media, in samples from the start of the file. */
+  sample: Index
+  /** Volume in dB at that sample, from -120 (silence) to 12. */
+  db: StemVolumeDb
+}
+
+/** Volume of each separated part along the clip, in straight lines between points. Before the first point and after the last one, the nearest point holds. A part without points plays at 0 dB, and -120 dB is silence. */
+export type StemLevels = {
+  /** Voice points, in strictly increasing sample order. */
+  vocals?: Array<StemLevelPoint>
+  /** Drums points, in strictly increasing sample order. */
+  drums?: Array<StemLevelPoint>
+  /** Bass points, in strictly increasing sample order. */
+  bass?: Array<StemLevelPoint>
+  /** Other instruments points, in strictly increasing sample order. */
+  other?: Array<StemLevelPoint>
+}
+
 /** Beats in each bar: the upper number of the time signature. */
 export type Numerator = number
 
@@ -286,6 +309,15 @@ export type SetClipPitchCommand = {
   pitchSemitones: ClipPitch
 }
 
+/** Sets the volume of each separated part of a clip along its original media. Stored, but not heard yet. */
+export type SetClipStemLevelsCommand = {
+  kind: "set_clip_stem_levels"
+  /** Id of the clip. */
+  clipId: string
+  /** Points per part in original samples. An empty object clears all overrides (0 dB). */
+  stemLevels: StemLevels
+}
+
 /** Sets the fixed volume of a track, bus or master. A volume curve adds to it. */
 export type SetVolumeCommand = {
   kind: "set_volume"
@@ -524,7 +556,7 @@ export type SetTimeSignatureCommand = {
 }
 
 /** An edit of the project. Each one can be undone. */
-export type Command = AddTrackCommand | RemoveTrackCommand | RenameTrackCommand | ReorderTrackCommand | ImportMediaCommand | CreateClipCommand | MoveClipCommand | SplitClipCommand | TrimClipCommand | DuplicateClipCommand | DeleteClipCommand | SetClipFadesCommand | SetClipSpeedCommand | SetClipPitchCommand | SetVolumeCommand | SetPanCommand | SetMuteCommand | SetSoloCommand | AddBusCommand | RemoveBusCommand | RouteTrackCommand | RouteBusCommand | AddEffectCommand | RemoveEffectCommand | ReorderEffectCommand | SetEffectParamsCommand | AddAutomationPointsCommand | ClearAutomationCommand | SetTransitionInfoCommand | RemoveTransitionInfoCommand | AddToQueueCommand | MoveInQueueCommand | RemoveFromQueueCommand | LinkQueueEntryCommand | SetQueueShuffleCommand | SetQueueFixedCommand | SetChosenTransitionCommand | SetProjectTempoCommand | SetTimeSignatureCommand
+export type Command = AddTrackCommand | RemoveTrackCommand | RenameTrackCommand | ReorderTrackCommand | ImportMediaCommand | CreateClipCommand | MoveClipCommand | SplitClipCommand | TrimClipCommand | DuplicateClipCommand | DeleteClipCommand | SetClipFadesCommand | SetClipSpeedCommand | SetClipPitchCommand | SetClipStemLevelsCommand | SetVolumeCommand | SetPanCommand | SetMuteCommand | SetSoloCommand | AddBusCommand | RemoveBusCommand | RouteTrackCommand | RouteBusCommand | AddEffectCommand | RemoveEffectCommand | ReorderEffectCommand | SetEffectParamsCommand | AddAutomationPointsCommand | ClearAutomationCommand | SetTransitionInfoCommand | RemoveTransitionInfoCommand | AddToQueueCommand | MoveInQueueCommand | RemoveFromQueueCommand | LinkQueueEntryCommand | SetQueueShuffleCommand | SetQueueFixedCommand | SetChosenTransitionCommand | SetProjectTempoCommand | SetTimeSignatureCommand
 
 /** Runs one command, as one undo step. */
 export type ExecuteRequest = {
@@ -1205,6 +1237,8 @@ export type Clip = {
   stretch?: ClipStretch
   /** Semitones above the original. Absent at the original pitch. Stored, but not heard yet. */
   pitchSemitones?: ClipPitch
+  /** Volume of each separated part along the original media. Absent when all parts are at 0 dB. Stored, but not heard yet. */
+  stemLevels?: StemLevels
 }
 
 /** A channel that groups tracks and other buses. Stored, but not heard yet. */

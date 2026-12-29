@@ -89,6 +89,18 @@ Um clipe pode tocar mais rápido ou mais devagar que o original, sem mudar o tom
 - No retrato, o campo só aparece quando não é 0. `set_clip_pitch` com 0 volta ao original. `create_clip` não o aceita.
 - Os outros comandos não mudam o tom, e `split_clip` e `duplicate_clip` o copiam.
 
+`set_clip_stem_levels` guarda o volume de cada parte separada (`vocals`, `drums`, `bass`, `other`) ao longo do clipe, em amostras da mídia original ([ADR 0016](../docs/adr/0016-musica-com-partes-separadas.md)). **O valor é guardado, mas ainda não se ouve.**
+
+```json
+{"op":"execute","command":{"kind":"set_clip_stem_levels","clipId":"9a184892-70c3-4f95-a4e2-90568331e077","stemLevels":{"drums":[{"sample":0,"db":0},{"sample":96000,"db":-120}]}}}
+```
+
+- Cada ponto tem `sample` (inteiro de `0` até a duração da mídia original, em amostras) e `db` (de `-120` a `12`, onde `-120` é silêncio). Entre dois pontos, o ganho segue uma reta.
+- Antes do primeiro ponto e depois do último, vale o volume do ponto mais próximo. Parte sem pontos toca a `0 dB`.
+- Até 1024 pontos por parte, em ordem estritamente crescente de `sample`, sem repetição. Parte desconhecida é recusada com `UnknownField` no contrato (ou `InvalidValue` no motor).
+- No retrato, `stemLevels` só aparece quando alguma parte tem pontos. `{}` ou partes com lista vazia `[]` limpam os ajustes (e não criam passo de desfazer se nada mudar). `create_clip` não o aceita.
+- `trim_clip`, `split_clip`, `duplicate_clip`, `set_clip_speed` e `set_clip_pitch` mantêm os pontos intactos, porque eles estão em amostras da mídia original.
+
 A conta de onde um clipe começa e termina fica em `core/ClipTime.h`. Quem precisar dela usa `heardRange`.
 
 ## Ficha da transição

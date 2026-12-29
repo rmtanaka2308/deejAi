@@ -340,6 +340,16 @@ struct Randomizer
         }
         case 48:
             return SetClipPitchCommand{clip.id, static_cast<int>(below(5)) - 2};
+        case 49: {
+            StemLevels levels;
+            if (below(3) != 0)
+            {
+                const auto stem = std::string(kStemNames[below(kStemCount)]);
+                const auto first = static_cast<std::int64_t>(below(48000));
+                levels.emplace(stem, std::vector<StemLevelPoint>{{first, 0.0}, {first + 48000, db}});
+            }
+            return SetClipStemLevelsCommand{clip.id, std::move(levels)};
+        }
         case 47:
             return SetQueueShuffleCommand{!project.queueShuffle};
         case 45: {

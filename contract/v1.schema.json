@@ -72,6 +72,34 @@
       "minimum": -2,
       "maximum": 2
     },
+    "StemVolumeDb": {
+      "type": "number",
+      "description": "Volume of a separated part in dB: 0 keeps the part as it is, and -120 is silence.",
+      "minimum": -120,
+      "maximum": 12
+    },
+    "StemLevelPoint": {
+      "type": "object",
+      "description": "Volume of a separated part at one sample of the original song.",
+      "properties": {
+        "sample": { "$ref": "#/$defs/Index", "description": "Position in the original media, in samples from the start of the file." },
+        "db": { "$ref": "#/$defs/StemVolumeDb", "description": "Volume in dB at that sample, from -120 (silence) to 12." }
+      },
+      "required": ["sample", "db"],
+      "additionalProperties": false
+    },
+    "StemLevels": {
+      "type": "object",
+      "description": "Volume of each separated part along the clip, in straight lines between points. Before the first point and after the last one, the nearest point holds. A part without points plays at 0 dB, and -120 dB is silence.",
+      "properties": {
+        "vocals": { "type": "array", "description": "Voice points, in strictly increasing sample order.", "items": { "$ref": "#/$defs/StemLevelPoint" } },
+        "drums": { "type": "array", "description": "Drums points, in strictly increasing sample order.", "items": { "$ref": "#/$defs/StemLevelPoint" } },
+        "bass": { "type": "array", "description": "Bass points, in strictly increasing sample order.", "items": { "$ref": "#/$defs/StemLevelPoint" } },
+        "other": { "type": "array", "description": "Other instruments points, in strictly increasing sample order.", "items": { "$ref": "#/$defs/StemLevelPoint" } }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
     "Numerator": {
       "type": "integer",
       "description": "Beats in each bar: the upper number of the time signature.",
@@ -376,6 +404,17 @@
       "required": ["kind", "clipId", "pitchSemitones"],
       "additionalProperties": false
     },
+    "SetClipStemLevelsCommand": {
+      "type": "object",
+      "description": "Sets the volume of each separated part of a clip along its original media. Stored, but not heard yet.",
+      "properties": {
+        "kind": { "const": "set_clip_stem_levels" },
+        "clipId": { "type": "string", "description": "Id of the clip." },
+        "stemLevels": { "$ref": "#/$defs/StemLevels", "description": "Points per part in original samples. An empty object clears all overrides (0 dB)." }
+      },
+      "required": ["kind", "clipId", "stemLevels"],
+      "additionalProperties": false
+    },
     "SetVolumeCommand": {
       "type": "object",
       "description": "Sets the fixed volume of a track, bus or master. A volume curve adds to it.",
@@ -678,6 +717,7 @@
         { "$ref": "#/$defs/SetClipFadesCommand" },
         { "$ref": "#/$defs/SetClipSpeedCommand" },
         { "$ref": "#/$defs/SetClipPitchCommand" },
+        { "$ref": "#/$defs/SetClipStemLevelsCommand" },
         { "$ref": "#/$defs/SetVolumeCommand" },
         { "$ref": "#/$defs/SetPanCommand" },
         { "$ref": "#/$defs/SetMuteCommand" },
@@ -1709,7 +1749,8 @@
         "fadeInBeats": { "type": "number", "description": "Length of the fade in, in beats. It is shortened when the fades do not fit in the clip." },
         "fadeOutBeats": { "type": "number", "description": "Length of the fade out, in beats. It is shortened when the fades do not fit in the clip." },
         "stretch": { "$ref": "#/$defs/ClipStretch", "description": "Speed of the clip. Absent at the original speed." },
-        "pitchSemitones": { "$ref": "#/$defs/ClipPitch", "description": "Semitones above the original. Absent at the original pitch. Stored, but not heard yet." }
+        "pitchSemitones": { "$ref": "#/$defs/ClipPitch", "description": "Semitones above the original. Absent at the original pitch. Stored, but not heard yet." },
+        "stemLevels": { "$ref": "#/$defs/StemLevels", "description": "Volume of each separated part along the original media. Absent when all parts are at 0 dB. Stored, but not heard yet." }
       },
       "required": ["id", "mediaId", "startBeat", "sourceOffsetSamples", "lengthSamples", "fadeInBeats", "fadeOutBeats"],
       "additionalProperties": false
