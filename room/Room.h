@@ -7,6 +7,7 @@
 #include "QueueEdits.h"
 #include "RoomControl.h"
 #include "SongAnalyses.h"
+#include "TransitionPreview.h"
 #include "Transport.h"
 
 #include <cstddef>
@@ -99,7 +100,8 @@ class Room final : public Control
     // none.
     Room(CommandBus &bus, JobManager &jobs, Transport &transport, const SongAnalyses &analyses,
          std::function<void()> changed, std::function<void()> progressed = {}, Rhythm rhythm = {},
-         Ordering ordering = {}, std::optional<std::size_t> mixedAhead = std::nullopt, MashupTools mashups = {});
+         Ordering ordering = {}, std::optional<std::size_t> mixedAhead = std::nullopt, MashupTools mashups = {},
+         PreviewTools preview = {});
     ~Room() override;
     Room(const Room &) = delete;
     Room &operator=(const Room &) = delete;
@@ -136,6 +138,9 @@ class Room final : public Control
     // Both together, in one step of undo, and closes the editor. The transition that is already there is no step. An
     // editor that is no longer open and a duration that no longer fits are refused.
     std::optional<CommandError> applyTransition(const Id &editor, TransitionType type, double beats) override;
+    std::optional<double> previewElapsedSeconds() const override;
+    std::optional<CommandError> previewTransition(const Id &editor, TransitionType type, double beats) override;
+    void stopPreview() override;
     // Whether the automatic order waits for the open editor. Like the suggestions, it is no edit. It starts on, and
     // whoever makes the Room remembers what the person chose.
     void setOrderWaits(bool on) override;

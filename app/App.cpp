@@ -112,6 +112,13 @@ void AppBrowser::publishRoomReading()
         emitEventIfBrowserIsVisible("roomReading", juce::String::fromUTF8(text.c_str()));
 }
 
+void AppBrowser::publishRoomPreview(const std::string &text)
+{
+    if (!isVisible() || text.empty())
+        return;
+    emitEventIfBrowserIsVisible("roomPreview", juce::String::fromUTF8(text.c_str()));
+}
+
 void AppBrowser::visibilityChanged()
 {
     Browser::visibilityChanged();
@@ -250,6 +257,8 @@ void App::stopProject()
     services.transport = nullptr;
     services.analyses = nullptr;
     room.reset();
+    lastPreviewTick.clear();
+    previewPlayer.reset();
     // Missing when the app closes without having opened a project.
     if (preferences != nullptr)
         preferences->applyVolumeTo({});
@@ -558,7 +567,12 @@ void App::startPlayback()
                 const auto file = stretches != nullptr ? stretches->find(mediaId, speed) : nullptr;
                 return file != nullptr ? std::optional(StretchedFile{file->path, file}) : std::nullopt;
             });
-        preferences->applyVolumeTo([this](double volumeDb, bool muted) { playback->setVolume(volumeDb, muted); });
+        preferences->applyVolumeTo([this](double volumeDb, bool muted) {
+            if (playback != nullptr)
+                playback->setVolume(volumeDb, muted);
+            if (previewPlayer != nullptr)
+                previewPlayer->setVolume(volumeDb, muted);
+        });
         const auto syncMissing = [this] {
             if (saver != nullptr && playback != nullptr)
                 if (const auto missing = playback->missingMedia())
@@ -646,6 +660,17 @@ void App::startRoom()
 {
     if (playback == nullptr)
         return;
+    previewPlayer = std::make_unique<PreviewPlayer>(PreviewPlayer::Options{
+        .tempRoot = toPath(localFolder().getChildFile("preview")),
+        .findProjectStretch =
+            [this](const Id &mediaId, double speed) {
+                return stretches != nullptr ? stretches->find(mediaId, speed) : nullptr;
+            },
+        .resolvePath = [files = session->files()](const std::string &path) { return files.find(path); },
+        .isSalaSilent = [this] { return playback == nullptr || playback->isSilent(); },
+    });
+    if (preferences != nullptr)
+        previewPlayer->setVolume(preferences->volumeDb(), preferences->muted());
     room = std::make_unique<room::Room>(
         bus(), *jobs, *playback, *analyses, [this] { roomChanged = true; }, [this] { roomProgressed = true; },
         room::Rhythm{[this](const Id &mediaId) { return analyses->find(mediaId); },
@@ -657,7 +682,20 @@ void App::startRoom()
             });
         }},
         std::nullopt,
-        room::MashupTools{[this](const StemJob &wanted) { return stems->find(wanted); }, session->files()});
+        room::MashupTools{[this](const StemJob &wanted) { return stems->find(wanted); }, session->files()},
+        room::PreviewTools{
+            .start =
+                [this](const room::PreviewRequest &request, room::PreviewCallbacks callbacks) {
+                    if (playback != nullptr)
+                        playback->listenForSilence();
+                    return previewPlayer->start(request, std::move(callbacks));
+                },
+            .clearEditorCache =
+                [this] {
+                    if (previewPlayer != nullptr)
+                        previewPlayer->clearEditorCache();
+                },
+        });
     room->setOrderWaits(preferences->orderWaits());
     services.room = room.get();
     services.reviewHistory = [this](const ProjectSnapshot &current, const ProjectSnapshot &proposed) {
@@ -715,6 +753,16 @@ void App::updateRoom()
         publishRoom(*target);
     else if (progressed)
         target->publishRoomReading();
+    if (const auto previewTick = encodeRoomPreview(services); !previewTick.empty())
+    {
+        if (previewTick != lastPreviewTick)
+        {
+            lastPreviewTick = previewTick;
+            target->publishRoomPreview(previewTick);
+        }
+    }
+    else
+        lastPreviewTick.clear();
 }
 
 void App::closePressed()

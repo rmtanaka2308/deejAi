@@ -242,6 +242,25 @@ struct TransitionEditor
     std::optional<Mashup> mashup{};
     // Absent in fixtures/tests without waveform bounds.
     std::optional<Waveforms> waveforms{};
+    // Draft transition preview state (RF-42). Absent while idle.
+    struct Preview
+    {
+        enum class State
+        {
+            Preparing,
+            Playing,
+            Failed,
+        };
+        State state = State::Preparing;
+        TransitionType type = TransitionType::Crossfade;
+        double beats = 0;
+        double durationSeconds = 0;
+        double contextBeforeSeconds = 0;
+        double contextAfterSeconds = 0;
+        std::optional<std::string> reason{};
+        bool operator==(const Preview &) const = default;
+    };
+    std::optional<Preview> preview{};
     bool operator==(const TransitionEditor &) const = default;
 };
 
@@ -372,6 +391,21 @@ class Control
     virtual std::optional<CommandError> editTransition(const Id &song) = 0;
     virtual void cancelTransition() = 0;
     virtual std::optional<CommandError> applyTransition(const Id &editor, TransitionType type, double beats) = 0;
+    // Draft transition preview (RF-42). Changes neither the project, queue, nor undo history.
+    virtual std::optional<double> previewElapsedSeconds() const
+    {
+        return std::nullopt;
+    }
+    virtual std::optional<CommandError> previewTransition(const Id &editor, TransitionType type, double beats)
+    {
+        (void)editor;
+        (void)type;
+        (void)beats;
+        return CommandError{ErrorCode::AudioUnavailable, "A prévia não está disponível agora."};
+    }
+    virtual void stopPreview()
+    {
+    }
     virtual void setOrderWaits(bool on) = 0;
     // The order of the songs to come (RF-31), drawn or chosen by the app, in one step of undo.
     virtual std::optional<CommandError> setShuffle(bool on) = 0;

@@ -135,6 +135,17 @@ void PlaybackSession::setVolume(double volumeDb, bool muted)
         impl->output->setGain(impl->gain);
 }
 
+void PlaybackSession::listenForSilence()
+{
+    if (impl->output != nullptr)
+        impl->output->listenForSilence();
+}
+
+bool PlaybackSession::isSilent() const
+{
+    return impl->output == nullptr || impl->output->isSilent();
+}
+
 std::optional<std::vector<Id>> PlaybackSession::missingMedia() const
 {
     if (!impl->loaded)

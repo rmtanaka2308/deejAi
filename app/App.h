@@ -5,6 +5,7 @@
 #include "CommandBridge.h"
 #include "PlaybackSession.h"
 #include "Preferences.h"
+#include "PreviewPlayer.h"
 #include "ProjectAnalyses.h"
 #include "ProjectSaver.h"
 #include "ProjectSession.h"
@@ -38,6 +39,7 @@ class AppBrowser final : public Browser
     void publishRoom();
     // Lost while the browser is hidden, because the page reads the state when it shows again, and it tells this too.
     void publishRoomReading();
+    void publishRoomPreview(const std::string &text);
 
     // JUCE restarts its promise ids on every page, so an answer must not outlive its page.
     int pageLoads = 0;
@@ -161,6 +163,8 @@ class App : public juce::JUCEApplication, private juce::AsyncUpdater
     std::shared_ptr<media::StemSeparator> separator;
     std::unique_ptr<media::ProjectStems> stems;
     std::unique_ptr<PlaybackSession> playback;
+    std::unique_ptr<PreviewPlayer> previewPlayer;
+    std::string lastPreviewTick;
     // Of the app, so it stays from one project to the next.
     std::unique_ptr<Preferences> preferences;
     juce::TimedCallback preparationClock{[this] {

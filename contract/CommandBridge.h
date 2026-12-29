@@ -134,6 +134,9 @@ std::string encodeRoom(BridgeServices &services);
 // The `roomReading` event: how much of the file being read is done, for the state that left last. It goes apart because
 // it changes many times per second, and the state can have a hundred songs. Empty when there is nothing to say.
 std::string encodeRoomReading(BridgeServices &services);
+// The `roomPreview` event: elapsed seconds of the active editor preview, for the state that left last. Empty when no
+// preview is playing.
+std::string encodeRoomPreview(BridgeServices &services);
 
 struct PageEvent
 {

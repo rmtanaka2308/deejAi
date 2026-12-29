@@ -875,6 +875,20 @@ export type RoomApplyTransition = {
   transition: RoomChosenTransition
 }
 
+/** Previews the draft transition of the open editor without altering the queue, project, or history. Pauses the Sala while preparing or playing and resumes it afterwards only if it was playing and nobody touched playback meanwhile. */
+export type RoomPreviewTransition = {
+  kind: "previewTransition"
+  /** Id of the editor, not of its song. */
+  editorId: string
+  /** Draft type and duration to hear. */
+  transition: RoomChosenTransition
+}
+
+/** Stops or cancels the active editor preview cleanly. Does nothing when no preview is running. */
+export type RoomStopPreview = {
+  kind: "stopPreview"
+}
+
 /** Chooses whether the automatic order of the queue waits for the open editor. It belongs to this computer: the project and its undo stay the same. */
 export type RoomSetOrderWaits = {
   kind: "setOrderWaits"
@@ -909,7 +923,7 @@ export type RoomCancelMashup = {
 }
 
 /** What the person can do in the Sala, the mode that plays a queue of songs by itself. */
-export type RoomOperation = RoomPlay | RoomPause | RoomNext | RoomPrevious | RoomPlaySong | RoomAddSongs | RoomAddFolder | RoomAddDragged | RoomMoveSong | RoomRequeueSong | RoomRemoveSong | RoomRetryNotice | RoomDismissNotice | RoomAcceptSuggestion | RoomDismissSuggestion | RoomSetSuggestions | RoomEditTransition | RoomCancelTransition | RoomApplyTransition | RoomSetOrderWaits | RoomSetShuffle | RoomChooseMashup | RoomMakeMashup | RoomCancelMashup
+export type RoomOperation = RoomPlay | RoomPause | RoomNext | RoomPrevious | RoomPlaySong | RoomAddSongs | RoomAddFolder | RoomAddDragged | RoomMoveSong | RoomRequeueSong | RoomRemoveSong | RoomRetryNotice | RoomDismissNotice | RoomAcceptSuggestion | RoomDismissSuggestion | RoomSetSuggestions | RoomEditTransition | RoomCancelTransition | RoomApplyTransition | RoomPreviewTransition | RoomStopPreview | RoomSetOrderWaits | RoomSetShuffle | RoomChooseMashup | RoomMakeMashup | RoomCancelMashup
 
 /** Does something in the Sala and answers with its new state. */
 export type RoomRequest = {
@@ -1817,6 +1831,14 @@ export type RoomReading = {
   progress: number
 }
 
+/** Elapsed seconds of the active editor preview, sent between two states of the Sala so the queue does not redraw on ticks. */
+export type RoomPreview = {
+  /** Revision of the state of the Sala that this belongs to. Ignore it for any other state. */
+  revision: Index
+  /** Seconds played from the start of the preview, including the context before the passage. */
+  elapsedSeconds: number
+}
+
 /** A point of what is heard: [sample of the project, value in dB]. From one point to the next it is a straight line, and the values of the first and of the last one hold. */
 export type RoomSoundPoint = [Index, number]
 
@@ -2112,6 +2134,24 @@ export type RoomEditorMashup = {
   blocked?: string
 }
 
+/** State and timing metadata of the draft transition preview in the editor. Absent while idle. */
+export type RoomEditorPreview = {
+  /** Whether the preview is preparing, playing, or failed. */
+  state: "preparing" | "playing" | "failed"
+  /** Draft transition type being previewed. */
+  type: TransitionType
+  /** Draft transition beats being previewed. */
+  beats: number
+  /** Total duration of the preview in seconds, including context on both sides. */
+  durationSeconds: number
+  /** Seconds of outgoing context before the passage starts. */
+  contextBeforeSeconds: number
+  /** Seconds of incoming context after the passage ends. */
+  contextAfterSeconds: number
+  /** Why the preview could not play, in Portuguese for the person. Present only when state is `failed`. */
+  reason?: string
+}
+
 /** The transition between two songs in a row while the person changes it. */
 export type RoomTransitionEditor = {
   /** Id of this opening, for `applyTransition`. It stays the same when what fits changes. */
@@ -2130,6 +2170,8 @@ export type RoomTransitionEditor = {
   mashup?: RoomEditorMashup
   /** Media ids and playable sample bounds of the two songs, for reading their waveforms with `readSpectrum`. */
   waveforms?: RoomEditorWaveforms
+  /** Active or failed preview of the draft transition. Absent while idle. */
+  preview?: RoomEditorPreview
   /** Whether the automatic order of the queue waits for this edit. The person chooses it for this computer. */
   orderWaits: boolean
 }

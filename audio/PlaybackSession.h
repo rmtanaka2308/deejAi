@@ -44,6 +44,10 @@ class PlaybackSession final : public Transport
     // Called on the message thread whenever missingMedia() changes after an engine update, seek, or play.
     void setOnMissingMediaChanged(std::function<void()> callback);
 
+    // True once the output has received at least one device-latency worth of silence after pause().
+    void listenForSilence();
+    bool isSilent() const;
+
     std::optional<CommandError> play() override;
     std::optional<CommandError> pause() override;
     std::optional<CommandError> stop() override;

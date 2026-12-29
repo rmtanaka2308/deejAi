@@ -18,7 +18,7 @@ target_link_libraries(deejai_preferences PUBLIC chat contract deejai_juce_base P
 add_library(deejai_chat_host STATIC ChatHost.cpp)
 target_include_directories(deejai_chat_host PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(deejai_chat_host PUBLIC bridge_host chat contract core mcp room)
-add_library(deejai_app_session STATIC App.cpp)
+add_library(deejai_app_session STATIC App.cpp PreviewPlayer.cpp)
 target_link_libraries(deejai_app_session PUBLIC core contract storage room deejai_media audio deejai_web_page
     deejai_song_files deejai_project_saver deejai_preferences deejai_chat_host)
 

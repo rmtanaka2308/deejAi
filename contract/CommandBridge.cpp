@@ -586,6 +586,21 @@ Json encodeEditor(const room::TransitionEditor &editor, bool orderWaits)
         result.emplace("waveforms", Object{{"sampleRate", waveforms->sampleRate},
                                            {"outgoing", encodeSongWaveform(waveforms->outgoing)},
                                            {"incoming", encodeSongWaveform(waveforms->incoming)}});
+    if (const auto &preview = editor.preview)
+    {
+        const auto name = preview->state == room::TransitionEditor::Preview::State::Preparing ? "preparing"
+                          : preview->state == room::TransitionEditor::Preview::State::Playing ? "playing"
+                                                                                              : "failed";
+        Object encoded{{"state", name},
+                       {"type", transitionTypeName(preview->type)},
+                       {"beats", preview->beats},
+                       {"durationSeconds", preview->durationSeconds},
+                       {"contextBeforeSeconds", preview->contextBeforeSeconds},
+                       {"contextAfterSeconds", preview->contextAfterSeconds}};
+        if (preview->reason)
+            encoded.emplace("reason", *preview->reason);
+        result.emplace("preview", std::move(encoded));
+    }
     return result;
 }
 Json encodeSong(const room::Song &song)
@@ -897,6 +912,11 @@ bool dispatchRoom(BridgeServices &services, const Json &request, Object &respons
         else if (kind == "applyTransition")
             error = room.applyTransition(action["editorId"].str(), decodeTransitionType(action["transition"]["type"]),
                                          action["transition"]["beats"].number());
+        else if (kind == "previewTransition")
+            error = room.previewTransition(action["editorId"].str(), decodeTransitionType(action["transition"]["type"]),
+                                           action["transition"]["beats"].number());
+        else if (kind == "stopPreview")
+            room.stopPreview();
         else if (kind == "setOrderWaits")
         {
             const bool on = action["on"].boolean();
@@ -1769,6 +1789,17 @@ std::string encodeRoomReading(BridgeServices &services)
         return {};
     return wire::encode(
         Object{{"revision", services.roomSent.revision}, {"songId", song->song.id}, {"progress", *progress}});
+}
+std::string encodeRoomPreview(BridgeServices &services)
+{
+    if (services.room == nullptr || !services.roomSent.state.editor || !services.roomSent.state.editor->preview ||
+        services.roomSent.state.editor->preview->state != room::TransitionEditor::Preview::State::Playing)
+        return {};
+    const auto elapsed = services.room->previewElapsedSeconds();
+    if (!elapsed)
+        return {};
+    return wire::encode(
+        Object{{"revision", services.roomSent.revision}, {"elapsedSeconds", std::round(*elapsed * 100) / 100}});
 }
 std::optional<PageEvent> encodeChat(BridgeServices &services)
 {
