@@ -1,6 +1,6 @@
 # Transição na Sala · RF-42
 
-**Proposta para o dono do projeto, 29/12/2026.** [Abrir o editor](transicao.html) pelo arquivo, sem servidor. A [tabela de engenharia](../engenharia.md#análise-e-transições) é a única referência disponível. A primeira cena reúne os oito valores da tabela. Os nomes em português, os outros valores, as combinações de cada predefinição e os limites da demonstração são propostas nossas. Não sabemos o que “Rise” ou “Blend” fazem no outro app.
+**Aprovada pelo dono do projeto em 29/12/2026.** [Abrir o editor](transicao.html) pelo arquivo, sem servidor. A [tabela de engenharia](../engenharia.md#análise-e-transições) é a única referência disponível. A primeira cena reúne os oito valores da tabela. Os nomes em português, os outros valores, as combinações de cada predefinição e os limites da demonstração são propostas nossas. Não sabemos o que “Rise” ou “Blend” fazem no outro app.
 
 ## Experimente com Maré e Lume
 

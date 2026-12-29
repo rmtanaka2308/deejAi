@@ -1,22 +1,24 @@
 # 0017. Como guardar a transição por partes
 
-- Estado: Proposta
+- Estado: Aceita
 - Data: 2026-12-29
 
 ## Contexto
 
 A [Sala](../engenharia.md#análise-e-transições) precisa lembrar, por exemplo, que B entra de uma vez e só recebe os graves no meio. O [editor atual](../../ui/room/Editor.tsx) pede tipo e duração. Hoje escolher a troca de graves também escolhe como o volume sobe. RF-42 separa essas decisões. A edição precisa funcionar sem IA (RF-39), sobreviver à remontagem (ADR 0013) e permitir desfazer (RF-07).
 
-### Perguntas ao dono do projeto
+### Respostas do dono do projeto
 
-| Pergunta | Recomendação | Outra opção e custo |
+Em 29/12/2026, o dono do projeto aprovou o desenho, aceitou este registro e ficou com a recomendação nas quatro perguntas.
+
+| Pergunta | Recomendação (escolhida) | Outra opção e custo |
 | --- | --- | --- |
 | Como editar na fila? | [Duas ondas e oito escolhas visíveis](../design/transicao.md), com uma coluna na janela estreita. Permite comparar os valores. | Abrir uma parte por vez economiza altura, mas esconde as demais. |
 | O que “Automática” faz ao salvar? | Preenche o editor e fixa os valores ouvidos para o par quando houver mudança. Oferecer “Voltar à escolha da Sala” separadamente para apagar a escolha. | Apagar a escolha ao salvar Automática permite novas sugestões, mas o som pode mudar na próxima análise. |
 | O que guardar? | Valores explícitos no par, com a montagem efetiva registrada à parte. Permite reabrir mesmo se o catálogo mudar. | Nome da predefinição e diferenças ocupam menos, mas exigem manter todas as versões do catálogo. |
 | Por onde começar? | Mostrar ondas e editar a duração das trocas atuais. Depois ouvir antes de salvar. | Começar pela audição exige primeiro resolver como ouvir com a Sala tocando. |
 
-## Decisão proposta
+## Decisão
 
 Manter a separação dos ADRs [0009](0009-transicao-entre-musicas.md), [0010](0010-fila-da-sala.md) e [0013](0013-escolha-de-transicao.md). Há três perguntas diferentes.
 
