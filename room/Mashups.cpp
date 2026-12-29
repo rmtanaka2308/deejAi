@@ -14,6 +14,8 @@ namespace deejai::room
 namespace
 {
 constexpr std::size_t kShownPairs = 4;
+// How many pairs of songs in a row to look into, to leave the ones whose notes clash for last.
+constexpr std::size_t kTriedPairs = 2 * kShownPairs;
 
 // What the progress counts. A separation takes much longer than the rest, but the person should see the rest move too.
 constexpr double kSeparationWork = 4, kBuildingWork = 1;
@@ -204,17 +206,25 @@ std::vector<Mashup::Pair> Mashups::pairs(const std::vector<Song> &songs, const s
         if (const auto shift = mix::voiceShift(*sung->analysis, *played->analysis))
             candidates.push_back({*sung, *played, gap, *shift != 0});
     }
-    std::vector<Mashup::Pair> found;
+    std::vector<Mashup::Pair> found, clashing;
     // Looking for the excerpts is what takes time, so only until there are enough pairs.
     for (const bool isShifted : {false, true})
         for (const auto &candidate : candidates)
         {
-            if (candidate.isShifted != isShifted || found.size() == kShownPairs)
+            if (candidate.isShifted != isShifted || found.size() == kShownPairs ||
+                found.size() + clashing.size() == kTriedPairs)
                 continue;
             const auto answer = match(candidate.voice, candidate.base, candidate.gap);
             if (const auto *recipe = std::get_if<Recipe>(&answer))
-                found.push_back({candidate.voice.entry, candidate.base.entry, recipe->parts.reason.text});
+            {
+                const auto &reason = recipe->parts.reason;
+                (mix::chordsClash(reason) ? clashing : found)
+                    .push_back({candidate.voice.entry, candidate.base.entry, reason.text});
+            }
         }
+    for (auto &pair : clashing)
+        if (found.size() < kShownPairs)
+            found.push_back(std::move(pair));
     if (found.size() == kShownPairs)
         return found;
     std::vector<mix::MashupSong> analyzed;

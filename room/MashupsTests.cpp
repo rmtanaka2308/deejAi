@@ -808,6 +808,19 @@ TEST_CASE("The pairs of songs in a row come first, in their order, and only wher
     CHECK(isPair(0, 1, 2));
     CHECK(isPair(1, 0, 1));
     CHECK(isPair(2, 0, 3));
+    // Of the songs in a row, the ones whose notes clash come after the others, but still before the rest of the queue.
+    auto chords = songs;
+    for (std::size_t i = 0; i < chords.size(); ++i)
+    {
+        auto analysis = *chords[i].analysis;
+        mix::test::setChords(analysis, {i == 1 ? mix::test::Chord{1, 5, 8} : mix::test::Chord{0, 4, 7}});
+        chords[i].analysis = std::make_shared<const media::AudioAnalysis>(std::move(analysis));
+    }
+    const auto byChords = namesOfPairs(Mashups::pairs(chords, {inARow(0, 1), inARow(2, 3), inARow(3, 4)}, {}));
+    REQUIRE(byChords.size() == 4);
+    CHECK(byChords[0] == Pairs::value_type{"Farol", "Vento"});
+    CHECK(byChords[1] == Pairs::value_type{"Vento", "Brisa"});
+    CHECK(byChords[2] == Pairs::value_type{"Maré", "Lume"});
     // Even the best one of all, when it is late or when the queue already has its mashup.
     const MashupGap late{.played = 40 * std::int64_t(rate)};
     const Mashups::Made made{{songs[0].mediaId, songs[1].mediaId}};
