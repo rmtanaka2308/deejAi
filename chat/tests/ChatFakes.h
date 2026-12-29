@@ -66,17 +66,20 @@ struct Agent final : agent::AgentLink
     struct Question
     {
         Kind kind;
+        std::string configDir;
         StatusDone done;
     };
     struct Start
     {
         Kind kind;
+        std::string configDir;
         agent::McpTarget target;
     };
 
     struct ModelsQuestion
     {
         Kind kind;
+        std::string configDir;
         ModelsDone done;
     };
 
@@ -109,9 +112,9 @@ struct Agent final : agent::AgentLink
         {
             if (round == 100)
                 throw std::runtime_error("The chat never stops asking.");
-            for (auto &[kind, done] : std::exchange(questions, {}))
+            for (auto &[kind, configDir, done] : std::exchange(questions, {}))
                 done(kind == Kind::Claude ? claude : codex);
-            for (auto &[kind, done] : std::exchange(modelQuestions, {}))
+            for (auto &[kind, configDir, done] : std::exchange(modelQuestions, {}))
                 done(kind == Kind::Claude ? claudeModels : codexModels);
             for (auto &answer : std::exchange(waiting, {}))
                 answer();
@@ -135,16 +138,28 @@ struct Agent final : agent::AgentLink
     }
     void status(Kind kind, StatusDone done) override
     {
+        status(kind, "", std::move(done));
+    }
+    void status(Kind kind, const std::string &configDir, StatusDone done) override
+    {
         asked.push_back(kind);
-        questions.push_back({kind, std::move(done)});
+        questions.push_back({kind, configDir, std::move(done)});
     }
     void models(Kind kind, ModelsDone done) override
     {
-        modelQuestions.push_back({kind, std::move(done)});
+        models(kind, "", std::move(done));
+    }
+    void models(Kind kind, const std::string &configDir, ModelsDone done) override
+    {
+        modelQuestions.push_back({kind, configDir, std::move(done)});
     }
     void start(Kind kind, const agent::McpTarget &target, Done done) override
     {
-        starts.push_back({kind, target});
+        start(kind, "", target, std::move(done));
+    }
+    void start(Kind kind, const std::string &configDir, const agent::McpTarget &target, Done done) override
+    {
+        starts.push_back({kind, configDir, target});
         conversation.reset();
         waiting.push_back([this, mine = starts.size(), done = std::move(done)] {
             if (mine != starts.size())

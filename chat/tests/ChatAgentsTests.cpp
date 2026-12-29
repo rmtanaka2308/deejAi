@@ -7,7 +7,9 @@
 #include <catch2/generators/catch_generators.hpp>
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
+#include <filesystem>
 #include <optional>
 #include <string>
 #include <utility>
@@ -173,7 +175,7 @@ TEST_CASE_METHOD(Talk, "An answer to an earlier check does not count", "[chat_ag
     agent.settle();
     const auto known = client.state().agents;
     REQUIRE(known.front().problem);
-    for (const auto &[kind, done] : earlier)
+    for (const auto &[kind, configDir, done] : earlier)
         done({kind, true, true, {}});
     CHECK(client.state().agents == known);
 }
@@ -569,4 +571,306 @@ TEST_CASE_METHOD(Talk, "A new conversation gets no note about what another one h
     ask("Outro pedido");
     CHECK(agent.starts.size() == 2);
     CHECK(agent.texts.back() == "Outro pedido");
+}
+
+// Acceptance tests for configurable AI accounts (#574, PR 2, RF-11, RNF-09).
+
+namespace
+{
+std::string testFolder(const std::string &leaf)
+{
+    return (std::filesystem::temp_directory_path() / "deejai-acc-tests" / leaf).string();
+}
+
+std::string altSeparatorVariant(std::string path)
+{
+    for (char &ch : path)
+        if (ch == '\\')
+            ch = '/';
+        else if (ch == '/')
+            ch = '\\';
+#if defined(_WIN32)
+    for (char &ch : path)
+        ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+#endif
+    return path + "/";
+}
+} // namespace
+
+TEST_CASE("Default account keeps empty configDir so startup CLAUDE_CONFIG_DIR is inherited unchanged",
+          "[chat_agents][accounts]")
+{
+    Talk talk{Preferences{}};
+    REQUIRE(talk.client.state().accounts.size() == 2);
+    CHECK(talk.client.state().accounts[0].id == chat::kDefaultClaudeAccountId);
+    CHECK(talk.client.state().accounts[0].folder.empty());
+    CHECK(talk.client.state().accounts[0].isDefault);
+    CHECK(talk.client.state().accounts[1].id == chat::kDefaultCodexAccountId);
+    CHECK(talk.client.state().accounts[1].isDefault);
+    for (const auto &question : talk.agent.questions)
+        CHECK(question.configDir.empty());
+
+    REQUIRE_FALSE(talk.client.chooseAgent(claude));
+    CHECK(talk.client.state().activeAccountId == chat::kDefaultClaudeAccountId);
+    talk.ask("Oi");
+    REQUIRE(talk.agent.starts.size() == 1);
+    CHECK(talk.agent.starts[0].configDir.empty());
+}
+
+TEST_CASE_METHOD(Talk, "Managing AI accounts validates rules and never deletes the folder from disk",
+                 "[chat_agents][accounts]")
+{
+    const std::string workFolder = testFolder("claude-work");
+    const std::string altFolder = testFolder("claude-alt");
+    const std::string defaultClaude = testFolder("default-claude");
+    const std::string defaultCodex = testFolder("default-codex");
+    chat::Chat scoped{[this] { return now; },
+                      Preferences{claude},
+                      [this](const Preferences &changed) { saved.push_back(changed); },
+                      {},
+                      chat::DefaultFolders{defaultClaude, defaultCodex}};
+
+    // Refusals on add.
+    CHECK(scoped.addAccount(claude, "   ", "#3b82f6", workFolder).has_value());
+    CHECK(scoped.addAccount(claude, "Trabalho", "azul", workFolder).has_value());
+    CHECK(scoped.addAccount(claude, "Trabalho", "#123", workFolder).has_value());
+    CHECK(scoped.addAccount(claude, "Trabalho", "#3b82f6", "pasta/relativa").has_value());
+    CHECK(scoped.addAccount(claude, "Trabalho", "#3b82f6", "").has_value());
+    // Known default folder counts as duplicate for that program.
+    CHECK(scoped.addAccount(claude, "Padrao Copia", "#3b82f6", altSeparatorVariant(defaultClaude)).has_value());
+
+    // Valid add does not switch the active account automatically.
+    REQUIRE_FALSE(scoped.addAccount(claude, "Trabalho", "#3B82F6", workFolder));
+    const auto afterAdd = scoped.state();
+    REQUIRE(afterAdd.accounts.size() == 3);
+    const auto workId = afterAdd.accounts[2].id;
+    CHECK(afterAdd.accounts[2].color == "#3b82f6");
+    CHECK(afterAdd.activeAccountId == chat::kDefaultClaudeAccountId);
+
+    // Normalized duplicate folder for the same program is refused; same folder for the other program is allowed.
+    CHECK(scoped.addAccount(claude, "Duplicada", "#ef4444", altSeparatorVariant(workFolder)).has_value());
+    REQUIRE_FALSE(scoped.addAccount(codex, "Codex Extra", "#a855f7", workFolder));
+
+    // Default account is currently active: cannot be removed, folder cannot change, and cannot be disabled while in
+    // use.
+    CHECK(scoped.removeAccount(chat::kDefaultClaudeAccountId).has_value());
+    CHECK(scoped.updateAccount(chat::kDefaultClaudeAccountId, {.folder = altFolder}).has_value());
+    CHECK(scoped.updateAccount(chat::kDefaultClaudeAccountId, {.enabled = false}).has_value());
+
+    // Edit non-active custom account and disable it; choosing a disabled account is refused.
+    REQUIRE_FALSE(scoped.updateAccount(workId, {.name = "Estúdio", .color = "#22c55e", .enabled = false}));
+    CHECK(scoped.chooseAccount(workId).has_value());
+    REQUIRE_FALSE(scoped.updateAccount(workId, {.enabled = true}));
+
+    // Choose work account; then editing its folder, disabling it, or removing it are all refused.
+    REQUIRE_FALSE(scoped.chooseAccount(workId));
+    CHECK(scoped.state().activeAccountId == workId);
+    CHECK(scoped.updateAccount(workId, {.folder = altFolder}).has_value());
+    CHECK(scoped.updateAccount(workId, {.enabled = false}).has_value());
+    CHECK(scoped.removeAccount(workId).has_value());
+
+    // Default account CAN be disabled while NOT in use, and still can never be removed.
+    REQUIRE_FALSE(scoped.updateAccount(chat::kDefaultClaudeAccountId, {.enabled = false}));
+    CHECK(scoped.removeAccount(chat::kDefaultClaudeAccountId).has_value());
+    REQUIRE_FALSE(scoped.updateAccount(chat::kDefaultClaudeAccountId, {.enabled = true}));
+
+    // Switching program via chooseAgent picks the last-used account of that program (or default).
+    REQUIRE_FALSE(scoped.chooseAgent(codex));
+    CHECK(scoped.state().activeAccountId == chat::kDefaultCodexAccountId);
+    REQUIRE_FALSE(scoped.chooseAgent(claude));
+    CHECK(scoped.state().activeAccountId == workId);
+
+    // Switching away allows editing folder and removing from the list.
+    REQUIRE_FALSE(scoped.chooseAccount(chat::kDefaultClaudeAccountId));
+    REQUIRE_FALSE(scoped.updateAccount(workId, {.folder = altFolder}));
+    REQUIRE_FALSE(scoped.removeAccount(workId));
+    const auto finalAccounts = scoped.state().accounts;
+    CHECK(std::ranges::none_of(finalAccounts, [&](const auto &acc) { return acc.id == workId; }));
+}
+
+TEST_CASE_METHOD(Talk, "Switching accounts stops an in-flight request, clears stale quota error, and hides the folder",
+                 "[chat_agents][accounts]")
+{
+    const std::string secretFolder = testFolder("pasta-privada-conta-2");
+    REQUIRE_FALSE(client.addAccount(claude, "Trabalho", "#3b82f6", secretFolder));
+    const auto workId = client.state().accounts.back().id;
+    agent.settle();
+
+    // Case 1: switch with a manual request in flight drops the draft cleanly without leaking the folder.
+    REQUIRE_FALSE(client.send({chat::Words{"Reorganiza a fila"}}));
+    agent.settle();
+    REQUIRE(client.state().turns.back().state == State::Working);
+
+    REQUIRE_FALSE(client.chooseAccount(workId));
+    {
+        const auto afterSwitch = client.state();
+        CHECK(afterSwitch.activeAccountId == workId);
+        CHECK(afterSwitch.turns.empty());
+        CHECK_FALSE(afterSwitch.warning.has_value());
+    }
+
+    ask("Continua com a outra conta");
+    REQUIRE(agent.starts.back().configDir == secretFolder);
+    finish();
+    for (const auto &text : agent.texts)
+        CHECK(text.find(secretFolder) == std::string::npos);
+    for (const auto &turn : client.state().turns)
+    {
+        CHECK(turn.answer.find(secretFolder) == std::string::npos);
+        if (turn.problem)
+        {
+            CHECK(turn.problem->text.find(secretFolder) == std::string::npos);
+            CHECK(turn.problem->hint.find(secretFolder) == std::string::npos);
+        }
+    }
+    // Project snapshot never holds the account folder.
+    const auto snap = bus.snapshot();
+    for (const auto &media : snap.media)
+        CHECK(media.path.find(secretFolder) == std::string::npos);
+
+    // Case 2: quota error during an automatic round stops auto mode and marks only the active account exhausted;
+    // switching back keeps auto mode OFF and clears the stale quota problem.
+    REQUIRE_FALSE(client.setAutoMode(true));
+    client.tick();
+    agent.settle();
+    if (!client.state().turns.empty() && client.state().turns.back().automatic &&
+        client.state().turns.back().state == State::Working)
+    {
+        client.agentSaid(agent::Failed{errorOf(Code::UsageLimitReached)});
+        agent.settle();
+    }
+    else
+    {
+        // Trigger an automatic round by adding a song if none started immediately.
+        const auto extraSong = generateId();
+        const auto extraMedia = generateId();
+        REQUIRE(bus.executeGroup("Import", {ImportMediaCommand{extraMedia, "media/" + extraMedia + ".wav",
+                                                               "hash-" + extraMedia, 200 * rate, "Nova"},
+                                            AddToQueueCommand{extraSong, "Nova.wav"},
+                                            LinkQueueEntryCommand{extraSong, extraMedia}})
+                    .ok);
+        advance(10s);
+        client.tick();
+        agent.settle();
+        REQUIRE_FALSE(client.state().turns.empty());
+        REQUIRE(client.state().turns.back().automatic);
+        client.agentSaid(agent::Failed{errorOf(Code::UsageLimitReached)});
+        agent.settle();
+    }
+    REQUIRE_FALSE(client.state().autoMode.on);
+    REQUIRE(client.state().autoMode.problem.has_value());
+    {
+        const auto st = client.state();
+        const auto defAcc = std::ranges::find(st.accounts, chat::kDefaultClaudeAccountId, &chat::AccountStatus::id);
+        const auto workAcc = std::ranges::find(st.accounts, workId, &chat::AccountStatus::id);
+        REQUIRE(defAcc != st.accounts.end());
+        REQUIRE(workAcc != st.accounts.end());
+        CHECK(workAcc->quotaExhausted);
+        CHECK_FALSE(defAcc->quotaExhausted);
+    }
+
+    REQUIRE_FALSE(client.chooseAccount(chat::kDefaultClaudeAccountId));
+    CHECK(client.state().activeAccountId == chat::kDefaultClaudeAccountId);
+    CHECK_FALSE(client.state().autoMode.on);
+    CHECK_FALSE(client.state().autoMode.problem.has_value());
+}
+
+TEST_CASE_METHOD(Talk, "Switching accounts while auto mode is active keeps auto mode on and checks the new account",
+                 "[chat_agents][accounts]")
+{
+    const std::string workFolder = testFolder("claude-work-auto");
+    REQUIRE_FALSE(client.addAccount(claude, "Trabalho", "#3b82f6", workFolder));
+    const auto workId = client.state().accounts.back().id;
+    agent.settle();
+
+    REQUIRE_FALSE(client.setAutoMode(true));
+    REQUIRE(client.state().autoMode.on);
+
+    REQUIRE_FALSE(client.chooseAccount(workId));
+    CHECK(client.state().autoMode.on);
+    CHECK(client.state().activeAccountId == workId);
+}
+
+TEST_CASE_METHOD(Talk, "Stale check response for one account does not overwrite another account state",
+                 "[chat_agents][accounts]")
+{
+    const std::string folderA = testFolder("stale-a");
+    const std::string folderB = testFolder("stale-b");
+    REQUIRE_FALSE(client.addAccount(claude, "Conta A", "#3b82f6", folderA));
+    const auto idA = client.state().accounts.back().id;
+    REQUIRE_FALSE(client.addAccount(claude, "Conta B", "#22c55e", folderB));
+    const auto idB = client.state().accounts.back().id;
+
+    // Answer B as connected, hold A's pending question, switch to B, then deliver A's failure late.
+    auto qA = std::ranges::find(agent.questions, folderA, &Agent::Question::configDir);
+    auto qB = std::ranges::find(agent.questions, folderB, &Agent::Question::configDir);
+    REQUIRE(qA != agent.questions.end());
+    REQUIRE(qB != agent.questions.end());
+    auto doneA = std::move(qA->done);
+    auto doneB = std::move(qB->done);
+    doneB(agent::AgentStatus{Kind::Claude, true, true, {}});
+    REQUIRE_FALSE(client.chooseAccount(idB));
+    doneA(notReady(Kind::Claude, Code::NotLoggedIn));
+
+    const auto st = client.state();
+    const auto accA = std::ranges::find(st.accounts, idA, &chat::AccountStatus::id);
+    const auto accB = std::ranges::find(st.accounts, idB, &chat::AccountStatus::id);
+    REQUIRE(accA != st.accounts.end());
+    REQUIRE(accB != st.accounts.end());
+    CHECK(accA->state == chat::AccountState::NotLoggedIn);
+    CHECK(accB->state == chat::AccountState::Connected);
+    CHECK(st.activeAccountId == idB);
+}
+
+TEST_CASE_METHOD(Talk, "chooseAccount with resumeAutoMode turns auto mode on only when the new account is ready",
+                 "[chat_agents][accounts]")
+{
+    const std::string readyFolder = testFolder("resume-ready");
+    const std::string loggedOutFolder = testFolder("resume-out");
+    REQUIRE_FALSE(client.addAccount(claude, "Pronta", "#22c55e", readyFolder));
+    const auto readyId = client.state().accounts.back().id;
+    REQUIRE_FALSE(client.addAccount(claude, "Sem Login", "#ef4444", loggedOutFolder));
+    const auto outId = client.state().accounts.back().id;
+
+    for (auto &q : agent.questions)
+        q.done(q.configDir == loggedOutFolder ? notReady(Kind::Claude, Code::NotLoggedIn)
+                                              : agent::AgentStatus{Kind::Claude, true, true, {}});
+
+    // Ready account -> switches and turns auto mode back on.
+    REQUIRE_FALSE(client.chooseAccount(readyId, true));
+    CHECK(client.state().activeAccountId == readyId);
+    CHECK(client.state().autoMode.on);
+
+    // Logged-out account -> switches, keeps auto mode off, and reports why.
+    REQUIRE(client.chooseAccount(outId, true).has_value());
+    CHECK(client.state().activeAccountId == outId);
+    CHECK_FALSE(client.state().autoMode.on);
+    CHECK(client.state().autoMode.problem.has_value());
+}
+
+TEST_CASE_METHOD(Talk, "quotaExhausted expires when quotaResetsAt passes and is never saved to preferences",
+                 "[chat_agents][accounts]")
+{
+    auto wall = std::chrono::system_clock::time_point{std::chrono::seconds{1798000000}}; // ~2026-12-23
+    std::vector<Preferences> localSaved;
+    chat::Chat scoped{[this] { return now; }, Preferences{claude},
+                      [&](const Preferences &p) { localSaved.push_back(p); }, [&] { return wall; },
+                      chat::DefaultFolders{}};
+    agent.onEvent([&](const agent::Event &event) { scoped.agentSaid(event); });
+    scoped.attach({drafts, tools, room, agent, [] {}, [] {}}, bus, playhead, {"http://127.0.0.1:1/mcp", "tok"});
+    scoped.checkAgents();
+    agent.settle();
+
+    REQUIRE_FALSE(scoped.send({chat::Words{"Oi"}}));
+    agent.settle();
+    scoped.agentSaid(agent::Failed{{Code::UsageLimitReached, "Limite.", "Espere.", "2026-12-23T05:00:00Z"}});
+    REQUIRE(scoped.state().accounts[0].quotaExhausted);
+    CHECK(scoped.state().accounts[0].quotaResetsAt == "2026-12-23T05:00:00Z");
+
+    // Advances past 2026-12-23T05:00:00Z (1798002000).
+    wall = std::chrono::system_clock::time_point{std::chrono::seconds{1798002001}};
+    scoped.tick();
+    CHECK_FALSE(scoped.state().accounts[0].quotaExhausted);
+    CHECK(scoped.state().accounts[0].quotaResetsAt.empty());
+    CHECK(localSaved.empty());
 }

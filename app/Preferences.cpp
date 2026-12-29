@@ -1,5 +1,6 @@
 #include "Preferences.h"
 
+#include "Accounts.h"
 #include "ProjectModel.h"
 #include <algorithm>
 #include <array>
@@ -13,7 +14,8 @@ namespace
 constexpr auto volumeKey = "volumeDb", mutedKey = "muted", agentKey = "chatAgent", askFirstKey = "chatAskFirst",
                claudeName = "claude", codexName = "codex", orderWaitsKey = "queueWaitsForEditor",
                placeKey = "chatPlace", heightKey = "chatHeight", widthKey = "chatWidth", sideName = "side",
-               stemModelKey = "stemModelAccepted";
+               stemModelKey = "stemModelAccepted", accountsKey = "chatAccounts";
+constexpr int kAccountsVersion = 1;
 
 // Where the choice of each agent is kept.
 struct ModelKeys
@@ -55,6 +57,128 @@ void writeChoice(juce::PropertiesFile &properties, const ModelKeys &keys, const 
     for (const auto &[name, effort] : efforts)
         if (choice.effort == effort)
             properties.setValue(keys.effort, name);
+}
+
+std::optional<chat::Agent> parseAgentName(const juce::String &name)
+{
+    if (name == claudeName)
+        return chat::Agent::Claude;
+    if (name == codexName)
+        return chat::Agent::Codex;
+    return std::nullopt;
+}
+
+void readAccounts(const juce::PropertiesFile &properties, chat::Preferences &chosen)
+{
+    const auto raw = properties.getValue(accountsKey);
+    if (raw.isEmpty())
+        return;
+    const auto parsed = juce::JSON::parse(raw);
+    const auto *root = parsed.getDynamicObject();
+    if (root == nullptr)
+        return;
+    const auto version = root->getProperty("version");
+    if ((!version.isInt() && !version.isInt64()) || static_cast<int>(version) != kAccountsVersion)
+        return;
+    const auto *entries = root->getProperty("accounts").getArray();
+    if (entries == nullptr)
+        return;
+
+    std::vector<chat::Account> loaded;
+    std::map<Id, chat::Preferences::Choice> choices;
+    for (const auto &entryVar : *entries)
+    {
+        const auto *obj = entryVar.getDynamicObject();
+        if (obj == nullptr)
+            continue;
+        const auto agent = parseAgentName(obj->getProperty("agent").toString());
+        if (!agent)
+            continue;
+        const auto id = obj->getProperty("id").toString().toStdString();
+        const auto name = obj->getProperty("name").toString().toStdString();
+        const auto color = obj->getProperty("color").toString().toStdString();
+        const auto folder = obj->getProperty("folder").toString().toStdString();
+        const bool enabled = !obj->hasProperty("enabled") || static_cast<bool>(obj->getProperty("enabled"));
+        const bool isDefault = static_cast<bool>(obj->getProperty("isDefault"));
+        loaded.push_back({id, *agent, name, color, folder, enabled, isDefault});
+
+        chat::Preferences::Choice choice;
+        if (const auto *model = obj->getProperty("model").getDynamicObject())
+        {
+            const auto modelId = model->getProperty("id").toString().toStdString();
+            const auto modelName = model->getProperty("name").toString().toStdString();
+            if (!modelId.empty())
+                choice.model = chat::ChosenModel{modelId, modelName.empty() ? modelId : modelName};
+        }
+        const auto effortText = obj->getProperty("effort").toString();
+        for (const auto &[effortName, effort] : efforts)
+            if (effortText == effortName)
+                choice.effort = effort;
+        if (choice.model || choice.effort)
+            choices[id] = std::move(choice);
+    }
+
+    chosen.accounts = chat::normalizeAccounts(loaded);
+    const auto exists = [&](const Id &id) {
+        return std::ranges::any_of(chosen.accounts, [&](const chat::Account &acc) { return acc.id == id; });
+    };
+    if (const auto active = root->getProperty("activeAccountId").toString().toStdString(); exists(active))
+        chosen.activeAccountId = active;
+    if (const auto lastClaude = root->getProperty("lastClaudeAccountId").toString().toStdString(); exists(lastClaude))
+        chosen.lastClaudeAccountId = lastClaude;
+    if (const auto lastCodex = root->getProperty("lastCodexAccountId").toString().toStdString(); exists(lastCodex))
+        chosen.lastCodexAccountId = lastCodex;
+    for (auto &[id, choice] : choices)
+        if (exists(id))
+            chosen.accountChoices[id] = std::move(choice);
+}
+
+void writeAccounts(juce::PropertiesFile &properties, const chat::Preferences &chosen)
+{
+    if (chosen.accounts.empty() && !chosen.activeAccountId && chosen.accountChoices.empty() &&
+        !chosen.lastClaudeAccountId && !chosen.lastCodexAccountId)
+    {
+        properties.removeValue(accountsKey);
+        return;
+    }
+    auto *root = new juce::DynamicObject();
+    root->setProperty("version", kAccountsVersion);
+    if (chosen.activeAccountId)
+        root->setProperty("activeAccountId", juce::String::fromUTF8(chosen.activeAccountId->c_str()));
+    if (chosen.lastClaudeAccountId)
+        root->setProperty("lastClaudeAccountId", juce::String::fromUTF8(chosen.lastClaudeAccountId->c_str()));
+    if (chosen.lastCodexAccountId)
+        root->setProperty("lastCodexAccountId", juce::String::fromUTF8(chosen.lastCodexAccountId->c_str()));
+
+    juce::Array<juce::var> entries;
+    const auto accounts = chosen.accounts.empty() ? chat::defaultAccounts() : chat::normalizeAccounts(chosen.accounts);
+    for (const auto &acc : accounts)
+    {
+        auto *obj = new juce::DynamicObject();
+        obj->setProperty("id", juce::String::fromUTF8(acc.id.c_str()));
+        obj->setProperty("agent", acc.agent == chat::Agent::Claude ? claudeName : codexName);
+        obj->setProperty("name", juce::String::fromUTF8(acc.name.c_str()));
+        obj->setProperty("color", juce::String::fromUTF8(acc.color.c_str()));
+        obj->setProperty("folder", juce::String::fromUTF8(acc.folder.c_str()));
+        obj->setProperty("enabled", acc.enabled);
+        obj->setProperty("isDefault", acc.isDefault);
+        if (const auto found = chosen.accountChoices.find(acc.id); found != chosen.accountChoices.end())
+        {
+            if (found->second.model)
+            {
+                auto *model = new juce::DynamicObject();
+                model->setProperty("id", juce::String::fromUTF8(found->second.model->id.c_str()));
+                model->setProperty("name", juce::String::fromUTF8(found->second.model->name.c_str()));
+                obj->setProperty("model", juce::var(model));
+            }
+            for (const auto &[effortName, effort] : efforts)
+                if (found->second.effort == effort)
+                    obj->setProperty("effort", effortName);
+        }
+        entries.add(juce::var(obj));
+    }
+    root->setProperty("accounts", entries);
+    properties.setValue(accountsKey, juce::JSON::toString(juce::var(root), true));
 }
 
 juce::PropertiesFile::Options fileOptions()
@@ -104,6 +228,7 @@ chat::Preferences Preferences::chat() const
         chosen.agent = chat::Agent::Claude;
     else if (saved == codexName)
         chosen.agent = chat::Agent::Codex;
+    readAccounts(properties, chosen);
     return chosen;
 }
 
@@ -116,6 +241,7 @@ void Preferences::setChat(const chat::Preferences &chosen)
     properties.setValue(askFirstKey, chosen.askFirst);
     writeChoice(properties, claudeKeys, chosen.claude);
     writeChoice(properties, codexKeys, chosen.codex);
+    writeAccounts(properties, chosen);
 }
 
 ChatLayout Preferences::chatLayout() const

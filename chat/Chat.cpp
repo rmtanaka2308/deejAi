@@ -116,6 +116,8 @@ struct Chat::Impl
     };
 
     Clock clock;
+    WallClock wallClock;
+    DefaultFolders defaultFolders{};
     std::unique_ptr<Project> project{};
     std::vector<Entry> entries{};
     Preferences preferences{};
@@ -151,13 +153,108 @@ struct Chat::Impl
         return !entries.empty() && entries.back().turn.state == state;
     }
 
+    std::chrono::system_clock::time_point wallNow() const
+    {
+        return wallClock ? wallClock() : std::chrono::system_clock::now();
+    }
+
+    std::vector<Account> allAccounts() const
+    {
+        return preferences.accounts.empty() ? defaultAccounts() : normalizeAccounts(preferences.accounts);
+    }
+
+    const Account *findAccount(const std::vector<Account> &list, const Id &id) const
+    {
+        const auto found = std::ranges::find(list, id, &Account::id);
+        return found == list.end() ? nullptr : &*found;
+    }
+
+    std::optional<Id> effectiveActiveAccountId(const std::vector<Account> &list) const
+    {
+        if (preferences.activeAccountId && findAccount(list, *preferences.activeAccountId))
+            return preferences.activeAccountId;
+        if (preferences.agent)
+            return defaultAccountId(*preferences.agent);
+        return std::nullopt;
+    }
+
+    std::optional<Id> effectiveActiveAccountId() const
+    {
+        return effectiveActiveAccountId(allAccounts());
+    }
+
     Preferences::Choice &choiceOf(Agent agent)
     {
         return agent == Agent::Claude ? preferences.claude : preferences.codex;
     }
+
+    Preferences::Choice choiceForAccount(const Id &id, Agent agent) const
+    {
+        if (const auto found = preferences.accountChoices.find(id); found != preferences.accountChoices.end())
+            return found->second;
+        if (id == defaultAccountId(agent))
+            return agent == Agent::Claude ? preferences.claude : preferences.codex;
+        return {};
+    }
+
+    std::optional<Id> pickAccountForAgent(const std::vector<Account> &list, Agent agent) const
+    {
+        const auto &last = agent == Agent::Claude ? preferences.lastClaudeAccountId : preferences.lastCodexAccountId;
+        if (last)
+            if (const auto *acc = findAccount(list, *last); acc && acc->agent == agent && acc->enabled)
+                return acc->id;
+        if (const auto *def = findAccount(list, defaultAccountId(agent)); def && def->enabled)
+            return def->id;
+        for (const auto &acc : list)
+            if (acc.agent == agent && acc.enabled)
+                return acc.id;
+        return std::nullopt;
+    }
+
+    std::string activeFolder() const
+    {
+        const auto list = allAccounts();
+        if (const auto activeId = effectiveActiveAccountId(list))
+            if (const auto *acc = findAccount(list, *activeId))
+                return acc->folder;
+        return {};
+    }
+
+    std::string defaultFolderOf(Agent agent) const
+    {
+        return agent == Agent::Claude ? defaultFolders.claude : defaultFolders.codex;
+    }
+
+    bool folderTaken(const std::vector<Account> &list, Agent agent, const std::string &folder,
+                     const std::optional<Id> &ignoreId = std::nullopt) const
+    {
+        const auto key = normalizeFolderKey(folder);
+        if (const auto defFolder = defaultFolderOf(agent); !defFolder.empty() && normalizeFolderKey(defFolder) == key)
+            return true;
+        for (const auto &acc : list)
+        {
+            if (acc.agent != agent || acc.folder.empty() || (ignoreId && acc.id == *ignoreId))
+                continue;
+            if (normalizeFolderKey(acc.folder) == key)
+                return true;
+        }
+        return false;
+    }
+
     AgentStatus statusOf(Agent agent) const
     {
+        const auto list = allAccounts();
+        if (const auto activeId = effectiveActiveAccountId(list))
+            if (const auto *acc = findAccount(list, *activeId); acc && acc->agent == agent)
+                return withChoice(agents.statusOfAccount(acc->id, agent), choiceForAccount(acc->id, agent));
+        if (const auto id = pickAccountForAgent(list, agent))
+            return withChoice(agents.statusOfAccount(*id, agent), choiceForAccount(*id, agent));
         return withChoice(agents.of(agent), agent == Agent::Claude ? preferences.claude : preferences.codex);
+    }
+
+    AgentStatus statusOfAccount(const Account &acc) const
+    {
+        return withChoice(agents.statusOfAccount(acc.id, acc.agent), choiceForAccount(acc.id, acc.agent));
     }
 
     std::optional<std::string> blocked() const
@@ -194,9 +291,13 @@ struct Chat::Impl
 
     void openSession()
     {
+        const auto list = allAccounts();
+        const auto activeId = effectiveActiveAccountId(list);
+        const auto *active = activeId ? findAccount(list, *activeId) : nullptr;
+        const std::string folder = active ? active->folder : std::string{};
         session = {.phase = Session::Phase::Opening, .opening = std::make_shared<int>()};
         project->services.agent.start(
-            kindOf(*preferences.agent), project->tools,
+            kindOf(*preferences.agent), folder, project->tools,
             [this, asked = std::weak_ptr(session.opening)](const std::optional<agent::Error> &error) {
                 if (!asked.expired())
                     opened(error);
@@ -275,15 +376,41 @@ struct Chat::Impl
         closeSession();
     }
 
-    void switchTo(Agent agent)
+    void switchToAccount(const Account &account, bool materialize)
     {
         forgetTalk(/*keepAutoMode=*/true);
-        // It was about the plan of the other one.
         warning.reset();
-        preferences.agent = agent;
+        // When auto mode was stopped by a previous account's quota/error, keep it off and clear the stale notice.
+        if (!autoMode.isOn() && autoMode.state().problem)
+            autoMode.clearProblem();
+        if (materialize)
+        {
+            if (preferences.accounts.empty())
+                preferences.accounts = defaultAccounts();
+            preferences.activeAccountId = account.id;
+            if (account.agent == Agent::Claude)
+                preferences.lastClaudeAccountId = account.id;
+            else
+                preferences.lastCodexAccountId = account.id;
+        }
+        preferences.agent = account.agent;
         if (autoMode.isOn())
             if (const auto problem = autoModeAgentProblem(/*allowChecking=*/true))
                 autoMode.failOff(*problem, project ? &project->services.room : nullptr);
+    }
+
+    void switchTo(Agent agent)
+    {
+        const auto list = allAccounts();
+        const auto targetId = pickAccountForAgent(list, agent).value_or(defaultAccountId(agent));
+        if (const auto *account = findAccount(list, targetId))
+            switchToAccount(*account, !preferences.accounts.empty() || preferences.activeAccountId.has_value());
+        else
+        {
+            forgetTalk(/*keepAutoMode=*/true);
+            warning.reset();
+            preferences.agent = agent;
+        }
     }
 
     // The song that is heard, or that plays first.
@@ -535,6 +662,9 @@ struct Chat::Impl
                 return;
             }
             finish(ending.how == How::Applied);
+            if (!ending.error && !ending.couldNot)
+                if (const auto activeId = effectiveActiveAccountId())
+                    agents.clearQuota(*activeId);
             if (isAuto)
             {
                 for (const auto &action : ending.happened)
@@ -630,13 +760,25 @@ struct Chat::Impl
 
     void agentFailed(const agent::Error &error)
     {
+        const auto list = allAccounts();
         const auto chosen = *preferences.agent;
-        fail(failureOf(error, agents.of(otherThan(chosen)).ready));
+        const auto activeId = effectiveActiveAccountId(list);
+        const bool otherReady = std::ranges::any_of(list, [&](const Account &acc) {
+            return acc.enabled && (!activeId || acc.id != *activeId) &&
+                   agents.statusOfAccount(acc.id, acc.agent).ready && !agents.isQuotaExhausted(acc.id);
+        });
+        fail(failureOf(error, otherReady || agents.of(otherThan(chosen)).ready));
         if (error.code == agent::ErrorCode::ConversationTooLong)
             session.isTooLong = true;
+        if (activeId &&
+            (error.code == agent::ErrorCode::UsageLimitReached || error.code == agent::ErrorCode::OutOfCredit))
+            agents.markQuota(*activeId, error.resetsAt);
         if (needsPerson(error.code))
         {
-            agents.lost(chosen, error);
+            if (activeId)
+                agents.lostAccount(*activeId, chosen, error);
+            else
+                agents.lost(chosen, error);
             // The program that is open may not notice what the person does about it.
             closeSession();
         }
@@ -745,10 +887,14 @@ struct Chat::Impl
     }
 };
 
-Chat::Chat(Clock clock, Preferences preferences, SavePreferences save)
-    : impl_(std::make_unique<Impl>(Impl{std::move(clock)}))
+Chat::Chat(Clock clock, Preferences preferences, SavePreferences save, WallClock wallClock,
+           std::optional<DefaultFolders> defaultFolders)
+    : impl_(std::make_unique<Impl>(Impl{std::move(clock), std::move(wallClock)}))
 {
+    impl_->defaultFolders = defaultFolders ? std::move(*defaultFolders) : detectDefaultFolders();
     impl_->preferences = std::move(preferences);
+    if (!impl_->preferences.accounts.empty())
+        impl_->preferences.accounts = normalizeAccounts(impl_->preferences.accounts);
     impl_->save = std::move(save);
 }
 Chat::~Chat()
@@ -844,6 +990,7 @@ void Chat::agentSaid(const agent::Event &event)
 
 void Chat::tick()
 {
+    impl_->agents.expireQuotas(impl_->wallNow());
     if (!impl_->project)
         return;
     if (impl_->restWaits)
@@ -859,14 +1006,25 @@ void Chat::tick()
 
 State Chat::state() const
 {
+    const auto list = impl_->allAccounts();
+    const auto activeId = impl_->effectiveActiveAccountId(list);
     State state{.agent = impl_->preferences.agent,
                 .askFirst = impl_->preferences.askFirst,
                 .autoMode = impl_->autoMode.state(),
                 .blocked = impl_->blocked(),
                 .warning = impl_->warning,
-                .system = kSystem};
-    for (const auto &status : impl_->agents.all())
-        state.agents.push_back(impl_->statusOf(status.agent));
+                .system = kSystem,
+                .activeAccountId = activeId};
+    for (const auto agent : {Agent::Claude, Agent::Codex})
+        state.agents.push_back(impl_->statusOf(agent));
+    for (const auto &acc : list)
+    {
+        auto status = impl_->statusOfAccount(acc);
+        state.accounts.push_back({acc.id, acc.agent, acc.name, acc.color, acc.folder, acc.enabled, acc.isDefault,
+                                  Agents::accountStateOf(status), status.problem, status.models, status.model,
+                                  status.effort, status.modelProblem, impl_->agents.isQuotaExhausted(acc.id),
+                                  impl_->agents.quotaResetsAt(acc.id)});
+    }
     for (const auto &entry : impl_->entries)
         state.turns.push_back(entry.turn);
     state.failed = impl_->failed;
@@ -887,16 +1045,150 @@ std::optional<CommandError> Chat::chooseAgent(Agent agent)
     impl_->keep();
     return {};
 }
+std::optional<CommandError> Chat::addAccount(Agent agent, const std::string &rawName, const std::string &rawColor,
+                                             const std::string &rawFolder, bool enabled)
+{
+    const auto name = trimAccountText(rawName);
+    if (name.empty())
+        return CommandError{ErrorCode::InvalidValue, "Dê um nome para a conta."};
+    const auto color = normalizeAccountColor(rawColor);
+    if (!color)
+        return CommandError{ErrorCode::InvalidValue, "Escolha uma cor válida no formato #rrggbb."};
+    const auto folder = trimAccountText(rawFolder);
+    if (folder.empty() || !isAbsoluteAccountPath(folder))
+        return CommandError{ErrorCode::InvalidValue, "Informe o caminho completo da pasta da conta."};
+
+    auto list = impl_->allAccounts();
+    if (impl_->folderTaken(list, agent, folder))
+        return CommandError{ErrorCode::InvalidValue, "Esta pasta já está sendo usada por outra conta deste programa."};
+
+    if (impl_->preferences.accounts.empty())
+        impl_->preferences.accounts = defaultAccounts();
+    if (!impl_->preferences.activeAccountId && impl_->preferences.agent)
+        impl_->preferences.activeAccountId = defaultAccountId(*impl_->preferences.agent);
+
+    Account created{generateId(), agent, name, *color, folder, enabled, false};
+    impl_->preferences.accounts.push_back(created);
+    if (impl_->project)
+        impl_->agents.checkAccount(impl_->project->services.agent, created);
+    impl_->keep();
+    return {};
+}
+std::optional<CommandError> Chat::updateAccount(const Id &id, const AccountUpdate &update)
+{
+    auto list = impl_->allAccounts();
+    const auto found = std::ranges::find(list, id, &Account::id);
+    if (found == list.end())
+        return CommandError{ErrorCode::NotFound, "Conta não encontrada."};
+    const auto activeId = impl_->effectiveActiveAccountId(list);
+    const bool isActive = activeId && *activeId == id;
+
+    Account next = *found;
+    if (update.name)
+    {
+        const auto name = trimAccountText(*update.name);
+        if (name.empty())
+            return CommandError{ErrorCode::InvalidValue, "Dê um nome para a conta."};
+        next.name = name;
+    }
+    if (update.color)
+    {
+        const auto color = normalizeAccountColor(*update.color);
+        if (!color)
+            return CommandError{ErrorCode::InvalidValue, "Escolha uma cor válida no formato #rrggbb."};
+        next.color = *color;
+    }
+    bool folderChanged = false;
+    if (update.folder)
+    {
+        const auto folder = trimAccountText(*update.folder);
+        if (next.isDefault)
+            return CommandError{ErrorCode::InvalidValue, "A pasta da conta padrão não pode ser alterada."};
+        if (isActive && normalizeFolderKey(folder) != normalizeFolderKey(next.folder))
+            return CommandError{ErrorCode::InvalidValue, "Troque para outra conta antes de mudar a pasta desta."};
+        if (folder.empty() || !isAbsoluteAccountPath(folder))
+            return CommandError{ErrorCode::InvalidValue, "Informe o caminho completo da pasta da conta."};
+        if (impl_->folderTaken(list, next.agent, folder, id))
+            return CommandError{ErrorCode::InvalidValue,
+                                "Esta pasta já está sendo usada por outra conta deste programa."};
+        folderChanged = normalizeFolderKey(folder) != normalizeFolderKey(next.folder);
+        next.folder = folder;
+    }
+    if (update.enabled)
+    {
+        if (!*update.enabled && isActive)
+            return CommandError{ErrorCode::InvalidValue, "Troque para outra conta antes de desligar esta."};
+        next.enabled = *update.enabled;
+    }
+
+    if (impl_->preferences.accounts.empty())
+        impl_->preferences.accounts = defaultAccounts();
+    *std::ranges::find(impl_->preferences.accounts, id, &Account::id) = next;
+    if (folderChanged && impl_->project)
+        impl_->agents.checkAccount(impl_->project->services.agent, next);
+    impl_->keep();
+    return {};
+}
+std::optional<CommandError> Chat::removeAccount(const Id &id)
+{
+    auto list = impl_->allAccounts();
+    const auto found = std::ranges::find(list, id, &Account::id);
+    if (found == list.end())
+        return CommandError{ErrorCode::NotFound, "Conta não encontrada."};
+    if (found->isDefault)
+        return CommandError{ErrorCode::InvalidValue, "A conta padrão não pode ser removida."};
+    if (const auto activeId = impl_->effectiveActiveAccountId(list); activeId && *activeId == id)
+        return CommandError{ErrorCode::InvalidValue, "Troque para outra conta antes de remover esta."};
+
+    std::erase_if(impl_->preferences.accounts, [&](const Account &acc) { return acc.id == id; });
+    impl_->preferences.accountChoices.erase(id);
+    if (impl_->preferences.lastClaudeAccountId == id)
+        impl_->preferences.lastClaudeAccountId.reset();
+    if (impl_->preferences.lastCodexAccountId == id)
+        impl_->preferences.lastCodexAccountId.reset();
+    impl_->agents.removeAccount(id);
+    impl_->keep();
+    return {};
+}
+std::optional<CommandError> Chat::chooseAccount(const Id &id, bool resumeAutoMode)
+{
+    const auto list = impl_->allAccounts();
+    const auto *account = impl_->findAccount(list, id);
+    if (!account)
+        return CommandError{ErrorCode::NotFound, "Conta não encontrada."};
+    if (!account->enabled)
+        return CommandError{ErrorCode::InvalidValue, "Ligue esta conta antes de usá-la."};
+
+    const auto currentId = impl_->effectiveActiveAccountId(list);
+    if (!currentId || *currentId != id)
+    {
+        impl_->switchToAccount(*account, true);
+        impl_->keep();
+    }
+    if (resumeAutoMode)
+        return setAutoMode(true);
+    return {};
+}
 std::optional<CommandError> Chat::chooseModel(Agent agent, const std::optional<std::string> &model,
                                               std::optional<Effort> effort)
 {
-    auto chosen = choose(impl_->agents.of(agent), model, effort);
+    const auto list = impl_->allAccounts();
+    const auto activeId = impl_->effectiveActiveAccountId(list);
+    const auto targetId =
+        activeId && impl_->findAccount(list, *activeId) && impl_->findAccount(list, *activeId)->agent == agent
+            ? *activeId
+            : impl_->pickAccountForAgent(list, agent).value_or(defaultAccountId(agent));
+    auto chosen = choose(impl_->agents.statusOfAccount(targetId, agent), model, effort);
     if (auto *error = std::get_if<CommandError>(&chosen))
         return std::move(*error);
     const auto before = impl_->preferences;
     if (before.agent != agent)
         impl_->switchTo(agent);
-    impl_->choiceOf(agent) = std::get<Preferences::Choice>(std::move(chosen));
+    const auto value = std::get<Preferences::Choice>(std::move(chosen));
+    if (targetId == defaultAccountId(agent))
+        impl_->choiceOf(agent) = value;
+    else
+        impl_->preferences.accountChoices[targetId] = value;
     if (impl_->preferences != before)
         impl_->keep();
     return {};
@@ -904,7 +1196,7 @@ std::optional<CommandError> Chat::chooseModel(Agent agent, const std::optional<s
 void Chat::checkAgents()
 {
     if (impl_->project)
-        impl_->agents.check(impl_->project->services.agent);
+        impl_->agents.checkAll(impl_->project->services.agent, impl_->allAccounts());
 }
 void Chat::newConversation()
 {

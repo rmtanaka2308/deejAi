@@ -102,7 +102,7 @@ TEST_CASE("The list is asked only of an agent that is ready, and the first reque
     talk.agent.codex = {Kind::Codex, true, false, {}};
     talk.client.checkAgents();
     CHECK(talk.agent.modelQuestions.empty());
-    for (auto &[kind, done] : std::exchange(talk.agent.questions, {}))
+    for (auto &[kind, configDir, done] : std::exchange(talk.agent.questions, {}))
         done(kind == Kind::Claude ? talk.agent.claude : talk.agent.codex);
     REQUIRE(talk.agent.modelQuestions.size() == 1);
     const auto question = std::exchange(talk.agent.modelQuestions, {}).front();
@@ -122,7 +122,7 @@ TEST_CASE("A list that comes after another check does not count", "[chat_models]
     Talk talk;
     const auto check = [&] {
         talk.client.checkAgents();
-        for (auto &[kind, done] : std::exchange(talk.agent.questions, {}))
+        for (auto &[kind, configDir, done] : std::exchange(talk.agent.questions, {}))
             done(kind == Kind::Claude ? talk.agent.claude : talk.agent.codex);
         return std::exchange(talk.agent.modelQuestions, {});
     };
@@ -130,9 +130,9 @@ TEST_CASE("A list that comes after another check does not count", "[chat_models]
     const auto now = check();
     REQUIRE(earlier.size() == 2);
     REQUIRE(now.size() == 2);
-    for (const auto &[kind, done] : now)
+    for (const auto &[kind, configDir, done] : now)
         done(claudeList());
-    for (const auto &[kind, done] : earlier)
+    for (const auto &[kind, configDir, done] : earlier)
         done({});
     CHECK(talk.status().models.size() == 3);
 }

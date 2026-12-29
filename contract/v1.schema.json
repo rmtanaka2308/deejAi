@@ -1438,12 +1438,61 @@
     },
     "ChatChooseAgent": {
       "type": "object",
-      "description": "Chooses who gets the requests, and starts a new conversation.",
+      "description": "Chooses who gets the requests, and starts a new conversation. Uses the last-used enabled account of that program, or its default account.",
       "properties": {
         "kind": { "const": "chooseAgent" },
         "agent": { "$ref": "#/$defs/ChatAgentKind", "description": "The agent." }
       },
       "required": ["kind", "agent"],
+      "additionalProperties": false
+    },
+    "ChatAddAccount": {
+      "type": "object",
+      "description": "Adds an AI account to this computer's preferences without switching to it.",
+      "properties": {
+        "kind": { "const": "addAccount" },
+        "agent": { "$ref": "#/$defs/ChatAgentKind", "description": "Which program this account belongs to." },
+        "name": { "type": "string", "description": "Display name chosen by the person." },
+        "color": { "type": "string", "description": "Color in #rrggbb hex format." },
+        "folder": { "type": "string", "description": "Absolute path to CLAUDE_CONFIG_DIR or CODEX_HOME. Never stored in the project or sent to the AI." },
+        "enabled": { "type": "boolean", "description": "Whether the account can be chosen. Defaults to true." }
+      },
+      "required": ["kind", "agent", "name", "color", "folder"],
+      "additionalProperties": false
+    },
+    "ChatUpdateAccount": {
+      "type": "object",
+      "description": "Updates one configured AI account. Absent fields keep their current value. The default account folder cannot change, and the active account folder or enabled state cannot be changed or disabled while in use.",
+      "properties": {
+        "kind": { "const": "updateAccount" },
+        "id": { "type": "string", "description": "UUID of the account." },
+        "name": { "type": "string", "description": "New display name." },
+        "color": { "type": "string", "description": "New color in #rrggbb hex format." },
+        "folder": { "type": "string", "description": "New absolute path to the account folder." },
+        "enabled": { "type": "boolean", "description": "Whether the account can be chosen." }
+      },
+      "required": ["kind", "id"],
+      "additionalProperties": false
+    },
+    "ChatRemoveAccount": {
+      "type": "object",
+      "description": "Removes an account from the list only; never deletes its folder on disk. Default and active accounts cannot be removed.",
+      "properties": {
+        "kind": { "const": "removeAccount" },
+        "id": { "type": "string", "description": "UUID of the account to remove." }
+      },
+      "required": ["kind", "id"],
+      "additionalProperties": false
+    },
+    "ChatChooseAccount": {
+      "type": "object",
+      "description": "Switches the single active account across the app immediately without restarting. Drops any in-flight draft and starts a new conversation. When `resumeAutoMode` is true, turns automatic mode back on only after the switch succeeds and the new account is ready.",
+      "properties": {
+        "kind": { "const": "chooseAccount" },
+        "id": { "type": "string", "description": "UUID of the account to use." },
+        "resumeAutoMode": { "type": "boolean", "description": "When true, tries to turn automatic mode back on after switching." }
+      },
+      "required": ["kind", "id"],
       "additionalProperties": false
     },
     "ChatEffort": { "type": "string", "enum": ["low", "medium", "high", "xhigh", "max"], "description": "How much the AI thinks before it answers, from the least to the most." },
@@ -1597,6 +1646,10 @@
       "description": "What the person can do in the chat with the AI.",
       "oneOf": [
         { "$ref": "#/$defs/ChatChooseAgent" },
+        { "$ref": "#/$defs/ChatAddAccount" },
+        { "$ref": "#/$defs/ChatUpdateAccount" },
+        { "$ref": "#/$defs/ChatRemoveAccount" },
+        { "$ref": "#/$defs/ChatChooseAccount" },
         { "$ref": "#/$defs/ChatChooseModel" },
         { "$ref": "#/$defs/ChatCheckAgents" },
         { "$ref": "#/$defs/ChatSetAskFirst" },
@@ -2861,6 +2914,7 @@
         "windows_cmd_unsupported",
         "windows_shell_missing",
         "not_logged_in",
+        "account_folder_missing",
         "account_blocked",
         "usage_limit_reached",
         "out_of_credit",
@@ -2935,6 +2989,38 @@
         "name": { "type": "string", "description": "The name to show, known even without the list." }
       },
       "required": ["id", "name"],
+      "additionalProperties": false
+    },
+    "ChatAccountState": {
+      "type": "string",
+      "enum": ["checking", "connected", "not_logged_in", "agent_missing", "folder_missing", "error"],
+      "description": "Current connection state of one configured AI account."
+    },
+    "ChatAccount": {
+      "type": "object",
+      "description": "One configured AI account on this computer. Its folder is never stored in the project or sent to the AI.",
+      "properties": {
+        "id": { "type": "string", "description": "UUID of the account." },
+        "agent": { "$ref": "#/$defs/ChatAgentKind", "description": "Which program this account belongs to." },
+        "name": { "type": "string", "description": "Display name chosen by the person." },
+        "color": { "type": "string", "description": "Color in #rrggbb hex format." },
+        "folder": { "type": "string", "description": "Absolute path to the account folder. Absent for the built-in default account." },
+        "enabled": { "type": "boolean", "description": "Whether the account can be chosen." },
+        "isDefault": { "type": "boolean", "description": "True for the built-in default account of each program, which cannot be removed." },
+        "state": { "$ref": "#/$defs/ChatAccountState", "description": "Current state discovered by asking the program." },
+        "problem": { "$ref": "#/$defs/ChatProblem", "description": "Why this account cannot be used right now." },
+        "models": {
+          "type": "array",
+          "description": "Models offered to this account, in the program's order.",
+          "items": { "$ref": "#/$defs/ChatModel" }
+        },
+        "model": { "$ref": "#/$defs/ChatChosenModel", "description": "Chosen model for this account. Absent for the program default." },
+        "effort": { "$ref": "#/$defs/ChatEffort", "description": "Chosen effort for this account. Absent for the model default." },
+        "modelProblem": { "$ref": "#/$defs/ChatProblem", "description": "Why the chosen model cannot be used on this account." },
+        "quotaExhausted": { "type": "boolean", "description": "True while this account is known to be out of quota or credit (in memory only)." },
+        "quotaResetsAt": { "type": "string", "description": "ISO 8601 UTC timestamp when the account quota comes back, when reported." }
+      },
+      "required": ["id", "agent", "name", "color", "enabled", "isDefault", "state"],
       "additionalProperties": false
     },
     "ChatAgent": {
@@ -3037,6 +3123,12 @@
           "items": { "$ref": "#/$defs/ChatAgent" }
         },
         "agent": { "$ref": "#/$defs/ChatAgentKind", "description": "Who gets the requests. Absent until the person chooses." },
+        "accounts": {
+          "type": "array",
+          "description": "All configured AI accounts on this computer, including the built-in defaults.",
+          "items": { "$ref": "#/$defs/ChatAccount" }
+        },
+        "activeAccountId": { "type": "string", "description": "UUID of the single active account across the app. Absent until chosen." },
         "askFirst": { "type": "boolean", "description": "Whether each manual request waits for the person before it changes the project." },
         "autoMode": { "$ref": "#/$defs/ChatAutoMode", "description": "Absent when off without a problem, including at startup." },
         "layout": { "$ref": "#/$defs/ChatLayout", "description": "The last one that the page asked to keep. It is only for a page that opens, and changes no `revision`. Absent when the app cannot keep it." },
