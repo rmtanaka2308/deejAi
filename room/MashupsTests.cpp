@@ -766,6 +766,66 @@ TEST_CASE("The choice shows the best pairs of all, and opens only when no mashup
     CHECK(second->message == "Espere a separação terminar ou cancele para escolher outro par.");
 }
 
+TEST_CASE("The pairs of songs in a row come first, in their order, and only where a mashup still fits", "[mashups]")
+{
+    using Pairs = std::vector<std::pair<std::string, std::string>>;
+    const std::vector songs{song("Maré"),       song("Lume"),       song("Farol", 124),
+                            song("Vento", 118), song("Brisa", 122), song("Longe", 150)};
+    const auto namesOfPairs = [&](const std::vector<Mashup::Pair> &pairs) {
+        const auto nameOf = [&](const Id &entry) {
+            return std::ranges::find(songs, entry, &Mashups::Song::entry)->name;
+        };
+        Pairs names;
+        for (const auto &pair : pairs)
+            names.push_back({nameOf(pair.voice), nameOf(pair.base)});
+        return names;
+    };
+    const auto inARow = [&](int voice, int base, std::optional<MashupGap> gap = MashupGap{}) {
+        return Mashups::Neighbours{songs[std::size_t(voice)].entry, songs[std::size_t(base)].entry, gap};
+    };
+    const auto shown = [&](const std::vector<Mashups::Neighbours> &neighbours) {
+        return namesOfPairs(Mashups::pairs(songs, neighbours));
+    };
+
+    const auto best = shown({});
+    REQUIRE(best.size() == 4);
+    REQUIRE(best[0] == std::pair<std::string, std::string>{"Maré", "Lume"});
+    CHECK(shown({inARow(3, 2), inARow(2, 5), inARow(4, 3)}) ==
+          Pairs{{"Vento", "Farol"}, {"Brisa", "Vento"}, best[0], best[1]});
+    CHECK(shown({inARow(4, 0), inARow(0, 1), inARow(1, 2), inARow(2, 3), inARow(3, 4)}) ==
+          Pairs{{"Brisa", "Maré"}, {"Maré", "Lume"}, {"Lume", "Farol"}, {"Farol", "Vento"}});
+    // A voice that keeps its key comes before the ones that go up or down, which still come before the other songs.
+    const std::vector keys{song("Um", 120, "8B"), song("Dois", 120, "3B"), song("Três", 120, "3B"),
+                           song("Quatro", 120, "10B")};
+    const auto inThisKey = [&](std::size_t voice, std::size_t base) {
+        return Mashups::Neighbours{keys[voice].entry, keys[base].entry, MashupGap{}};
+    };
+    const auto byKey = Mashups::pairs(keys, {inThisKey(0, 1), inThisKey(1, 2), inThisKey(0, 3)});
+    REQUIRE(byKey.size() == 4);
+    const auto isPair = [&](std::size_t place, std::size_t voice, std::size_t base) {
+        return byKey[place].voice == keys[voice].entry && byKey[place].base == keys[base].entry;
+    };
+    CHECK(isPair(0, 1, 2));
+    CHECK(isPair(1, 0, 1));
+    CHECK(isPair(2, 0, 3));
+    // Even the best one of all, when it is late or when there is a mashup between the two already.
+    const MashupGap late{.played = 40 * std::int64_t(rate)};
+    for (const auto &gap : {std::optional(late), std::optional<MashupGap>()})
+    {
+        const auto others = shown({inARow(0, 1, gap)});
+        CHECK(others.size() == 4);
+        CHECK(std::ranges::find(others, best[0]) == others.end());
+    }
+
+    // The song goes on while the person chooses.
+    Work work;
+    work.mashups->choose();
+    work.mashups->offer(songs, {inARow(1, 2)});
+    CHECK(namesOfPairs(work.mashups->state()->pairs).front() == Pairs::value_type{"Lume", "Farol"});
+    work.mashups->offer(songs, {inARow(1, 2, late)});
+    CHECK(namesOfPairs(work.mashups->state()->pairs).front() == best[0]);
+}
+
 TEST_CASE("Two songs that do not fit get a reason that names the one to change", "[mashups]")
 {
     const auto why = [](const Mashups::Song &voice, const Mashups::Song &base) {

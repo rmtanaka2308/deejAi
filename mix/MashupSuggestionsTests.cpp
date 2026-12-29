@@ -415,6 +415,25 @@ TEST_CASE("Both excerpts start on the earliest strong block and avoid a break in
     }
 }
 
+TEST_CASE("The quick answer about tempo and key is the one of the whole match", "[mashups]")
+{
+    const std::vector analyses{test::music("a", 120, "8B"), test::music("b", 124, "3B"), test::music("c", 60, "10B"),
+                               test::music("d", 150, "8B"), test::music("e", 120, "11A")};
+    for (const auto &voice : analyses)
+        for (const auto &base : analyses)
+            if (&voice != &base)
+            {
+                const auto whole = matchMashup({id(1), &voice}, {id(2), &base});
+                const auto *fits = std::get_if<MashupSuggestion>(&whole);
+                CHECK(voiceShift(voice, base) == (fits ? std::optional(fits->reason.voiceSemitones) : std::nullopt));
+            }
+    auto unsteady = analyses[0], noKey = analyses[0];
+    unsteady.grid.confidence.pattern = deejai::media::BeatPattern::TempoChanges;
+    noKey.keyEnergy.key.reset();
+    CHECK_FALSE(voiceShift(unsteady, analyses[0]));
+    CHECK_FALSE(voiceShift(analyses[0], noKey));
+}
+
 TEST_CASE("A bridge is near the end of the first song and the start of the second one", "[mashups]")
 {
     // Blocks start at 0.24, 4.24, ... seconds, and each song ends at 80.24.

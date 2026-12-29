@@ -88,6 +88,10 @@ struct MashupRefusal
 // What suggestMashups() answers about two songs that someone chose, or why it leaves them out. Both must be analyzed.
 std::variant<MashupSuggestion, MashupRefusal> matchMashup(const MashupSong &voice, const MashupSong &backing);
 
+// By how many semitones the voice of a song moves over the base of another, or nothing when their tempos or keys keep
+// them apart. It takes no time, but does not look for the excerpts, so the two may still not fit.
+std::optional<int> voiceShift(const media::AudioAnalysis &voice, const media::AudioAnalysis &backing);
+
 // How far an excerpt is from what the voice of a bridge should be. 0 is as good as it gets, and absent is out of
 // question.
 using VoiceCost = std::function<std::optional<double>(const MashupExcerpt &)>;

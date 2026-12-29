@@ -1782,7 +1782,7 @@ export type RoomMashupPair = {
 /** The person is choosing the two songs, after `chooseMashup`. */
 export type RoomMashupChoice = {
   kind: "choosing"
-  /** The pairs that fit best, at most 4, the best one first. Empty while no two songs fit. Others may fit too: `makeMashup` says. */
+  /** At most 4 pairs that fit. First the songs in a row in the queue, because their mashup plays between the two: the ones where the voice keeps its key and then the ones where it changes, each in the order of the queue. Then the best of the others. Empty while no two songs fit. Others may fit too: `makeMashup` says. */
   pairs: Array<RoomMashupPair>
 }
 

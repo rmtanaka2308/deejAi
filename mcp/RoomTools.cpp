@@ -687,10 +687,13 @@ std::vector<Tool> RoomTools::tools()
 
     tools.push_back(impl->tool(
         "suggest_mashups",
-        "Up to four pairs of songs of the queue that fit, the voice of one over the base of the other, best first, "
-        "each with a `reason` in words for the person. Found by tempo, beat and key: nobody listened to them. Opens "
-        "nothing on the screen and starts nothing. `stillAnalyzing` counts the songs that may still bring other pairs. "
-        "The person may also ask for two other songs, and `make_mashup` says whether they fit.",
+        "Up to four pairs of songs of the queue that fit, the voice of one over the base of the other, each with a "
+        "`reason` in words for the person. First the songs in a row in the queue, whose mashup plays between the two "
+        "and joins them: the ones where the voice keeps its key, and then the ones where it goes up or down a little, "
+        "each in the order of the queue. Then the best of the others, whose mashup enters at the end of the queue. "
+        "Found by tempo, beat and key: nobody listened to them. Opens nothing on the screen and starts nothing. "
+        "`stillAnalyzing` counts the songs that may still bring other pairs. The person may also ask for two other "
+        "songs, and `make_mashup` says whether they fit.",
         nothing, [impl](Draft &draft, const Json &) { return impl->suggestMashups(draft); }));
     tools.push_back(impl->tool(
         "make_mashup",

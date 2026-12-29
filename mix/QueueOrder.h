@@ -59,6 +59,8 @@ struct SongTraits
 };
 
 SongTraits describeSong(const media::AudioAnalysis &analysis);
+// Its tempo alone, which takes no time.
+std::optional<double> trustedBpm(const media::AudioAnalysis &analysis);
 
 // Playback speed relative to the original, counting half and double tempo as equal.
 // A pair allows one octave. A group can span several through successive pairs.

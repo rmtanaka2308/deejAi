@@ -392,6 +392,17 @@ std::variant<MashupSuggestion, MashupRefusal> matchMashup(const MashupSong &voic
     return suggestion(songs, std::get<Pair>(found));
 }
 
+std::optional<int> voiceShift(const media::AudioAnalysis &voice, const media::AudioAnalysis &backing)
+{
+    const auto voiceBpm = trustedBpm(voice), backingBpm = trustedBpm(backing);
+    if (!voiceBpm || !backingBpm || !voice.keyEnergy.key || !backing.keyEnergy.key)
+        return std::nullopt;
+    const double speed = speedToFollow(*backingBpm, *voiceBpm);
+    if (speed < kMinSpeed || speed > kMaxSpeed)
+        return std::nullopt;
+    return semitonesToMatch(*voice.keyEnergy.key, *backing.keyEnergy.key);
+}
+
 std::variant<MashupSuggestion, MashupRefusal> matchBridge(const MashupSong &voice, const MashupSong &backing,
                                                           const VoiceCost &cost)
 {
