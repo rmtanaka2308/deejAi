@@ -21,3 +21,5 @@ O [protótipo das configurações, do guia para instalar a IA, do seletor de mod
 Os componentes de verdade da Sala ficam em `ui/room`. Para abrir cada cena no navegador, sem o app, rode `npm run scenes` dentro de `ui`.
 
 As telas novas usam os componentes de `ui/components`, feitos a partir do shadcn/ui com os mesmos tokens ([ADR 0011](../adr/0011-shadcn-ui-nas-telas-novas.md)). O primeiro é a pergunta antes de fechar: escolha a cena “Pergunta antes de fechar”.
+
+O [editor de transição por partes](transicao.html) e a [especificação do RF-42](transicao.md) foram aprovados pelo dono do projeto em 29/12/2026.

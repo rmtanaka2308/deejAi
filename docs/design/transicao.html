@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="pt-BR">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>deejAi · Transição na Sala</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="transicao.css">
+<body>
+<main>
+  <header><strong>deejAi <span> / Sala</span></strong><small>Protótipo · sons simulados</small></header>
+  <section id="editor" aria-labelledby="title">
+    <div class="row">
+      <h1 id="title">Editar transição</h1>
+      <button id="play">▶ Ouvir</button>
+      <span id="clock"></span>
+    </div>
+    <div class="chart" role="img" id="chart"></div>
+    <div id="settings"></div>
+    <footer>
+      <small role="status" id="status"></small>
+      <button id="discard">Fechar</button>
+      <button id="save" disabled>Salvar</button>
+    </footer>
+  </section>
+  <section hidden id="queue">
+    <h1>Maré → Lume</h1>
+    <p id="result"></p>
+    <button id="open">Editar transição</button>
+  </section>
+</main>
+<script src="transicao.js"></script>
+</body>
+</html>
