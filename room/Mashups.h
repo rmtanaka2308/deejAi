@@ -5,6 +5,9 @@
 #include "RoomControl.h"
 
 #include <array>
+#include <cstdint>
+#include <functional>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -13,9 +16,23 @@
 
 namespace deejai::room
 {
+// Where a mashup fits between two songs in a row of the queue, in samples of their files. The voice of the first one
+// starts there or later, because of another mashup that brings this song in, and after what already played of it. The
+// base of the second one ends there or sooner, because of another mashup that takes that one out.
+//
+// Not inside Mashups, which would need the values below before it is complete. Only MSVC accepts that.
+struct MashupGap
+{
+    std::int64_t voiceFrom = 0, baseUntil = std::numeric_limits<std::int64_t>::max(), played = 0;
+    bool operator==(const MashupGap &) const = default;
+};
+
 // The mashups of the Sala, one at a time (RF-21, RF-40, ADR 0016): the pairs that fit, the separation of the two songs
 // and the new song that comes out of them. Room says what is in the queue and shows how each one ends. All the work
 // goes to the job manager, so nothing here takes long. Message thread only.
+//
+// Where somebody sings is only known once the voice is separated. So the mashup that joins two songs starts with the
+// end of the first one, chooses its parts there, and separates more only when nobody sings in it.
 class Mashups
 {
   public:
@@ -26,15 +43,22 @@ class Mashups
         Id entry;
         Id mediaId;
         std::shared_ptr<const media::AudioAnalysis> analysis;
-        // Only for a song that the person chose: its file, as in the project, and its name on the screen.
+        // Only for a song that the person chose: its file, as in the project, its name on the screen and the volume of
+        // its track.
         std::string path{}, name{};
+        double volumeDb = 0;
         bool operator==(const Song &) const = default;
     };
+    // Between these two entries. Absent when the second one is not right after the first one.
+    using GapBetween = std::function<std::optional<MashupGap>(const Id &voice, const Id &base)>;
     // All that a mashup needs, so that it goes on when its songs leave the queue.
     struct Recipe
     {
         Song voice, base;
+        // Of a bridge, the ones that would do with what is known so far.
         mix::MashupSuggestion parts;
+        // The two were in a row when the person chose them, so the mashup goes between them (#536).
+        bool isBridge = false;
     };
     // How one ended, for the notice.
     struct End
@@ -47,7 +71,7 @@ class Mashups
         std::optional<Recipe> again{};
     };
 
-    Mashups(MashupTools tools, JobManager &jobs, const CommandBus &bus);
+    Mashups(MashupTools tools, JobManager &jobs, const CommandBus &bus, GapBetween gapBetween = {});
     // The one that is being made stops, because it belongs to the project that is open.
     ~Mashups();
     Mashups(const Mashups &) = delete;
@@ -64,8 +88,9 @@ class Mashups
     // The pairs that the choice shows for these songs.
     static std::vector<Mashup::Pair> pairs(const std::vector<Song> &songs);
 
-    // What to do with two songs that the person chose, or why they do not fit, in words for the person.
-    static std::variant<Recipe, CommandError> match(Song voice, Song base);
+    // What to do with two songs that the person chose, or why they do not fit, in words for the person. With a gap, the
+    // mashup goes there. Without one, it is a song like any other, for the end of the queue.
+    static std::variant<Recipe, CommandError> match(Song voice, Song base, const std::optional<MashupGap> &gap = {});
     // Why none can start now, for the person. With `replaces`, the one that is being made is about to be cancelled.
     std::optional<CommandError> whyNotNow(bool replaces = false) const;
     // Starts, and closes the choice. The error is for the person too, and then nothing started.
@@ -84,6 +109,8 @@ class Mashups
         return making_ && making_->stopping;
     }
     std::optional<End> jobChanged(const JobStatus &status);
+    // Ends the one that can no longer come in time, so that nobody waits for it. For each update of the Sala.
+    std::optional<End> checkTime();
 
     std::optional<Mashup> state() const;
 
@@ -96,13 +123,14 @@ class Mashups
     struct Separation
     {
         // Only what the mashup needs of the song.
-        StemJob wanted;
+        StemJob wanted{};
+        // Until it ends.
         Id job{};
         // Nobody had asked for it before, so it stops together with the mashup.
         bool own = false;
-        // Its part of the whole work, and how much of it is done.
+        // Its part of the work that goes on, and how much of it is done.
         double work = 0, done = 0;
-        // Once it ends.
+        // What the last one that ended gave.
         std::shared_ptr<const media::CachedStems> stems{};
     };
     struct Making
@@ -110,23 +138,45 @@ class Mashups
         Recipe recipe;
         // Of the voice and of the base.
         std::array<Separation, 2> separations{};
+        // How far from the end of its song the voice of a bridge is looked for the next time.
+        double searchSeconds = 0;
         // The job that makes the new song, once both are separated, and the place of this song in the queue.
         Id building{}, entry{};
         double built = 0;
+        // The progress when the work that goes on started, because separating something more never takes it back.
+        double before = 0;
         bool stopping = false;
+        // Once it is in the queue.
+        bool isBetween = false;
     };
 
+    std::optional<MashupGap> gapOf(const Recipe &recipe) const;
+    // Of the voice of a bridge, where to find out whether somebody sings.
+    SampleRange whereToListen();
+    // Starts to separate what the parts need and is not separated yet.
+    std::optional<CommandError> separateMissing();
+    std::optional<CommandError> separate(std::size_t which, const SampleRange &part);
+    // What comes after a separation: another one, or the new song.
+    std::optional<End> goOn();
     std::optional<End> build();
+    double progress() const;
+    // Gives the new song its place in the queue, right before it enters the project. An error means that it stays out.
+    std::optional<JobError> place(JobSuccess &song);
     // The job that makes the new song ended.
     End finish(const JobStatus &status);
     // The work ended before that.
     End stop(Notice::Tone tone, std::string text);
+    // As above, for a reason that another try would find again.
+    End refuse(std::string reason);
     // Forgets the work, and stops the separations that nobody else wants.
     Making leave();
 
     const MashupTools tools_;
     JobManager &jobs_;
     const CommandBus &bus_;
+    const GapBetween gapBetween_;
+    // A job may outlive this object, and what it still has to ask here goes with it.
+    const std::shared_ptr<const void> alive_ = std::make_shared<int>();
     std::optional<Choice> choice_;
     std::optional<Making> making_;
 };

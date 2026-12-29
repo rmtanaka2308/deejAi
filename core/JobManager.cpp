@@ -144,6 +144,7 @@ struct Record
     bool editsProject = false;
     bool automatic = false;
     bool projectGone = false;
+    std::function<std::optional<JobError>(JobSuccess &)> beforeEdit;
 };
 
 struct Finished
@@ -401,6 +402,8 @@ struct JobManager::Impl
                 return fail(ErrorCode::InternalError, "The job returned commands without declaring it");
             try
             {
+                if (auto error = record.beforeEdit ? record.beforeEdit(success) : std::nullopt)
+                    return fail(error->code, std::move(error->message), std::move(error->path));
                 const auto applied = record.automatic ? bus->executeAutomaticGroup(success.label, success.commands)
                                                       : bus->executeGroup(success.label, success.commands);
                 if (applied.error)
@@ -635,6 +638,7 @@ JobManager::StartResult JobManager::start(JobDefinition definition)
     record.status.subject = std::move(definition.subject);
     record.editsProject = definition.editsProject;
     record.automatic = definition.automatic;
+    record.beforeEdit = std::move(definition.beforeEdit);
     const auto id = record.status.id;
     const auto ticket = record.ticket;
     impl_->records.push_back(std::move(record));

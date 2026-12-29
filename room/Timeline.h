@@ -46,6 +46,8 @@ struct PlacedSong
     std::optional<BassCurve> bass{};
     // The record of the change into the next song.
     std::optional<Transition> transition{};
+    // Only of a mashup made to play between its two songs (ADR 0016): what it was made of.
+    std::optional<MashupRecipe> bridge{};
     bool operator==(const PlacedSong &) const = default;
 };
 
@@ -57,6 +59,8 @@ struct Timeline
     std::vector<PlacedSong> songs;
 };
 
+// What a mashup that plays between its two songs was made of. Absent for any other media.
+std::optional<MashupRecipe> bridgeOf(const MediaItem &media);
 // The songs of the queue that are in the mix.
 Timeline readTimeline(const ProjectSnapshot &project);
 
@@ -93,6 +97,12 @@ std::int64_t fadeOutStart(const Timeline &timeline, const PlacedSong &song);
 bool isFalling(const Timeline &timeline, std::size_t settled, const Moment &moment);
 // How many songs, from the first, are the same in the two.
 std::size_t sameStart(const Timeline &a, const Timeline &b, std::size_t limit);
+// Whether the sound of a song goes on in the file of the one right after it: its voice in the mashup that plays between
+// its two songs, or the base of that mashup in the second one. No transition fits there, because nothing changes.
+bool goesOn(const PlacedSong &from, const PlacedSong &to);
+bool goesOn(const MediaItem &from, const MediaItem &to);
+// The sample of its file that a song plays at this one of the project.
+std::int64_t playedAt(const PlacedSong &song, std::int64_t sample);
 
 // Where the music of a song ends, in samples of its file. Absent while nobody knows, and then it is the end of the
 // file.
@@ -141,10 +151,19 @@ std::optional<NextChange> arrange(Timeline &timeline, std::size_t settled, const
 // the project.
 std::pair<mix::MixSong, mix::MixSong> forChange(const Timeline &timeline, const PlacedSong &from, PlacedSong to,
                                                 const MusicEnd &musicEnd);
-// Where the playback has to jump to for this song to start now, at the sample `firstSound` of its file and at its own
-// speed. The one before it stops there. The songs after it stay where they are, so arrange() has to put them after it.
-std::int64_t cutTo(Timeline &timeline, std::size_t index, std::int64_t now, bool playing, std::int64_t firstSound,
-                   const MusicEnd &musicEnd);
+struct Cut
+{
+    // Of the song that enters.
+    std::int64_t start = 0;
+    // Whether the playback goes there at once. Not when the sound of the song before it goes on in this one, because
+    // the jump would skip a little of it.
+    bool jumps = true;
+};
+// Makes this song start now, at the sample `firstSound` of its file and at its own speed. The one before it stops
+// there. The songs after it stay where they are, so arrange() has to put them after it. With `changes`, the song after
+// a mashup goes on from where its base is, and at the same speed if that file is ready.
+Cut cutTo(Timeline &timeline, std::size_t index, std::int64_t now, bool playing, std::int64_t firstSound,
+          const MusicEnd &musicEnd, const Changes *changes = nullptr);
 
 // Makes the song enter from this sample of its file on, with the same end. What somebody drew on it goes along with the
 // music.

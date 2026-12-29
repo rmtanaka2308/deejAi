@@ -31,7 +31,8 @@ using wire::Object;
 using Step = Mashup::Step;
 using Pairs = std::vector<Names>;
 
-const std::string isReady = "Mashup adicionado ao fim da fila.", newSong = "Voz de Maré com a base de Lume",
+// In most of these tests the two songs are in a row (#536).
+const std::string isReady = "Mashup adicionado entre “Maré” e “Lume”.", newSong = "Voz de Maré com a base de Lume",
                   cancelling = "Cancelar o mashup",
                   isBusy = "Espere a separação terminar ou cancele para escolher outro par.",
                   apart = "As velocidades são distantes, e as batidas brigariam.",
@@ -215,7 +216,7 @@ TEST_CASE("The pairs are of the songs that the request leaves in the queue, and 
     ai.use("make_mashup", {{"voiceId", desk.id("Maré")}, {"baseId", again}});
     CHECK_FALSE(ai.apply().error);
     CHECK(desk.waitEnd().text == isReady);
-    CHECK(desk.names() == Names{"Maré", "Lume", newSong});
+    CHECK(desk.names() == Names{"Maré", newSong, "Lume"});
 }
 
 TEST_CASE("A song that played and comes back to the queue is in the pairs with its new place", "[mashup_tools]")
@@ -274,6 +275,8 @@ TEST_CASE("A mashup asked for in the chat goes as with the button, and the chat 
     ai.use("get_queue");
     CHECK_FALSE(ai.apply().error);
     CHECK(follow(desk) == expected);
+    // They are in a row (#536).
+    CHECK(desk.names() == Names{"Maré", newSong, "Lume"});
 }
 
 TEST_CASE("Until the request ends, the AI can change the songs of the mashup or give it up", "[mashup_tools]")
@@ -444,6 +447,66 @@ TEST_CASE("Cancelling a mashup from the chat ends the wait at the end of the que
     CHECK(desk.names() == Names{"Maré", "Lume"});
 }
 
+TEST_CASE("A mashup that gets ready too late ends the wait at the end of the queue", "[mashup_tools][mashupWait]")
+{
+    Desk desk;
+    desk.add("Maré");
+    desk.add("Lume");
+    desk.holdBuilding = true;
+    REQUIRE_FALSE(desk.room->makeMashup(desk.id("Maré"), desk.id("Lume")));
+    desk.waitStep(Step::Building);
+    const auto before = desk.bus.snapshot();
+    // Past the end of both songs, before it goes in between them.
+    desk.playAt(100);
+    CHECK(desk.room->state().playback->state == Transport::State::playing);
+    desk.holdBuilding = false;
+    CHECK(desk.waitEnd().text == "“Maré” já passou do ponto em que o mashup entraria.");
+    CHECK(desk.room->state().notices.size() == 1);
+    CHECK(desk.room->state().playback->state != Transport::State::playing);
+    CHECK(desk.clock.now.state != Transport::State::playing);
+    CHECK(desk.bus.snapshot() == before);
+}
+
+// The song goes on from one to the other, so there is nothing to choose (#536).
+TEST_CASE("Around a mashup that joins two songs nobody can choose a transition, and everyone reads why",
+          "[mashup_tools]")
+{
+    const std::string goesOn = "O mashup liga as duas músicas sem troca.";
+    Desk desk;
+    for (const auto *name : {"Maré", "Lume", "Farol"})
+        desk.add(name);
+    REQUIRE_FALSE(desk.room->makeMashup(desk.id("Maré"), desk.id("Lume")));
+    CHECK(desk.waitEnd().text == isReady);
+    desk.turns();
+    REQUIRE(desk.names() == Names{"Maré", newSong, "Lume", "Farol"});
+
+    // After the current one, which is the first of the four.
+    const auto onScreen = desk.room->state().queue;
+    REQUIRE(onScreen.size() == 3);
+    Ai ai(desk);
+    const auto read = ai.use("get_queue");
+    const auto next = read["next"].array();
+    REQUIRE(next.size() == 3);
+    for (const std::size_t i : {0, 1})
+    {
+        CAPTURE(i);
+        const auto &song = onScreen[i].song.id;
+        CHECK_FALSE(onScreen[i].transition);
+        CHECK(onScreen[i].transitionBlocked == goesOn);
+        const auto error = desk.room->editTransition(song);
+        REQUIRE(error);
+        CHECK(error->message == goesOn);
+        CHECK(next[i]["id"].str() == song);
+        CHECK_FALSE(next[i].has("transition"));
+        const auto refusal = ai.refusal("set_transition", {{"songId", song}, {"type", "cut"}});
+        CHECK(refusal.find(goesOn) != std::string::npos);
+    }
+    // The next change is one like any other.
+    CHECK(onScreen[2].transition);
+    CHECK_FALSE(onScreen[2].transitionBlocked);
+    CHECK(next[2].has("transition"));
+}
+
 TEST_CASE("When a finished mashup cannot be imported, only a pending song keeps the wait", "[mashup_tools][mashupWait]")
 {
     const bool reading = GENERATE(false, true);
@@ -549,7 +612,7 @@ TEST_CASE("In a full queue there is no place for a mashup, until the request mak
     ai.use("make_mashup", ai.pair("Maré", "Lume"));
     CHECK_FALSE(ai.apply().error);
     CHECK(desk.waitEnd().text == isReady);
-    CHECK(desk.names().back() == newSong);
+    CHECK(desk.names()[1] == newSong);
 }
 
 TEST_CASE("Without the model that separates the songs, the AI hears what to tell the person, and downloads nothing",
@@ -601,7 +664,7 @@ TEST_CASE("The new song enters at the end in a step of its own, also when its so
 
     desk.holdSeparating = false;
     const auto notice = desk.waitEnd();
-    CHECK(notice.text == isReady);
+    CHECK(notice.text == "Mashup adicionado ao fim da fila.");
     CHECK(notice.canUndo);
     CHECK(desk.names() == Names{"Farol", "Vento", newSong});
     REQUIRE(desk.undo());
@@ -664,7 +727,7 @@ TEST_CASE("The person and the AI act on the mashup at the same time, and none ta
         REQUIRE(ending.error);
         CHECK(ending.error->message == "O mashup já ficou pronto e entrou na fila.");
         CHECK(ending.couldNot == cancelling);
-        CHECK(desk.names().back() == newSong);
+        CHECK(desk.names()[1] == newSong);
     }
     SECTION("The person has the choice open")
     {

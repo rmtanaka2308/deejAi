@@ -490,6 +490,25 @@ TEST_CASE("A bridge is near the end of the first song and the start of the secon
     }
 }
 
+TEST_CASE("Two songs without a bridge get the real reason", "[mashups]")
+{
+    using enum MashupObstacle;
+    const auto refusal = [](const AudioAnalysis &voice, const AudioAnalysis &backing) {
+        const auto answer = matchBridge({id(1), &voice}, {id(2), &backing}, kAnyVoice);
+        REQUIRE(std::holds_alternative<MashupRefusal>(answer));
+        return std::get<MashupRefusal>(answer);
+    };
+    // 28 s that leave a base of only 20 s. Those 40 beats are 19 s of a voice at 126 BPM.
+    const auto shortBase = test::music("short base", 120, "8B", test::Beat::Steady, 56);
+    const auto fast = test::music("fast", 126, "8B", test::Beat::Steady, 160);
+    CHECK(refusal(fast, shortBase) == MashupRefusal{LengthsDiffer});
+    // Now the voice has no place of any length.
+    const auto brief = test::music("brief", 126, "8B", test::Beat::Steady, 52);
+    CHECK(refusal(brief, shortBase) == MashupRefusal{NoPlace, id(1)});
+    const auto tooShort = test::music("too short", 120, "8B", test::Beat::Steady, 52);
+    CHECK(refusal(fast, tooShort) == MashupRefusal{NoPlace, id(2)});
+}
+
 TEST_CASE("The voice is missing for as long as nobody sings beyond the usual rests", "[mashups]")
 {
     const auto song = test::music("song", 120, "8B", test::Beat::Steady, 160);

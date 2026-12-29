@@ -230,7 +230,7 @@ O tipo `self_test` só existe para testar o caminho completo. No uso normal, o a
 1. No esquema, crie o pedido e o resultado com o mesmo `kind.const` e acrescente-os a `JobRequest`, `JobResult` e `JobKind`.
 2. Em `JobManager.h`, acrescente os tipos correspondentes, e em `CommandBridge.cpp`, as conversões. Os códigos de erro novos entram no mesmo `ErrorCode`.
 3. Em `prepare`, valide os parâmetros e copie o retrato do projeto. O corpo do trabalho nunca usa o `CommandBus`.
-4. No corpo, consulte `cancelRequested()` com frequência. Chame `enterFinalStage()` antes do primeiro efeito que não dá para remover e apague o que criou ao desistir.
+4. No corpo, consulte `cancelRequested()` com frequência. Chame `enterFinalStage()` antes do primeiro efeito que não dá para remover e apague o que criou ao desistir. Se a edição depende de como o projeto estiver quando o trabalho acabar, como o lugar de um mashup na fila, acerte os comandos em `beforeEdit`, que roda na thread de mensagens logo antes deles e também pode recusar.
 5. Trabalho pesado que ninguém está esperando usa `background`: roda um por vez, em uma thread de prioridade baixa, sem ocupar as duas dos outros trabalhos. Se a música vai precisar do resultado logo, marque também `urgent`: ele roda em outras duas threads de prioridade baixa, no máximo dois ao mesmo tempo, e não espera as análises. Se leva minutos, como separar uma música em stems, use `lengthy`: ele tem uma terceira thread de prioridade baixa, também um por vez, e nada mais espera por ele. Se o resultado pode já estar pronto, ponha a conferência em `tryFirst`: ela roda antes, em `background`, e só sem resposta o mesmo trabalho volta a `queued` e espera a vez na fila demorada. Se foi o app que começou sozinho, marque `automatic`, para ele ficar atrás do que alguém pediu. `JobManager::runFirst` muda a ordem dos que esperam sem trocar o id deles, e só os indispensáveis passam à frente do que alguém pediu. Se parar no meio não estraga nada, marque `canStartOver`: um trabalho que não pode esperar toma a vez dele, e ele volta a `queued`, com o mesmo id e o mesmo progresso, para recomeçar depois. Isso acontece no máximo uma vez com cada trabalho.
 
 ## Análise das músicas
@@ -454,10 +454,11 @@ E durante o preparo:
 ```
 
 - `pairs` traz até quatro pares que combinam, do melhor para o pior, e muda quando mais uma música é analisada. Vazio quer dizer que nenhum par combina ainda. A pessoa pode escolher outro: `makeMashup` diz se ele serve.
-- **Recusa:** `makeMashup` recusa na hora, antes de separar, a mesma música dos dois lados, a que ainda não foi lida ou analisada, o par que não combina e qualquer par se o app não tem o separador. `error.message` traz o motivo, pronto para a pessoa, e a escolha continua aberta.
-- `step` é `separating` enquanto o app separa a voz e os instrumentos do trecho que toca de cada música, menos de um minuto para cada trecho que nunca foi separado, e depois `building`, enquanto ele monta a música nova. `progress` soma as duas etapas, vai de 0 a 1 e nunca volta.
-- **Fim:** `mashup` some e vem um aviso em `notices`. No de sucesso, `tone` é `success` e `undo` aparece em `actions` enquanto o pedido `undo` tirar da fila exatamente aquele mashup. Quem falha ou é cancelado oferece `retry`, que refaz o mesmo par e aproveita o que já foi separado. A exceção é a voz em que ninguém canta, porque o mesmo par daria no mesmo.
-- O mashup entra no fim da fila, com o lugar fixo para a ordem automática, em um passo do desfazer. Daí em diante é uma música como as outras.
+- **Recusa:** `makeMashup` recusa na hora, antes de separar, a mesma música dos dois lados, a que ainda não foi lida ou analisada, o par que não combina, as vizinhas que já têm um mashup entre elas ou em que já não dá para pôr um, e qualquer par se o app não tem o separador. `error.message` traz o motivo, pronto para a pessoa, e a escolha continua aberta.
+- `step` é `separating` enquanto o app separa a voz e os instrumentos do trecho que toca de cada música, menos de um minuto para cada trecho que nunca foi separado, e depois `building`, enquanto ele monta a música nova. Para ligar duas vizinhas, o app separa primeiro o fim da voz. Se ninguém canta ali, separa mais, até achar canto ou acabar a música. `progress` soma tudo, vai de 0 a 1 e nunca volta.
+- **Fim:** `mashup` some e vem um aviso em `notices`. No de sucesso, `tone` é `success` e `undo` aparece em `actions` enquanto o pedido `undo` tirar da fila exatamente aquele mashup. Quem falha ou é cancelado oferece `retry`, que refaz o mesmo par e aproveita o que já foi separado. As exceções são a voz em que ninguém canta e o mashup que ficou pronto tarde, porque o mesmo par daria no mesmo.
+- **Lugar:** se a base vem logo depois da voz na fila, o mashup entra entre as duas e as liga (#536): a voz continua de onde estava, sobre a base da música seguinte, que depois continua de onde essa base parou. Se a primeira música passar desse ponto durante o preparo, ele fica de fora e o aviso diz por quê. Os outros mashups entram no fim da fila, e também o de duas músicas que deixaram de ser vizinhas durante o preparo. Os dois casos são um passo do desfazer, com o lugar fixo para a ordem automática.
+- **Emendas:** entre o mashup e as duas músicas ao lado não há transição, porque o som continua. As duas entradas da fila vêm sem `transition`, e `transitionBlocked` diz isso à pessoa. A transição que ela tinha escolhido entre as duas músicas volta se o mashup sair dali.
 - **Receita:** a mídia do mashup, em `readProject` e nos eventos de mudança, diz em `mashup` do que ele foi feito:
 
   ```json
@@ -467,7 +468,7 @@ E durante o preparo:
   - `voice` e `base` são os trechos das duas músicas, em amostras do arquivo de cada uma. `endSample` já fica de fora.
   - `voiceSpeed` e `voiceSemitones` dizem o que mudou na voz para ela seguir a base, que toca na velocidade e no tom da própria música.
   - `voiceVolumeDb` e `baseVolumeDb` dizem quantos dB cada parte ficou mais alta do que na própria música.
-  - `bridge` marca o mashup feito para tocar entre as duas músicas (#536). Por enquanto é sempre `false`.
+  - `bridge` marca o mashup feito para tocar entre as duas músicas (#536). Em outro lugar da fila, ele é uma música como as outras.
   - O som está todo no arquivo, então o mashup toca igual sem a receita, como nos feitos antes dela, e sem as duas músicas no projeto.
   - Só o app escreve a receita. O comando `import_media` com `mashup` é recusado com `UnknownField`.
 - O preparo continua se as duas músicas saírem da fila ou se o projeto for salvo. Trocar de projeto ou fechar o app o interrompe, e nada dele fica no disco.

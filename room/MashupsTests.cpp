@@ -4,16 +4,20 @@
 
 #include "ProjectStems.h"
 #include "TestMusic.h"
+#include "WavWriter.h"
 
 #include <catch2/catch_message.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <optional>
@@ -49,19 +53,29 @@ void waitForStop(const std::function<bool()> &isStopped)
 
 struct Work
 {
-    const Mashups::Song voice = song("Maré"), base = song("Lume");
+    const Mashups::Song voice, base;
     // By song: why it cannot be separated.
     std::map<Id, JobError> refusals;
     // The songs whose parts are ready.
     std::set<Id> separated;
-    // By song: what someone asked to separate of it.
-    std::map<Id, std::optional<SampleRange>> asked;
+    // Whether a separation that starts now ends by itself, instead of when the test says so.
+    bool separates = false;
+    std::map<Id, StemJob> separations;
+    std::set<StemJob> done;
+    // Whether somebody sings at this second of the first song. Without it, nobody measured the voice.
+    std::function<bool(double)> isSung;
+    // By song: what someone asked to separate of it, each time.
+    std::map<Id, std::vector<SampleRange>> asked;
+    // Between the two songs. Without it they are not in a row.
+    std::optional<MashupGap> gap;
     Render render = [](const media::MashupOptions &mashup) {
         waitForStop(mashup.isCancelled);
         return media::MashupResult{media::MashupStatus::Cancelled, {}, {}};
     };
     const fs::path folder = fs::temp_directory_path() / ("deejai-mashups-" + generateId());
     std::vector<Mashups::End> ends;
+    // After each piece of news.
+    std::vector<double> shown;
 
     CommandBus bus;
     // Set once there are jobs. It goes first, and still talks to them.
@@ -71,15 +85,13 @@ struct Work
                      .onChange = [this](const JobStatus &status) { tell(status); },
                      .wake = [] {}}};
 
-    Work()
+    explicit Work(Mashups::Song first = song("Maré"), Mashups::Song second = song("Lume"))
+        : voice(std::move(first)), base(std::move(second))
     {
         mashups = std::make_unique<Mashups>(
-            MashupTools{[this](const StemJob &wanted) -> std::shared_ptr<const media::CachedStems> {
-                            return separated.contains(wanted.mediaId) ? std::make_shared<media::CachedStems>()
-                                                                      : nullptr;
-                        },
-                        folder, [this](const media::MashupOptions &mashup) { return render(mashup); }},
-            jobs, bus);
+            MashupTools{[this](const StemJob &wanted) { return stemsOf(wanted); }, folder,
+                        [this](const media::MashupOptions &mashup) { return render(mashup); }},
+            jobs, bus, [this](const Id &, const Id &) { return gap; });
     }
     ~Work()
     {
@@ -87,32 +99,55 @@ struct Work
         std::error_code ignored;
         fs::remove_all(folder, ignored);
     }
+    // Only what was asked for, as in the app.
+    std::shared_ptr<const media::CachedStems> stemsOf(const StemJob &wanted) const
+    {
+        if (!separated.contains(wanted.mediaId) && !done.contains(wanted))
+            return nullptr;
+        const auto &analysis = *(wanted.mediaId == voice.mediaId ? voice : base).analysis;
+        const auto stems = std::make_shared<media::CachedStems>();
+        stems->durationSamples = analysis.durationSamples;
+        stems->part = wanted.part.value().within(analysis.durationSamples);
+        for (const auto &window : analysis.keyEnergy.energy)
+            if (isSung && stems->part->contains({window.startSample, window.startSample + analysis.sampleRate / 2}))
+                stems->vocals.push_back(
+                    {window.startSample,
+                     isSung(static_cast<double>(window.startSample) / analysis.sampleRate) ? window.rmsDbfs : -120});
+        return stems;
+    }
     // Like the one of the app: a separation that goes on serves whoever asks for the same song.
     JobManager::Preparation prepare(const JobRequest &request)
     {
         const auto &wanted = std::get<StemJob>(request);
         const auto &id = wanted.mediaId;
-        asked[id] = wanted.part;
+        asked[id].push_back(wanted.part.value_or(SampleRange{}));
         if (const auto refusal = refusals.find(id); refusal != refusals.end())
             return refusal->second;
         if (const auto job = jobOf(id); goesOn(job))
             return job;
         JobDefinition job{.kind = JobKind::SeparateStems,
-                          .run = [id, isReady = separated.contains(id)](JobContext &context) -> JobOutcome {
-                              if (isReady)
+                          .run = [id, ends = separates || separated.contains(id)](JobContext &context) -> JobOutcome {
+                              context.setProgress(0.5);
+                              if (ends)
                                   return JobSuccess{StemJobResult{id}, {}, {}};
                               waitForStop([&] { return context.cancelRequested(); });
                               return JobCancelled{};
                           }};
         job.subject = JobSubject{id, {}};
+        job.id = generateId();
+        separations[job.id] = wanted;
         return job;
     }
     void tell(const JobStatus &status)
     {
         if (!mashups)
             return;
+        if (const auto job = separations.find(status.id); job != separations.end() && status.state == JobState::Done)
+            done.insert(job->second);
         if (auto end = mashups->jobChanged(status))
             ends.push_back(*std::move(end));
+        if (mashups->isMaking())
+            shown.push_back(progress());
     }
     // In the place of the job manager, which only tells the news when it is pumped.
     void tell(const Id &job, JobState state, std::optional<double> progress = {}, std::optional<JobError> error = {})
@@ -141,7 +176,28 @@ struct Work
     }
     Mashups::Recipe recipe() const
     {
-        return std::get<Mashups::Recipe>(Mashups::match(voice, base));
+        return std::get<Mashups::Recipe>(Mashups::match(voice, base, gap));
+    }
+    // The two songs in the queue, in a row, and their parts, ready.
+    void putInQueue()
+    {
+        for (const auto *each : {&voice, &base})
+            REQUIRE(bus.executeGroup("Add", {ImportMediaCommand{each->mediaId, each->path, each->name,
+                                                                each->analysis->durationSamples, each->name},
+                                             AddToQueueCommand{each->entry, each->name + ".wav"},
+                                             LinkQueueEntryCommand{each->entry, each->mediaId}})
+                        .ok);
+        separated = {voice.mediaId, base.mediaId};
+        gap.emplace();
+    }
+    std::vector<std::string> files() const
+    {
+        std::vector<std::string> found;
+        std::error_code missing;
+        for (const auto &file : fs::recursive_directory_iterator(folder, missing))
+            if (file.is_regular_file())
+                found.push_back(file.path().filename().string());
+        return found;
     }
     double progress() const
     {
@@ -201,9 +257,10 @@ TEST_CASE("Only what is heard of each song is separated, with a little more of t
     REQUIRE_FALSE(work.mashups->make(recipe));
     const auto &voice = recipe.parts.voice, &base = recipe.parts.backing;
     const auto rate = work.voice.analysis->sampleRate;
-    CHECK(work.asked.at(work.base.mediaId) == SampleRange{base.startSample, base.endSample});
+    CHECK(work.asked.at(work.base.mediaId) == std::vector{SampleRange{base.startSample, base.endSample}});
     // For the stretcher, on each side.
-    CHECK(work.asked.at(work.voice.mediaId) == SampleRange{voice.startSample - rate / 4, voice.endSample + rate / 4});
+    CHECK(work.asked.at(work.voice.mediaId) ==
+          std::vector{SampleRange{voice.startSample - rate / 4, voice.endSample + rate / 4}});
 }
 
 TEST_CASE("A mashup that stops takes along only the separations that nobody else asked for", "[mashups]")
@@ -313,6 +370,363 @@ TEST_CASE("A new song that cannot be made says why, and whether to try again", "
     CHECK_FALSE(work.mashups->state());
     CHECK(work.bus.revision() == revision);
     CHECK_FALSE(fs::exists(work.folder / "cache" / "mashup"));
+}
+
+// A mashup between two songs in a row (#536). Each song has 48 s.
+namespace
+{
+constexpr std::int64_t rate = 48000;
+
+// A short sound in the place of the real one, turned down by 2 dB, as when the sum is too loud.
+Render writes(std::vector<media::MashupOptions> &asked)
+{
+    return [&asked](const media::MashupOptions &mashup) {
+        asked.push_back(mashup);
+        media::detail::WavWriter file;
+        const std::vector<float> sound(rate, 0.1f);
+        std::string error;
+        bool usedRf64 = false;
+        const bool isOpen = file.open(mashup.outputPath, int(rate), 1, 0xFFFFFFFF, {}, error);
+        file.setTitle("Mashup");
+        if (!isOpen || !file.writeInterleavedFrames(sound.data(), sound.size(), error) ||
+            !file.finalize(usedRf64, error) ||
+            file.publishNoOverwrite(mashup.outputPath, error) != media::detail::PublishStatus::Ok)
+            throw std::runtime_error(error);
+        const auto volumes = mashup.volumes.value_or(media::MashupVolumes{});
+        return media::MashupResult{media::MashupStatus::Ok,
+                                   media::MashupInfo{int(rate), 1, rate, "Mashup", volumes.voiceDb, volumes.baseDb},
+                                   {}};
+    };
+}
+// The names in the queue, in its order.
+std::vector<std::string> namesOf(const std::vector<QueueEntry> &queue)
+{
+    std::vector<std::string> names;
+    std::ranges::transform(queue, std::back_inserter(names), &QueueEntry::fileName);
+    return names;
+}
+} // namespace
+
+TEST_CASE("A mashup between two songs in a row goes in there, and each part is as loud as its song", "[mashups]")
+{
+    Work work;
+    work.putInQueue();
+    std::vector<media::MashupOptions> asked;
+    work.render = writes(asked);
+    auto recipe = work.recipe();
+    recipe.voice.volumeDb = -3;
+    recipe.base.volumeDb = -7;
+    REQUIRE_FALSE(work.mashups->make(recipe));
+    const auto end = work.waitForEnd();
+    CHECK(end.tone == Notice::Tone::Success);
+    CHECK(end.text == "Mashup adicionado entre “Maré” e “Lume”.");
+    const auto project = work.bus.snapshot();
+    REQUIRE(namesOf(project.queue) == std::vector<std::string>{"Maré.wav", "Mashup.wav", "Lume.wav"});
+    CHECK(project.queue[1].fixed);
+    const auto &made = project.media.back().mashup;
+    REQUIRE(made);
+    CHECK(made->voiceVolumeDb == -3);
+    CHECK(made->baseVolumeDb == -7);
+    CHECK(made->bridge);
+    REQUIRE(asked.size() == 1);
+    CHECK(made->voice.startSample == asked[0].voice.startSample);
+    CHECK(made->base.endSample == asked[0].backing.endSample);
+    // The file has these volumes, so the track adds none.
+    for (const auto &job : work.jobs.list())
+        if (job.result && std::holds_alternative<ImportResult>(*job.result))
+            CHECK(std::get<ImportResult>(*job.result).gainDb == 0);
+    // One step brings all of it, and one takes it back.
+    REQUIRE(work.bus.undo().ok);
+    CHECK(work.bus.snapshot().media.size() == 2);
+    CHECK(work.bus.snapshot().queue.size() == 2);
+}
+
+TEST_CASE("A mashup whose two songs come apart is a song like any other, at the end of the queue", "[mashups]")
+{
+    const bool whileBuilding = GENERATE(false, true);
+    CAPTURE(whileBuilding);
+    Work work;
+    work.putInQueue();
+    std::vector<media::MashupOptions> asked;
+    work.render = [&, write = writes(asked)](const media::MashupOptions &mashup) {
+        if (whileBuilding)
+            work.gap.reset();
+        return write(mashup);
+    };
+    REQUIRE_FALSE(work.mashups->make(work.recipe()));
+    if (!whileBuilding)
+        work.gap.reset();
+    const auto end = work.waitForEnd();
+    CHECK(end.text == "Mashup adicionado ao fim da fila.");
+    const auto project = work.bus.snapshot();
+    CHECK(namesOf(project.queue) == std::vector<std::string>{"Maré.wav", "Lume.wav", "Mashup.wav"});
+    REQUIRE(project.media.back().mashup);
+    CHECK_FALSE(project.media.back().mashup->bridge);
+    // Before it is made, the voice still gets the volume of any mashup. The parts stay, because they are separated.
+    REQUIRE(asked.size() == 1);
+    CHECK(asked[0].volumes.has_value() == whileBuilding);
+    CHECK(asked[0].voice.startSample == project.media.back().mashup->voice.startSample);
+    CHECK(work.asked.at(work.voice.mediaId).size() == 1);
+    CHECK(work.asked.at(work.base.mediaId).size() == 1);
+}
+
+TEST_CASE("A mashup that is late for its first song stays out, and tells it as soon as it is known", "[mashups]")
+{
+    const std::string late = "“Maré” já passou do ponto em que o mashup entraria.";
+    Work work;
+    work.putInQueue();
+    std::vector<media::MashupOptions> asked;
+    const auto write = writes(asked);
+    work.render = write;
+
+    SECTION("Before it starts")
+    {
+        work.gap->played = 30 * rate;
+        const auto answer = Mashups::match(work.voice, work.base, work.gap);
+        REQUIRE(std::holds_alternative<CommandError>(answer));
+        CHECK(std::get<CommandError>(answer).message == late);
+        // Not when the two would not fit anyway.
+        const auto other = Mashups::match(work.voice, song("Farol", 140), work.gap);
+        REQUIRE(std::holds_alternative<CommandError>(other));
+        CHECK(std::get<CommandError>(other).message == "As velocidades são distantes, e as batidas brigariam.");
+    }
+    SECTION("While the songs are separated")
+    {
+        work.separated.clear();
+        REQUIRE_FALSE(work.mashups->make(work.recipe()));
+        CHECK_FALSE(work.mashups->checkTime());
+        // A shorter one still fits there.
+        work.gap->played = 26 * rate;
+        CHECK_FALSE(work.mashups->checkTime());
+        work.gap->played = 30 * rate;
+        const auto end = work.mashups->checkTime();
+        REQUIRE(end);
+        CHECK(end->tone == Notice::Tone::Error);
+        CHECK(end->text == late);
+        CHECK_FALSE(end->again);
+        CHECK_FALSE(work.mashups->state());
+        CHECK_FALSE(work.goesOn(work.jobOf(work.voice.mediaId)));
+        CHECK_FALSE(work.mashups->checkTime());
+    }
+    SECTION("When the sound was made meanwhile")
+    {
+        work.render = [&](const media::MashupOptions &mashup) {
+            work.gap->played = mashup.voice.startSample + 1;
+            return write(mashup);
+        };
+        const auto before = work.bus.snapshot();
+        REQUIRE_FALSE(work.mashups->make(work.recipe()));
+        const auto end = work.waitForEnd();
+        CHECK(end.tone == Notice::Tone::Error);
+        CHECK(end.text == late);
+        CHECK_FALSE(end.again);
+        CHECK((work.bus.snapshot() == before));
+        CHECK(work.files().empty());
+    }
+}
+
+TEST_CASE("While its first song plays, a mashup takes a place that will still be ahead when it is ready", "[mashups]")
+{
+    Work work;
+    work.putInQueue();
+    std::vector<media::MashupOptions> asked;
+    work.render = writes(asked);
+    // The usual place is the last 24 s of the song.
+    const auto usual = work.recipe().parts.voice.startSample;
+    CHECK(usual / rate == 24);
+    const auto [playedSeconds, isLater] = GENERATE(table<int, bool>({{5, false}, {17, true}, {20, false}}));
+    CAPTURE(playedSeconds);
+    work.gap->played = playedSeconds * rate;
+    REQUIRE_FALSE(work.mashups->make(work.recipe()));
+    CHECK(work.waitForEnd().tone == Notice::Tone::Success);
+    REQUIRE(asked.size() == 1);
+    // With less than that left, the playback may be paused, so the usual one is still worth a try.
+    CHECK((asked[0].voice.startSample > usual) == isLater);
+}
+
+// An analysis may take longer than all the time that is left.
+TEST_CASE("The new song that joins two others is made at once, also while another song is analyzed", "[mashups]")
+{
+    Work work;
+    work.putInQueue();
+    std::vector<media::MashupOptions> asked;
+    work.render = writes(asked);
+    work.jobs.start(JobDefinition{.kind = JobKind::AnalyzeMedia,
+                                  .run = [](JobContext &context) -> JobOutcome {
+                                      waitForStop([&] { return context.cancelRequested(); });
+                                      return JobCancelled{};
+                                  },
+                                  .background = true,
+                                  .automatic = true});
+    REQUIRE_FALSE(work.mashups->make(work.recipe()));
+    CHECK(work.waitForEnd().text == "Mashup adicionado entre “Maré” e “Lume”.");
+}
+
+TEST_CASE("A song between two mashups also plays alone, or the second one is refused for that", "[mashups]")
+{
+    Work work;
+    work.putInQueue();
+    const auto parts = work.recipe().parts;
+    const auto why = [&] {
+        const auto answer = Mashups::match(work.voice, work.base, work.gap);
+        const auto *error = std::get_if<CommandError>(&answer);
+        return error ? error->message : "";
+    };
+    const std::string noPlace = " não tem um trecho que sirva para ligar as duas músicas.";
+    // Another mashup takes the second song out.
+    work.gap->baseUntil = parts.backing.endSample;
+    CHECK(why().empty());
+    --work.gap->baseUntil;
+    CHECK(why() == "“Lume”" + noPlace);
+    // Another one brings the first song in. Nothing of it was heard yet, so nothing is late.
+    work.gap.emplace().voiceFrom = parts.voice.startSample;
+    CHECK(why().empty());
+    work.gap->voiceFrom = 30 * rate;
+    CHECK(why() == "“Maré”" + noPlace);
+}
+
+TEST_CASE("The voice that goes on is looked for at the end of its song, and further back when nobody sings there",
+          "[mashups]")
+{
+    struct Case
+    {
+        // Somebody sings until this second.
+        double sungUntil;
+        // Where each separation of the voice starts.
+        std::vector<double> starts;
+        // The part that the mashup has in the end, in seconds.
+        double voiceStart, length;
+    };
+    // The song has 120 s, and a part may start every 4 s. The first 8 s play alone.
+    const auto [sungUntil, starts, voiceStart, length] =
+        GENERATE(Case{120, {72.24}, 96.24, 24}, Case{70, {72.24, 24.24}, 48.24, 24},
+                 Case{25, {72.24, 24.24, 8.24}, 8.24, 20}, Case{5, {72.24, 24.24, 8.24}, 0, 0});
+    CAPTURE(sungUntil);
+    Work work(song("Maré", 120, "8B", 240));
+    work.putInQueue();
+    work.separated.clear();
+    work.separates = true;
+    work.isSung = [until = sungUntil](double second) { return second < until; };
+    std::vector<media::MashupOptions> asked;
+    work.render = writes(asked);
+    REQUIRE_FALSE(work.mashups->make(work.recipe()));
+    const auto end = work.waitForEnd();
+
+    const auto &separated = work.asked.at(work.voice.mediaId);
+    REQUIRE(separated.size() == starts.size());
+    for (std::size_t i = 0; i < starts.size(); ++i)
+    {
+        CHECK(separated[i].startSample == std::llround((starts[i] - 0.25) * rate));
+        CHECK(separated[i].endSample == std::llround((120.24 + 0.25) * rate));
+    }
+    CHECK(work.asked.at(work.base.mediaId).size() == 1);
+    // A second separation does not take back what the person already saw.
+    CHECK(std::ranges::is_sorted(work.shown));
+    CHECK(work.shown.back() >= 0.88);
+    if (length > 0)
+    {
+        CHECK(end.text == "Mashup adicionado entre “Maré” e “Lume”.");
+        REQUIRE(asked.size() == 1);
+        CHECK(asked[0].voice.startSample == std::llround(voiceStart * rate));
+        CHECK(asked[0].voice.endSample == std::llround((voiceStart + length) * rate));
+        REQUIRE(asked[0].voice.stems);
+        CHECK(asked[0].voice.stems->range() == separated.back().within(work.voice.analysis->durationSamples));
+    }
+    else
+    {
+        CHECK(end.tone == Notice::Tone::Error);
+        CHECK(end.text == "Ninguém canta no trecho escolhido de “Maré”. Escolha outra música para a voz.");
+        CHECK_FALSE(end.again);
+        CHECK(asked.empty());
+        CHECK(work.bus.snapshot().queue.size() == 2);
+    }
+}
+
+TEST_CASE("The part where somebody sings may need another part of the base, which is then separated too", "[mashups]")
+{
+    // The base starts so quietly that a part of 24 s can start at 4 s, and a shorter one only at 8 s.
+    auto base = song("Lume");
+    auto analysis = std::make_shared<media::AudioAnalysis>(*base.analysis);
+    for (auto &window : analysis->keyEnergy.energy)
+        if (window.startSample < 8 * rate)
+            window.rmsDbfs = -52;
+    base.analysis = analysis;
+    Work work(song("Maré", 120, "8B", 240), base);
+    work.putInQueue();
+    work.separated.clear();
+    work.separates = true;
+    // 24 s would have too long a rest.
+    work.isSung = [](double second) { return second >= 72 && second < 90; };
+    std::vector<media::MashupOptions> asked;
+    work.render = writes(asked);
+    REQUIRE_FALSE(work.mashups->make(work.recipe()));
+    CHECK(work.waitForEnd().text == "Mashup adicionado entre “Maré” e “Lume”.");
+    const auto partFrom = [](double start, double end) {
+        return SampleRange{std::llround(start * rate), std::llround(end * rate)};
+    };
+    CHECK(work.asked.at(work.voice.mediaId).size() == 1);
+    CHECK(work.asked.at(work.base.mediaId) == std::vector{partFrom(4.24, 28.24), partFrom(8.24, 30.24)});
+    CHECK(std::ranges::is_sorted(work.shown));
+    REQUIRE(asked.size() == 1);
+    CHECK(SampleRange{asked[0].voice.startSample, asked[0].voice.endSample} == partFrom(72.24, 94.24));
+    CHECK(SampleRange{asked[0].backing.startSample, asked[0].backing.endSample} == partFrom(8.24, 30.24));
+}
+
+TEST_CASE("Nobody waits for a voice further back when the playback already passed all of it", "[mashups]")
+{
+    Work work(song("Maré", 120, "8B", 240));
+    work.putInQueue();
+    work.separated.clear();
+    work.separates = true;
+    work.isSung = [](double) { return false; };
+    REQUIRE_FALSE(work.mashups->make(work.recipe()));
+    // The next one goes on until it is stopped.
+    work.separates = false;
+    waitForStop([&] {
+        work.jobs.pump();
+        return work.asked.at(work.voice.mediaId).size() == 2;
+    });
+    work.gap->played = 60 * rate;
+    CHECK_FALSE(work.mashups->checkTime());
+    work.gap->played = 72 * rate;
+    const auto end = work.mashups->checkTime();
+    REQUIRE(end);
+    CHECK(end->text == "Ninguém canta no trecho escolhido de “Maré”. Escolha outra música para a voz.");
+    CHECK_FALSE(end->again);
+    CHECK_FALSE(work.mashups->state());
+    CHECK_FALSE(work.goesOn(work.jobOf(work.voice.mediaId)));
+}
+
+TEST_CASE("The new song still enters the queue when nobody follows its mashup any more", "[mashups]")
+{
+    Work work;
+    work.putInQueue();
+    std::vector<media::MashupOptions> asked;
+    std::atomic<bool> isMade = false, goOn = false;
+    work.render = [&, write = writes(asked)](const media::MashupOptions &mashup) {
+        auto made = write(mashup);
+        isMade = true;
+        waitForStop([&] { return goOn.load(); });
+        return made;
+    };
+    REQUIRE_FALSE(work.mashups->make(work.recipe()));
+    waitForStop([&] {
+        work.jobs.pump();
+        return isMade.load();
+    });
+    goOn = true;
+    // The job deletes its folder at the end, when it is too late to stop it. The project does not have the song yet.
+    waitForStop([&] { return !fs::exists(work.folder / "cache" / "mashup"); });
+    REQUIRE(work.bus.snapshot().queue.size() == 2);
+    work.mashups.reset();
+    waitForStop([&] {
+        work.jobs.pump();
+        return std::ranges::all_of(work.jobs.list(), &JobStatus::finished);
+    });
+    CHECK(work.ends.empty());
+    const auto project = work.bus.snapshot();
+    CHECK(namesOf(project.queue) == std::vector<std::string>{"Maré.wav", "Lume.wav", "Mashup.wav"});
+    CHECK_FALSE(project.media.back().mashup->bridge);
 }
 
 TEST_CASE("The choice shows the best pairs of all, and opens only when no mashup is being made", "[mashups]")

@@ -16,6 +16,9 @@ namespace deejai::mix
 {
 // Both excerpts of a mashup last at least this long in their files.
 inline constexpr int kMinMashupSeconds = 20;
+// What each song plays by itself before or after a mashup that joins it to another one, or it would only be heard in
+// transitions. To be tuned by listening.
+inline constexpr double kMinAloneSeconds = 8;
 
 struct MashupSong
 {

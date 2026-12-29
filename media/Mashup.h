@@ -8,6 +8,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace deejai::media
 {
@@ -26,6 +27,12 @@ struct MashupPart
     std::string songTitle;
 };
 
+// How much louder than in its own song each part gets.
+struct MashupVolumes
+{
+    double voiceDb = 0, baseDb = 0;
+};
+
 struct MashupOptions
 {
     // Only its vocals are read.
@@ -40,8 +47,10 @@ struct MashupOptions
     // long as the base, give or take 10 ms.
     double voiceSpeed = 1;
     int voiceSemitones = 0;
-    // How much louder than in its own song the voice gets. Absent, it gets the loudness of the base.
-    std::optional<double> voiceVolumeDb;
+    // For parts that go on as loud as their songs play around the mashup. The file then has exactly these volumes, and
+    // the sum may pass full scale there: it is limited where it is heard, like the sum of any two songs. Absent, the
+    // voice gets the loudness of the base, and the sum fits.
+    std::optional<MashupVolumes> volumes;
 
     // Never overwritten. Temporary files go to the same folder and are gone when the call returns.
     std::filesystem::path outputPath;
@@ -105,10 +114,17 @@ struct MashupResult
 };
 
 // Writes a WAV with the voice of one song over the base of another (RF-40, ADR 0016). It chooses nothing: the parts,
-// the speed and the pitch come from mix::suggestMashups. Unless its volume comes too, the voice gets the loudness of
+// the speed and the pitch come from mix::suggestMashups. Unless the volumes come too, the voice gets the loudness of
 // the base, but is never raised by more than kMaxLoudnessGainDb. The base keeps its volume, unless the sum would pass
 // full scale: then both are turned down together by one fixed gain. Reads and writes in blocks, so memory grows neither
 // with the songs nor with the parts. The output appears atomically, and cancelling or failing leaves nothing behind.
 // Never throws, and must never be called on the audio thread.
 MashupResult renderMashup(const MashupOptions &options);
+
+// How loud the voice of a song is alone, for whoever chooses a part where somebody sings. In the windows of
+// KeyEnergyAnalysis::energy that the stems have whole, and as loud as in the song, whatever the cache did to them.
+// Empty when it was cancelled or the vocals could not be read. Works in a temporary folder inside `folder`, which is
+// gone when the call returns. Never throws, and must never be called on the audio thread.
+std::vector<EnergyPoint> measureVocals(const CachedStems &stems, const std::filesystem::path &folder,
+                                       const std::function<bool()> &isCancelled);
 } // namespace deejai::media

@@ -35,8 +35,6 @@ constexpr int kPauseWindows = 4;
 // Of a bridge, all to be tuned by listening. An excerpt this much quieter than the loudest one is an introduction, a
 // break or an ending that fades.
 constexpr double kMaxQuieterDb = 6;
-// What each song plays by itself, or it would only be heard in transitions.
-constexpr double kMinAloneSeconds = 8;
 // A voice this far below its song is what the separation left of the instruments.
 constexpr double kVoiceBelowSongDb = 20;
 // The pause between two phrases. The first phrase must come sooner, because the voice is what goes on from one song to
@@ -411,14 +409,14 @@ std::variant<MashupSuggestion, MashupRefusal> matchBridge(const MashupSong &voic
         static_cast<double>(backing.analysis->durationSamples) - kMinAloneSeconds * backing.analysis->sampleRate;
     std::optional<MashupSuggestion> best;
     double lowest = std::numeric_limits<double>::infinity();
-    // The song that has none.
-    auto withoutPlace = backing.mediaId;
+    // Whether there is a place in the base, and one of the same length in the voice too.
+    bool baseFits = false, bothFit = false;
     for (const int beats : songs[1].backingChoices)
     {
         const auto bases = loudExcerpts(songs[1], *backing.analysis, beats);
         if (bases.empty() || static_cast<double>(bases.front().end) > lastEnd)
             continue;
-        withoutPlace = voice.mediaId;
+        baseFits = true;
         const auto needed = voiceBeats(songs[0], songs[1], pair.speed, beats);
         if (!needed)
             continue;
@@ -426,6 +424,7 @@ std::variant<MashupSuggestion, MashupRefusal> matchBridge(const MashupSong &voic
         for (auto sung = voices.rbegin(); sung != voices.rend() && static_cast<double>(sung->start) >= firstStart;
              ++sung)
         {
+            bothFit = true;
             const auto wrong = cost({voice.mediaId, sung->start, sung->end});
             if (!wrong || !(*wrong < lowest))
                 continue;
@@ -437,7 +436,14 @@ std::variant<MashupSuggestion, MashupRefusal> matchBridge(const MashupSong &voic
     }
     if (best)
         return *best;
-    return MashupRefusal{MashupObstacle::NoPlace, withoutPlace};
+    if (!baseFits)
+        return MashupRefusal{MashupObstacle::NoPlace, backing.mediaId};
+    // Each song may have places of lengths that the other one does not have.
+    for (int beats = 2; !bothFit && beats < std::ssize(songs[0].excerpts); beats += 2)
+        if (const auto voices = loudExcerpts(songs[0], *voice.analysis, beats);
+            !voices.empty() && static_cast<double>(voices.back().start) >= firstStart)
+            return MashupRefusal{MashupObstacle::LengthsDiffer};
+    return MashupRefusal{MashupObstacle::NoPlace, voice.mediaId};
 }
 
 std::optional<double> missingVoice(const MashupExcerpt &excerpt, std::span<const media::EnergyPoint> vocals,

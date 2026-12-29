@@ -389,6 +389,47 @@ TEST_CASE("Results edit the project as one undo step each", "[jobs]")
     REQUIRE(f.bus.snapshot() == after);
 }
 
+TEST_CASE("An edit can still change, or be refused, for the project that it finds", "[jobs]")
+{
+    Fixture f;
+    Gate gate;
+    const ReleaseGates release{&gate};
+    const auto importing = [&](std::function<void()> work) {
+        auto definition = job(
+            [work = std::move(work)](JobContext &) -> JobOutcome {
+                work();
+                return JobSuccess{SelfTestResult{1}, "Import", {AddTrackCommand{generateId(), "New"}}};
+            },
+            true);
+        definition.beforeEdit = [&f, messageThread =
+                                         std::this_thread::get_id()](JobSuccess &success) -> std::optional<JobError> {
+            CHECK(std::this_thread::get_id() == messageThread);
+            const auto tracks = f.bus.snapshot().tracks;
+            if (tracks.size() > 1)
+                return JobError{ErrorCode::InvalidTarget, "job", "Too many"};
+            std::get<AddTrackCommand>(success.commands.front()).name = "After " + tracks.at(0).name;
+            return {};
+        };
+        return definition;
+    };
+    const auto id = f.start(importing([&] { gate.arriveAndWait(); }));
+    gate.waitArrival();
+    // While the work is under way.
+    REQUIRE(f.bus.execute(AddTrackCommand{generateId(), "A"}).ok);
+    gate.release();
+    REQUIRE(f.finish(id).state == JobState::Done);
+    const auto after = f.bus.snapshot();
+    REQUIRE(after.tracks.size() == 2);
+    CHECK(after.tracks[1].name == "After A");
+
+    const auto refused = f.finish(f.start(importing([] {})));
+    CHECK(refused.state == JobState::Failed);
+    CHECK(refused.error == JobError{ErrorCode::InvalidTarget, "job", "Too many"});
+    CHECK(f.bus.snapshot() == after);
+    REQUIRE(f.bus.undo().ok);
+    CHECK(f.bus.snapshot().tracks.size() == 1);
+}
+
 TEST_CASE("What an automatic request edits leaves with the edit of the person before it", "[jobs]")
 {
     Fixture f;

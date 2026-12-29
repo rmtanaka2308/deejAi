@@ -14,6 +14,7 @@
 #include <chrono>
 #include <cmath>
 #include <exception>
+#include <numeric>
 #include <span>
 #include <system_error>
 #include <thread>
@@ -167,8 +168,9 @@ void checkOptions(const MashupOptions &options)
           "The speed of the voice is out of range"); // Also refuses NaN.
     check(std::abs(static_cast<double>(options.voiceSemitones)) <= kMaxPitchSemitones, Code::InvalidArgument,
           "The pitch of the voice is out of range");
-    check(!options.voiceVolumeDb || std::abs(*options.voiceVolumeDb) <= kMaxMashupVolumeDb, Code::InvalidArgument,
-          "The volume of the voice is out of range");
+    const auto volumes = options.volumes.value_or(MashupVolumes{});
+    for (const double volume : {volumes.voiceDb, volumes.baseDb})
+        check(std::abs(volume) <= kMaxMashupVolumeDb, Code::InvalidArgument, "A volume is out of range");
     const auto rate = options.backing.stems->sampleRate;
     check(options.voice.stems->sampleRate == rate, Code::SourceMismatch, "The songs have different sample rates");
     const auto voiceFrames =
@@ -389,8 +391,9 @@ MashupInfo makeMashup(const MashupOptions &options, Control &control)
     const auto voiceLufs = voiceMeter.result().integratedLufs, baseLufs = baseMeter.result().integratedLufs;
     check(voiceLufs.has_value(), Code::SilentVoice, "Nobody sings in this part");
     check(baseLufs.has_value(), Code::SilentBacking, "Nothing is left of the base in this part");
-    const double voiceDb = options.voiceVolumeDb.value_or(std::min(*baseLufs - *voiceLufs, kMaxLoudnessGainDb));
-    const double voiceFactor = factorOf(voiceDb);
+    const auto volumes =
+        options.volumes.value_or(MashupVolumes{std::min(*baseLufs - *voiceLufs, kMaxLoudnessGainDb), 0});
+    const double voiceFactor = factorOf(volumes.voiceDb), baseFactor = factorOf(volumes.baseDb);
 
     const double fadeFrames = kFadeSeconds * rate;
     std::vector<float> mixed;
@@ -411,19 +414,20 @@ MashupInfo makeMashup(const MashupOptions &options, Control &control)
             for (std::size_t channel = 0; channel < channels; ++channel)
                 mixed[frame * channels + channel] =
                     static_cast<float>(level * (voiceFactor * at(voiceBlock, voiceChannels, frame, channel) +
-                                                at(base, backing.channels, frame, channel)));
+                                                baseFactor * at(base, backing.channels, frame, channel)));
         }
     };
 
     double peak = 0;
-    parts.forEachBlock(kLevelled, kPeakFound, [&](std::int64_t first, auto voiceBlock, auto base) {
-        mix(first, voiceBlock, base, 1);
-        for (const auto sample : mixed)
-            peak = std::max(peak, std::abs(static_cast<double>(sample)));
-    });
-    const double gain = peak > 1 ? kPeakWhenLoud / peak : 1;
-    info.baseVolumeDb = 20 * std::log10(gain);
-    info.voiceVolumeDb = voiceDb + info.baseVolumeDb;
+    if (!options.volumes)
+        parts.forEachBlock(kLevelled, kPeakFound, [&](std::int64_t first, auto voiceBlock, auto base) {
+            mix(first, voiceBlock, base, 1);
+            for (const auto sample : mixed)
+                peak = std::max(peak, std::abs(static_cast<double>(sample)));
+        });
+    const double gain = peak > 1 ? kPeakWhenLoud / peak : 1, gainDb = 20 * std::log10(gain);
+    info.voiceVolumeDb = volumes.voiceDb + gainDb;
+    info.baseVolumeDb = volumes.baseDb + gainDb;
 
     detail::WavWriter writer; // Waits for the disk, because this file is the one that stays.
     std::string message;
@@ -442,6 +446,42 @@ MashupInfo makeMashup(const MashupOptions &options, Control &control)
     check(published != detail::PublishStatus::AlreadyExists, Code::OutputAlreadyExists, message);
     check(published == detail::PublishStatus::Ok, Code::WriteFailed, message);
     return info;
+}
+
+// The windows and the mono sound are the ones of analyzeKeyEnergy().
+std::vector<EnergyPoint> vocalsLevels(const CachedStems &stems, const fs::path &folder, Control &control)
+{
+    control.poll();
+    const WorkFolder work(folder);
+    detail::WavReader reader;
+    openWav(reader, readVocals(stems, work.path / "vocals.wav", control, 0, 1));
+    const auto [first, last] = stems.range();
+    const auto startOf = [&](std::int64_t window) { return window * stems.sampleRate / 2; };
+    auto window = first * 2 / stems.sampleRate;
+    while (startOf(window) < first)
+        ++window;
+    skip(reader, startOf(window) - first);
+    const auto channels = static_cast<std::size_t>(stems.channels);
+    const auto factor = volumeBack(stems);
+    std::vector<EnergyPoint> levels;
+    std::vector<float> block;
+    for (;; ++window)
+    {
+        control.poll();
+        const auto start = startOf(window), end = std::min(startOf(window + 1), stems.durationSamples);
+        if (start >= end || end > last)
+            return levels;
+        const auto frames = static_cast<std::size_t>(end - start);
+        block.resize(frames * channels);
+        read(reader, block);
+        double power = 0;
+        for (std::size_t frame = 0; frame < frames; ++frame)
+        {
+            const double mono = factor * std::midpoint(block[frame * channels], block[(frame + 1) * channels - 1]);
+            power += mono * mono;
+        }
+        levels.push_back({start, 10 * std::log10(std::max(1e-12, power / static_cast<double>(frames)))});
+    }
 }
 } // namespace
 
@@ -476,6 +516,24 @@ MashupResult renderMashup(const MashupOptions &options)
     catch (...)
     {
         return fail(Code::InternalError, "Unknown error");
+    }
+}
+
+std::vector<EnergyPoint> measureVocals(const CachedStems &stems, const fs::path &folder,
+                                       const std::function<bool()> &isCancelled)
+{
+    try
+    {
+        std::error_code error;
+        fs::create_directories(detail::toNativeLongPath(folder), error);
+        MashupOptions options;
+        options.isCancelled = isCancelled;
+        Control control(options);
+        return vocalsLevels(stems, folder, control);
+    }
+    catch (...)
+    {
+        return {};
     }
 }
 } // namespace deejai::media

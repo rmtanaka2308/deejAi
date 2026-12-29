@@ -552,8 +552,9 @@ std::vector<Tool> RoomTools::tools()
         "`mediaId` of the file, which can be there twice. A song that is not `ready` is still being read, or could not "
         "be. `blocked` says why it cannot be moved or removed. `shuffle` says whether the order is a drawn one. In "
         "`next`, `transition` is how the song before gives way to this one: `chosen` says whether someone chose it, or "
-        "else it is the automatic one. It is absent while the app does not know it. `mashup` is the last one that "
-        "started, here or on the screen: `step` is `separating` and then `building`, with a `progress` from 0 to 1, or "
+        "else it is the automatic one. It is absent while the app does not know it, and before and after a mashup that "
+        "joins its two songs, because the sound just goes on. `mashup` is the last one that started, here or on the "
+        "screen: `step` is `separating` and then `building`, with a `progress` from 0 to 1, or "
         "`done`, `failed` or `cancelled`, with the `message` that the person got.",
         nothing, [impl](Draft &draft, const Json &) {
             auto now = impl->queueOf(draft, impl->services.room.plannedTransitions(draft.commands(), draft.queue()));
@@ -697,9 +698,11 @@ std::vector<Tool> RoomTools::tools()
         "30 s of each. Only when the person asks for one, never on your own nor because they asked which songs fit: it "
         "may keep their computer busy for two minutes. Answers at once with the `reason` why the two fit, or with why "
         "they do not, to tell the person. It starts when the request ends and goes on after it, so never wait for it: "
-        "`mashup` of `get_queue` says how it goes. The new song enters at the end of the queue, as an undo step of its "
-        "own. One at a time. Until the request ends, call it again to change the songs, or `cancel_mashup` to give up; "
-        "`undo` does not take it back.",
+        "`mashup` of `get_queue` says how it goes. When the base is right after the voice in the queue, the new song "
+        "goes between the two and joins them: the voice goes on over the base of the next song, which then goes on "
+        "from there. It stays out if the first one plays past that point meanwhile. Any other mashup enters at the end "
+        "of the queue. It is an undo step of its own. One at a time. Until the request ends, call it again to change "
+        "the songs, or `cancel_mashup` to give up; `undo` does not take it back.",
         inputOf("RoomMakeMashup"), [impl](Draft &draft, const Json &arguments) {
             return impl->makeMashup(draft, idIn(arguments, "voiceId"), idIn(arguments, "baseId"));
         }));

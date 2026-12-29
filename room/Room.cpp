@@ -38,6 +38,7 @@ constexpr auto kChangedMeanwhile = "A fila ou esta transição mudou durante o p
                                    "tente de novo: avise a pessoa.";
 constexpr auto kTooLateToChoose = "Não vai dar tempo de mudar a transição.";
 constexpr auto kPlainChange = "Sem análise, a troca é simples.";
+constexpr auto kGoesOn = "O mashup liga as duas músicas sem troca.";
 constexpr auto kTooLateForLonger = "Já não dá tempo para uma troca mais longa.";
 
 // The windows of the analysis have half a second, so the real end is up to that much earlier. By then the next song
@@ -298,6 +299,8 @@ struct Room::Impl
     mutable ProjectSnapshot snapshot;
     mutable Timeline mixNow;
     mutable std::map<Id, std::size_t> mediaIndex;
+    // Whether the project has some mashup that joins two songs.
+    mutable bool hasBridge = false;
     mutable std::set<Id> mixedEntries;
     // What outlook() says. Only while the window has a limit.
     struct
@@ -330,7 +333,9 @@ struct Room::Impl
          std::function<void()> p, Rhythm r, Ordering o, std::optional<std::size_t> limit, MashupTools m)
         : bus(b), jobs(j), transport(t), analyses(a), changed(std::move(c)), progressed(std::move(p)),
           mixedAhead(limit), ordering(std::move(o)), draws(ordering.randomSeed.value_or(std::random_device{}())),
-          changes(std::move(r)), mashups(std::move(m), j, b)
+          changes(std::move(r)), mashups(std::move(m), j, b, [this](const Id &voice, const Id &base) {
+              return gapBetween(project().queue, voice, base);
+          })
     {
         // A mix that is opened keeps its order.
         for (const auto &entry : project().queue)
@@ -355,6 +360,8 @@ struct Room::Impl
             mediaIndex.clear();
             for (std::size_t i = 0; i < snapshot.media.size(); ++i)
                 mediaIndex.emplace(snapshot.media[i].id, i);
+            hasBridge =
+                std::ranges::any_of(snapshot.media, [](const MediaItem &item) { return bridgeOf(item).has_value(); });
             mixedEntries.clear();
             for (const auto &song : mixNow.songs)
                 mixedEntries.insert(song.entryId);
@@ -633,6 +640,7 @@ struct Room::Impl
         if (!known.unmounted || known.unmounted->clip.mediaId != mediaId)
             song.volumeDb = learned == read.end() ? volumeOf(mediaId, from) : learned->second.gainDb;
         song.fileSamples = item.durationSamples;
+        song.bridge = bridgeOf(item);
         // The history may lead to before the song was put in the mix, and its curves came after that.
         if (const auto now = std::ranges::find(timeline().songs, known.clipId, clipId); now != timeline().songs.end())
         {
@@ -1166,11 +1174,12 @@ struct Room::Impl
         calculation->queue = queue;
         calculation->keep = keep;
         calculation->known = std::move(known);
-        ordering.inBackground([asked = calculation, question = queueToOrder(queue, keep, seen, groupBpm, traits())] {
-            auto order = mix::orderQueue(question);
-            const std::scoped_lock lock(asked->mutex);
-            asked->order = std::move(order);
-        });
+        ordering.inBackground(
+            [asked = calculation, question = queueToOrder(withJoinedFixed(queue), keep, seen, groupBpm, traits())] {
+                auto order = mix::orderQueue(question);
+                const std::scoped_lock lock(asked->mutex);
+                asked->order = std::move(order);
+            });
     }
 
     // The mix with the songs of `from` in the order of `queue`, whose first `keep` stay as they are.
@@ -1225,16 +1234,38 @@ struct Room::Impl
 
     // Shuffle (RF-31).
 
-    // The queue after `change`, which takes the two songs of the open editor for fixed, so that they stay together. Not
-    // when the person let the order separate them.
+    // Whether the sound of this song of the queue goes on in the one after it, or the one before it goes on in this
+    // one. The app never puts another song between a mashup and the two that it joins (#536).
+    bool isJoined(const std::vector<QueueEntry> &queue, std::size_t index) const
+    {
+        project();
+        const auto isJoinedToNext = [&](std::size_t i) {
+            if (!hasBridge || i + 1 >= queue.size())
+                return false;
+            const auto *from = mediaOf(queue[i], project()), *to = mediaOf(queue[i + 1], project());
+            return from && to && goesOn(*from, *to);
+        };
+        return isJoinedToNext(index) || (index > 0 && isJoinedToNext(index - 1));
+    }
+    std::vector<QueueEntry> withJoinedFixed(const std::vector<QueueEntry> &queue) const
+    {
+        auto fixed = queue;
+        for (std::size_t i = 0; i < queue.size(); ++i)
+            fixed[i].fixed = fixed[i].fixed || isJoined(queue, i);
+        return fixed;
+    }
+
+    // The queue after `change`, which takes the songs that a mashup joins for fixed, so that they stay together, and
+    // also the two of the open editor. Not these when the person let the order separate them.
     template <class Change>
-    std::vector<QueueEntry> besidesEditor(std::vector<QueueEntry> queue, const Moment &when, Change &&change)
+    std::vector<QueueEntry> keepingTogether(std::vector<QueueEntry> queue, const Moment &when, Change &&change)
     {
         std::set<Id> held;
-        if (orderWaits && editedPlace(when))
-            for (auto &entry : queue)
-                if ((entry.id == editing->from || entry.id == editing->to) && !std::exchange(entry.fixed, true))
-                    held.insert(entry.id);
+        const bool isEditing = orderWaits && editedPlace(when);
+        for (std::size_t i = 0; i < queue.size(); ++i)
+            if ((isJoined(queue, i) || (isEditing && (queue[i].id == editing->from || queue[i].id == editing->to))) &&
+                !std::exchange(queue[i].fixed, true))
+                held.insert(queue[i].id);
         queue = change(std::move(queue));
         for (auto &entry : queue)
             entry.fixed = entry.fixed && !held.contains(entry.id);
@@ -1248,8 +1279,8 @@ struct Room::Impl
     {
         const auto place = std::ranges::find(queue, last, &QueueEntry::id);
         const auto front = place == queue.end() ? 0 : std::size_t(place - queue.begin()) + 1;
-        return besidesEditor(std::move(queue), when,
-                             [&](auto now) { return withoutInserted(std::move(now), front, entry); });
+        return keepingTogether(std::move(queue), when,
+                               [&](auto now) { return withoutInserted(std::move(now), front, entry); });
     }
 
     std::optional<CommandError> setShuffle(bool on)
@@ -1261,8 +1292,8 @@ struct Room::Impl
         const auto keep = keptByOrder(when).songs;
         auto queue = project().queue;
         if (on)
-            queue = besidesEditor(std::move(queue), when,
-                                  [&](auto now) { return shuffleOrder(std::move(now), keep, draws()); });
+            queue = keepingTogether(std::move(queue), when,
+                                    [&](auto now) { return shuffleOrder(std::move(now), keep, draws()); });
         auto after = project();
         after.queueShuffle = on;
         auto plan = reorder(after, std::move(queue), keep, when);
@@ -1287,8 +1318,8 @@ struct Room::Impl
     // The queue with one more song, in a drawn place among the ones that are still to come.
     std::vector<QueueEntry> withDrawn(const QueueEntry &entry, std::size_t keep, const Moment &when)
     {
-        return besidesEditor(project().queue, when,
-                             [&](auto now) { return insertShuffled(std::move(now), keep, entry, draws()); });
+        return keepingTogether(project().queue, when,
+                               [&](auto now) { return insertShuffled(std::move(now), keep, entry, draws()); });
     }
 
     // Puts a new song in the queue, in a step of the person. The mix follows in the next update.
@@ -1326,7 +1357,8 @@ struct Room::Impl
         const auto &queue = project().queue;
         suggestions.look(playing.entryId, queue);
         const auto keep = std::size_t(std::ranges::find(queue, playing.entryId, &QueueEntry::id) - queue.begin()) + 1;
-        if (suggestions.isSilent(playing.entryId) || keep >= queue.size() || staysInPlace(queue, keep))
+        const auto stays = [&](std::size_t index) { return staysInPlace(queue, index) || isJoined(queue, index); };
+        if (suggestions.isSilent(playing.entryId) || keep >= queue.size() || stays(keep))
             return nullptr;
         // Later there may be no time to prepare another song.
         if (current + 1 >= mix.songs.size() ||
@@ -1342,7 +1374,7 @@ struct Room::Impl
         {
             const auto *media = mediaOf(queue[i], project());
             const bool isKnown = media && changes.analysisOf(media->id);
-            question.queue.push_back({queue[i].id, staysInPlace(queue, i), isKnown, queue[i].chosenTransition});
+            question.queue.push_back({queue[i].id, stays(i), isKnown, queue[i].chosenTransition});
         }
         if (!suggestions.isAnswered(question))
         {
@@ -1360,8 +1392,8 @@ struct Room::Impl
         const auto outgoing = changes.analysisOf(playing.clip.mediaId);
         if (!outgoing || outgoing->sampleRate != mix.sampleRate)
             return {};
-        const auto best =
-            mix::suggestNext(queueToOrder(project().queue, keep, keep, groupBpmOf(playing.entryId), traits()));
+        const auto best = mix::suggestNext(
+            queueToOrder(withJoinedFixed(project().queue), keep, keep, groupBpmOf(playing.entryId), traits()));
         if (!best)
             return {};
         PlacedSong candidate;
@@ -1444,7 +1476,7 @@ struct Room::Impl
         if (place == queue.begin() || place == queue.end() || song == mix.songs.begin() || song == mix.songs.end())
             return {};
         const auto &from = *std::prev(song);
-        if (from.entryId != std::prev(place)->id)
+        if (from.entryId != std::prev(place)->id || goesOn(from, *song))
             return {};
         const auto index = std::size_t(song - mix.songs.begin());
         if (hasRecord(from, *song))
@@ -1515,7 +1547,8 @@ struct Room::Impl
             else
             {
                 const auto song = std::ranges::find(mix.songs, to, &PlacedSong::entryId);
-                if (song == mix.songs.begin() || song == mix.songs.end() || std::prev(song)->entryId != from)
+                if (song == mix.songs.begin() || song == mix.songs.end() || std::prev(song)->entryId != from ||
+                    goesOn(*std::prev(song), *song))
                     continue;
                 const auto index = std::size_t(song - mix.songs.begin());
                 if (hasRecord(*std::prev(song), *song))
@@ -1579,9 +1612,13 @@ struct Room::Impl
         const auto place = std::ranges::find(queue, entry, &QueueEntry::id);
         const auto song = std::ranges::find(mix.songs, entry, &PlacedSong::entryId);
         if (place != queue.begin() && song != mix.songs.begin() && song != mix.songs.end() &&
-            std::prev(song)->entryId == std::prev(place)->id &&
-            (hasNoAnalysis(*song, mix) || hasNoAnalysis(*std::prev(song), mix)))
-            return kPlainChange;
+            std::prev(song)->entryId == std::prev(place)->id)
+        {
+            if (goesOn(*std::prev(song), *song))
+                return kGoesOn;
+            if (hasNoAnalysis(*song, mix) || hasNoAnalysis(*std::prev(song), mix))
+                return kPlainChange;
+        }
         const auto &songs = timeline().songs;
         const auto mounted = std::ranges::find(songs, entry, &PlacedSong::entryId);
         if (mounted != songs.end() && std::size_t(mounted - songs.begin()) < settledSongs(timeline(), when))
@@ -1638,6 +1675,8 @@ struct Room::Impl
             return refused(kAlreadyPlayed);
         if (song == songs.begin() || std::prev(song)->entryId != std::prev(entry)->id)
             return refused("A música antes desta ainda está sendo lida.");
+        if (goesOn(*std::prev(song), *song))
+            return refused(kGoesOn);
         const auto isKnown = [&](const PlacedSong &each) { return isAnalyzed(each, mix); };
         const auto hasFailed = [&](const PlacedSong &each) { return hasNoAnalysis(each, mix); };
         if (!isKnown(*song))
@@ -1956,6 +1995,9 @@ struct Room::Impl
                 held.undrawn.push_back(queue[i].id);
         if (orderWaits && placeInEditor(when))
             held.undrawn.insert(held.undrawn.end(), {editing->from, editing->to});
+        for (std::size_t i = 0; i < queue.size(); ++i)
+            if (isJoined(queue, i) && !held.whyNot(queue[i].id) && !contains(held.undrawn, queue[i].id))
+                held.undrawn.push_back(queue[i].id);
         return held;
     }
 
@@ -2307,10 +2349,60 @@ struct Room::Impl
             return refused("“" + name + "” ainda está sendo lida. Tente de novo daqui a pouco.");
         auto analysis = changes.analysisOf(media->id);
         if (analysis)
-            return Mashups::Song{entry->id, media->id, std::move(analysis), media->path, name};
+        {
+            const auto placed = std::ranges::find(timeline().songs, id, &PlacedSong::entryId);
+            const auto learned = read.find(media->id);
+            const double volume = placed != timeline().songs.end() ? placed->volumeDb
+                                  : learned != read.end()          ? learned->second.gainDb
+                                                                   : volumeOf(media->id, project());
+            return Mashups::Song{entry->id, media->id, std::move(analysis), media->path, name, volume};
+        }
         if (analyses.read(media->id, std::nullopt).state == SongAnalyses::State::Failed)
             return refused("Não conseguimos analisar “" + name + "”, então ela não pode entrar em um mashup.");
         return refused("“" + name + "” ainda está sendo analisada. Tente de novo daqui a pouco.");
+    }
+    // Where a mashup fits between two entries of this queue. Nothing when the second one is not right after the first.
+    std::optional<MashupGap> gapBetween(const std::vector<QueueEntry> &queue, const Id &voice, const Id &base) const
+    {
+        const auto first = std::ranges::find(queue, voice, &QueueEntry::id);
+        if (first == queue.end() || std::next(first) == queue.end() || std::next(first)->id != base)
+            return {};
+        MashupGap gap;
+        const auto &songs = timeline().songs;
+        const auto alone = std::llround(mix::kMinAloneSeconds * timeline().sampleRate);
+        if (const auto from = std::ranges::find(songs, voice, &PlacedSong::entryId); from != songs.end())
+        {
+            const auto when = moment();
+            const auto index = std::size_t(from - songs.begin()), settled = settledSongs(timeline(), when);
+            // The next one is already coming in.
+            if (index + 1 < settled)
+                gap.played = std::numeric_limits<std::int64_t>::max();
+            else if (index < settled)
+                gap.played = playedAt(*from, when.entry);
+            if (from != songs.begin() && goesOn(*std::prev(from), *from))
+                gap.voiceFrom = from->clip.sourceOffsetSamples + alone;
+        }
+        if (const auto to = std::ranges::find(songs, base, &PlacedSong::entryId);
+            to != songs.end() && std::next(to) != songs.end() && goesOn(*to, *std::next(to)))
+            if (const auto &mashup = std::next(to)->bridge)
+                gap.baseUntil = mashup->voice.startSample - alone;
+        return gap;
+    }
+    // Whether these two already have a mashup between them.
+    bool haveMashup(const std::vector<QueueEntry> &queue, const Id &voice, const Id &base) const
+    {
+        const auto first = std::ranges::find(queue, voice, &QueueEntry::id);
+        if (queue.end() - first < 3 || (first + 2)->id != base)
+            return false;
+        const auto *from = mediaOf(*first, project()), *between = mediaOf(*(first + 1), project()),
+                   *to = mediaOf(*(first + 2), project());
+        return from && between && to && goesOn(*from, *between) && goesOn(*between, *to);
+    }
+    bool isOver(const Id &entry) const
+    {
+        const auto &songs = timeline().songs;
+        const auto song = std::ranges::find(songs, entry, &PlacedSong::entryId);
+        return song != songs.end() && std::size_t(song - songs.begin()) < currentIndex(timeline(), moment().now);
     }
     std::variant<Mashups::Recipe, CommandError> recipeOf(const std::vector<QueueEntry> &queue, const Id &voice,
                                                          const Id &base) const
@@ -2319,8 +2411,13 @@ struct Room::Impl
         for (const auto *song : {&voiceSong, &baseSong})
             if (const auto *error = std::get_if<CommandError>(song))
                 return *error;
+        if (haveMashup(queue, voice, base))
+            return refused("“" + std::get<Mashups::Song>(voiceSong).name + "” e “" +
+                           std::get<Mashups::Song>(baseSong).name + "” já têm um mashup entre elas.");
+        // When the first one is over there is nothing left to join, and the mashup is a song like any other.
         return Mashups::match(std::get<Mashups::Song>(std::move(voiceSong)),
-                              std::get<Mashups::Song>(std::move(baseSong)));
+                              std::get<Mashups::Song>(std::move(baseSong)),
+                              isOver(voice) ? std::nullopt : gapBetween(queue, voice, base));
     }
     std::optional<CommandError> makeMashup(const Id &voice, const Id &base)
     {
@@ -2807,6 +2904,7 @@ struct Room::Impl
         auto keep = entering;
         auto from = when;
         std::int64_t start = when.now;
+        bool jumps = false;
         if (how == SongChange::Cut)
         {
             const auto chosen = std::ranges::find(heard.songs, song, &PlacedSong::entryId);
@@ -2825,8 +2923,11 @@ struct Room::Impl
             else
                 std::rotate(heard.songs.begin() + std::ptrdiff_t(entering), chosen, chosen + 1);
             const auto known = read.find(heard.songs[entering].clip.mediaId);
-            start = cutTo(heard, entering, when.now, wasPlaying,
-                          known == read.end() ? 0 : known->second.firstSoundSample, musicEnd());
+            const auto cut =
+                cutTo(heard, entering, when.now, wasPlaying, known == read.end() ? 0 : known->second.firstSoundSample,
+                      musicEnd(), changes.enabled() ? &changes : nullptr);
+            start = cut.start;
+            jumps = cut.jumps;
             // By then the new song plays, and the ones after it have to wait for it.
             from = {start, start, start + 1, start};
             ++keep;
@@ -2856,7 +2957,7 @@ struct Room::Impl
         // This change is of now, so going back to before it gives the song its end again.
         keepOpened(entering);
         // With the sound paused, this makes the engine have the edit before it plays.
-        if (how == SongChange::Cut || !wasPlaying)
+        if (jumps || !wasPlaying)
             if (auto error = transport.seek(start))
                 return error;
         return wasPlaying ? std::nullopt : transport.play();
@@ -2950,6 +3051,8 @@ struct Room::Impl
     {
         followHistory();
         stopReading();
+        if (auto end = mashups.checkTime())
+            tellMashup(*std::move(end));
         if (follow(true))
             chooseOrder();
         // The changes that play first are built first.

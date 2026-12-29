@@ -55,13 +55,14 @@ add_test(NAME session.reopened COMMAND session_tests "[reopened]")
 add_test(NAME session.stems COMMAND session_tests "[stems]")
 add_test(NAME session.mashup COMMAND session_tests "[mashup]~[mashupStops]")
 add_test(NAME session.mashupStops COMMAND session_tests "[mashupStops]")
+add_test(NAME session.bridge COMMAND session_tests "[bridge]")
 set_tests_properties(session.save session.backup session.close session.longPath session.open session.openVersion
     session.reopened session.stems
     PROPERTIES TIMEOUT 120)
 # They render whole mixes, which takes long in Debug.
 set_tests_properties(session.rhythm session.gaveWay PROPERTIES TIMEOUT 300)
 # They make many sounds of 24 s, and on a busy machine each one takes long.
-set_tests_properties(session.mashup session.mashupStops PROPERTIES TIMEOUT 600)
+set_tests_properties(session.mashup session.mashupStops session.bridge PROPERTIES TIMEOUT 600)
 
 # The Sala on top of the same session: files from the disk in, sound of a simulated device out.
 add_executable(room_tests RoomTests.cpp RoomChoiceTests.cpp RoomEditorTests.cpp RoomEditorSuggestionTests.cpp

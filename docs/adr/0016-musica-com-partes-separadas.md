@@ -1,7 +1,7 @@
 # 0016. Como uma música da Sala toca com as partes separadas
 
 - Estado: Aceita
-- Data: 2026-12-27
+- Data: 2026-12-27, com uma mudança aprovada em 2026-12-28: [o mashup como ponte](#mudança-de-28122026-o-mashup-como-ponte-536)
 
 Substitui o item 5 da decisão do [ADR 0015](0015-stems-com-demucs.md) (quatro faixas por música). O resto dele continua valendo.
 
@@ -158,22 +158,50 @@ A e B estão na tabela da decisão. A só ganharia se a pessoa precisasse mexer 
 - **Fica pior:** cada mudança na troca refaz um arquivo de cerca de 92 MB, e o limite de 2 GB do cache enche mais rápido. Com duas versões por música, cabe perto da metade das cerca de 21 músicas de hoje.
 - **Observar:** se a fila mudar muito perto da troca, a troca de graves vai aparecer mais do que a pessoa espera.
 
-## Proposta de 28/12/2026: o mashup como ponte (#536)
+## Mudança de 28/12/2026: o mashup como ponte (#536)
 
-**À espera do dono do projeto.** Até a resposta, vale o que está acima.
+Aprovada pelo dono do projeto em 28/12/2026. Vale no lugar do que está acima quando as duas músicas do mashup são vizinhas na fila. Nos outros mashups, nada muda.
 
-Depois de ouvir a primeira versão, o dono do projeto pediu que o mashup ligue duas músicas vizinhas da fila, A e B: a voz de A continua de onde estava, agora sobre a base de B, e no fim B segue de onde a base parou. O mashup continua sendo um arquivo pronto e uma entrada comum. O que muda é o que está em volta:
+Depois de ouvir a primeira versão, ele pediu que o mashup ligue as duas músicas, A e B: a voz de A continua de onde estava, agora sobre a base de B, e no fim B segue de onde a base parou. O mashup continua sendo um arquivo pronto e uma entrada comum da fila. O que muda é o que está em volta:
 
-| | Decidido em 27/12 | Proposta, só quando A e B são vizinhas |
+| | Decidido em 27/12 | Quando A e B são vizinhas |
 | --- | --- | --- |
 | Lugar | No fim da fila | Entre A e B |
 | Trechos | O mais forte de cada música | A voz, perto do fim de A. A base, perto do começo de B |
 | Volume da voz | Igualado ao da base | O que ela tinha em A, para não mudar no meio da frase |
-| Trocas com as vizinhas | As comuns | A sai onde a voz começa, e B entra onde a base terminou |
+| Trocas com as vizinhas | As comuns | Nenhuma: A sai onde a voz começa, e B entra onde a base terminou |
+| Se ficar pronto tarde demais | Entra no fim da fila | Fica fora da fila, e o app diz por quê |
 
-- **Receita:** é a prevista no item 2, com três campos a mais. O volume de cada parte serve para a emenda não mudar de nível, e a marca `bridge` separa a ponte dos outros mashups. Ela já é gravada, sempre sem a marca, e não muda o som.
-- **Fila:** não guarda nada novo. A saída de A é o começo do trecho da voz, e a entrada de B é o fim do trecho da base. Se as três deixarem de ser vizinhas, voltam as trocas comuns.
-- **Se o mashup ficar pronto tarde demais:** ele não entra na fila, e o app diz por quê.
+A mudança de 1 ou 2 semitons na voz continua aceita, com preferência para os pares sem mudança.
+
+**Como funciona**
+
+- **Receita:** é a prevista no item 2, com três campos a mais: o volume de cada parte e a marca `bridge`, que separa a ponte dos outros mashups.
+- **Volume:** o arquivo já traz a voz no volume em que A toca e a base no volume em que B toca, e a faixa do mashup fica em 0 dB. Assim o nível é o mesmo dos dois lados de cada emenda, seja qual for o volume de A e de B, e a faixa nunca passa do limite de 12 dB. A soma das duas partes pode passar do máximo no arquivo, que é em ponto flutuante e não corta nada. Quem a segura é o limitador do master, como em duas músicas que tocam juntas.
+- **Emendas:** a fila não guarda nada novo. Cada vez que a Sala monta a mixagem, ela olha quem está ao lado do mashup marcado. Depois de A, ele entra no ponto em que a voz dele começa em A. Antes de B, ela entra no ponto em que a base dele terminou. As duas passagens duram 5 ms, só para não estalar. Cada lado é decidido sozinho: sem A, ou com outra música no meio, ali volta a troca comum, e a emenda com B continua. Por isso mover, remover, desfazer, refazer, salvar e abrir não precisam de regra própria.
+- **A voz nunca volta para trás:** o mashup pode aparecer depois de A quando ela já passou do ponto dele, por exemplo com refazer, ou ao tirar uma música que estava entre os dois. Então ele entra no meio, onde a voz de A está. Se sobrariam menos de 8 s dele, a troca é a comum: A toca até o fim dela, e o mashup vem depois, inteiro. Os 8 s são para ajustar ouvindo.
+- **Transições:** entre A, o mashup e B não há o que escolher. A transição que a pessoa tinha escolhido entre A e B fica guardada e volta se o mashup sair dali.
+- **Velocidade:** o mashup e B tocam na velocidade que mantém o andamento em que A está soando, dentro dos 6% do [ADR 0009](0009-transicao-entre-musicas.md). Se A já estava perto desse limite, o andamento pode mudar um pouco na emenda. Se o arquivo naquela velocidade não ficar pronto, a música segue do mesmo ponto, na velocidade dela.
+- **Ordem automática e aleatório:** as três músicas ficam juntas.
+- **“Próxima”:** durante o mashup, B segue de onde a base está naquele instante. Durante A, a troca até o mashup é uma comum, e ele entra do começo. Se ela ainda estivesse acontecendo no ponto do mashup, a voz seria ouvida nos dois, então ele espera e entra naquele ponto.
+
+**O preparo.** Só se sabe onde alguém canta depois de separar a voz, e separar é o que demora. Por isso o app separa primeiro só os últimos 48 s dos lugares em que A pode sair e escolhe ali o trecho mais cantado. Se ninguém canta, separa o dobro, até acabar a música. A base é separada só no trecho que toca.
+
+- Tempo das separações, uma vez, no Windows, com o separador em Release: 23 s para 48,5 s de voz e 14 s para 24 s de base, **37 s ao todo**. Um mashup comum, com 24,5 s de voz, levaria 30 s.
+- Em 13 músicas de verdade, medidas fora do repositório, alguém canta nos últimos 48 s de todas, e em 11 delas sem pausa longa. Com 36 s, três ficariam com um trecho pior ou sem nenhum.
+
+**A continua tocando durante o preparo.** Quando ela passa do trecho escolhido, o app procura outro mais adiante. Se não há, para ali mesmo e avisa. Com o arquivo já sendo montado, a conferência fica para a hora de ele entrar na fila. Essa montagem não espera a análise de outras músicas, que levaria mais do que o tempo que falta. Um pedido feito com A já terminada não tem o que ligar, então o mashup vai para o fim da fila.
+
+**Se algo entrar entre A e B durante o preparo,** o mashup vira um comum, no fim da fila, com as partes que já foram separadas.
+
+**O que foi considerado:** guardar na fila ou no clipe o ponto em que A sai e o ponto em que B entra. Cada edição da fila teria de acertar esses pontos, e um esquecimento deixaria um buraco ou um trecho repetido. Eles saem da receita, que já vai junto com a mídia.
+
+**Só ouvindo:**
+
+- as duas emendas, com as três músicas na própria velocidade e com A mais rápida ou mais lenta;
+- com velocidades diferentes, a voz pode baixar até 7% na passagem de A para o mashup, porque o som esticado não é igual ao original;
+- a pequena mudança de andamento quando A já tocava perto do limite de 6%;
+- se a voz perto do fim de A e a base perto do começo de B são bons lugares, e se uma voz com pausas longas ainda agrada.
 
 ## Primeira versão para ouvir
 
