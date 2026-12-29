@@ -149,6 +149,34 @@ struct Desk
         room->add({"C:/music/" + name + ".wav"});
         REQUIRE(waitUntil([&] { return jobs->list().back().state != JobState::Queued; }));
     }
+    // Another file with the same music.
+    void addAgain(const std::string &name)
+    {
+        const auto media = generateId(), entry = generateId();
+        const auto project = bus.snapshot();
+        const auto first = *std::ranges::find(project.media, this->media(name), &MediaItem::id);
+        analyses.songs[media] = analyses.songs.at(first.id);
+        REQUIRE(
+            bus.executeGroup("Add", {ImportMediaCommand{media, "media/" + media + ".wav", first.hash,
+                                                        first.durationSamples, first.title},
+                                     AddToQueueCommand{entry, name + " (2).wav"}, LinkQueueEntryCommand{entry, media}})
+                .ok);
+        turns();
+    }
+    // By hand, until it is in the queue.
+    void make(const std::string &voice, const std::string &base)
+    {
+        REQUIRE_FALSE(room->makeMashup(id(voice), id(base)));
+        waitEnd();
+        finishJobs();
+    }
+    // The analysis of a song that the app made ends now. It could go with any other.
+    void learnNew(const std::string &name)
+    {
+        analyses.songs[media(name)].analysis =
+            std::make_shared<const media::AudioAnalysis>(mix::test::music(name, 120, "8A"));
+        learn(name);
+    }
     // The analysis of this song ends now.
     void learn(const std::string &name)
     {

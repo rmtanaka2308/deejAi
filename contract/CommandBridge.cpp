@@ -592,7 +592,10 @@ Json encodeMashup(const room::Mashup &mashup)
         Array pairs;
         for (const auto &[voice, base, reason] : mashup.pairs)
             pairs.push_back(Object{{"voiceId", voice}, {"baseId", base}, {"reason", reason}});
-        return Object{{"kind", "choosing"}, {"pairs", std::move(pairs)}};
+        Object choice{{"kind", "choosing"}, {"pairs", std::move(pairs)}};
+        if (!mashup.mashups.empty())
+            choice.emplace("mashups", Array(mashup.mashups.begin(), mashup.mashups.end()));
+        return choice;
     }
     return Object{{"kind", "making"},
                   {"voice", mashup.voice},

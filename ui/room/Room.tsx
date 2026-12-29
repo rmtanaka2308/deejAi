@@ -81,7 +81,7 @@ export function Room({ state, act, levels }: { state: RoomState, act: (action: R
       <Player playback={playback} queue={queue} blocked={blocked} output={output} shuffle={shuffle} levels={levels} coming={coming} change={change} act={act} />
       {mashup?.kind === 'choosing' ? <section className="queue" aria-label="Fila">
         <Notices notices={notices} canUndo={canUndo} act={act} />
-        <MashupChoice pairs={mashup.pairs} songs={songs} act={act} say={say} />
+        <MashupChoice pairs={mashup.pairs} mashups={mashup.mashups} songs={songs} act={act} say={say} />
       </section>
       : <Queue queue={queue} played={played} current={(to ?? song)?.id} notices={notices} canUndo={canUndo}
         busy={work && mashupWaits(work)} counting={!!playback && playback.state !== 'stopped'} automaticOrder={automaticOrder} shuffle={shuffle}

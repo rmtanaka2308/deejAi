@@ -221,6 +221,8 @@ struct Mashup
     // hundredths, so that the state does not change too often.
     std::string voice{}, base{};
     double progress = 0;
+    // Only while choosing: the songs that are mashups already, by their places. None of them goes in another one.
+    std::vector<Id> mashups{};
     bool operator==(const Mashup &) const = default;
 };
 

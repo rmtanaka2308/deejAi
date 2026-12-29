@@ -119,7 +119,8 @@ export type MashupWork = { kind: 'making', voice: string, base: string } & (
 /** A song with the voice of one song and the base of another, from the choice of the two until it is in the queue. */
 export type Mashup =
   /** The person is choosing. A few pairs that fit, the ones to propose first in front, and none while no two songs fit. */
-  | { kind: 'choosing', pairs: MashupPair[] }
+  /** `mashups` are the ids of the songs that are mashups already, which cannot be in another one. Missing when there are none. */
+  | { kind: 'choosing', pairs: MashupPair[], mashups?: string[] }
   | MashupWork
 
 /** What is missing here is missing on the screen too, so a part appears as soon as the engine has it. */

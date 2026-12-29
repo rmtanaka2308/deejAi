@@ -18,6 +18,7 @@
 #include <chrono>
 #include <fstream>
 #include <map>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -278,6 +279,97 @@ TEST_CASE("The pairs of songs in a row come first, but not when there would be n
     // Nor again, once it is there.
     ai.ask();
     CHECK(std::ranges::count(pairs(), soonest) == 0);
+}
+
+TEST_CASE("A pair whose mashup is in the queue is not proposed until that one leaves, and no mashup is part of a pair",
+          "[mashup_tools]")
+{
+    Desk desk;
+    desk.add("Maré");
+    desk.add("Lume");
+    const auto pairs = [&] {
+        Ai ai(desk);
+        const auto answer = ai.use("suggest_mashups");
+        CHECK(answer["stillAnalyzing"].number() == 0);
+        const auto found = pairsIn(answer);
+        desk.room->chooseMashup();
+        CHECK(pairsOnScreen(desk) == found);
+        desk.room->cancelMashup();
+        std::set<Names> names;
+        for (const auto &pair : found)
+            names.insert({pair[1], pair[3]});
+        return names;
+    };
+    const Names pair{"Maré", "Lume"}, inverse{"Lume", "Maré"};
+    const std::string inverseSong = "Voz de Lume com a base de Maré";
+    const std::set<Names> both{pair, inverse};
+    REQUIRE(pairs() == both);
+
+    // Between the two, and then away from them. The analysis of the mashup is not something to wait for.
+    desk.make("Maré", "Lume");
+    REQUIRE(desk.names() == Names{"Maré", newSong, "Lume"});
+    CHECK(pairs() == std::set{inverse});
+    desk.learnNew(newSong);
+    CHECK(pairs() == std::set{inverse});
+    REQUIRE(desk.bus.execute(MoveInQueueCommand{desk.id(newSong), desk.id("Lume"), true}).ok);
+    desk.turns();
+    CHECK(pairs() == std::set{inverse});
+    // One that is not between its songs.
+    desk.make("Lume", "Maré");
+    REQUIRE(desk.names() == Names{"Maré", "Lume", newSong, inverseSong});
+    desk.learnNew(inverseSong);
+    CHECK(pairs().empty());
+
+    REQUIRE(desk.bus.execute(RemoveFromQueueCommand{desk.id(newSong)}).ok);
+    desk.turns();
+    CHECK(pairs() == std::set{pair});
+    REQUIRE(desk.undo());
+    CHECK(pairs().empty());
+    // Taking back the one that was made last.
+    REQUIRE(desk.undo());
+    REQUIRE(desk.undo());
+    CHECK(pairs() == std::set{inverse});
+}
+
+TEST_CASE("A pair whose mashup is in the queue is not proposed with another file of the same music either",
+          "[mashup_tools]")
+{
+    Desk desk;
+    desk.add("Maré");
+    desk.add("Lume");
+    desk.make("Maré", "Lume");
+    desk.addAgain("Maré");
+    REQUIRE(desk.bus.execute(RemoveFromQueueCommand{desk.id("Maré")}).ok);
+    desk.turns();
+    Ai ai(desk);
+    const auto pairs = pairsIn(ai.use("suggest_mashups"));
+    REQUIRE(pairs.size() == 1);
+    CHECK(pairs.front()[1] == "Lume");
+}
+
+TEST_CASE("A mashup cannot be made of another one, by hand nor by the AI", "[mashup_tools]")
+{
+    Desk desk;
+    desk.add("Maré");
+    desk.add("Lume");
+    desk.make("Maré", "Lume");
+    const auto why = "“" + newSong + "” já é um mashup. Escolha uma música que não seja um.";
+    const auto check = [&] {
+        for (const auto &[voice, base] : {std::pair{newSong, std::string("Lume")}, {std::string("Lume"), newSong}})
+        {
+            CAPTURE(voice);
+            const auto byHand = desk.room->makeMashup(desk.id(voice), desk.id(base));
+            REQUIRE(byHand);
+            CHECK(byHand->message == why);
+            Ai ai(desk);
+            CHECK(ai.refusal("make_mashup", ai.pair(voice, base)).find(why) != std::string::npos);
+        }
+        CHECK_FALSE(desk.room->state().mashup);
+    };
+    // Whether or not the app knows its rhythm by then.
+    check();
+    desk.learnNew(newSong);
+    check();
 }
 
 TEST_CASE("A mashup asked for in the chat goes as with the button, and the chat goes on meanwhile", "[mashup_tools]")
