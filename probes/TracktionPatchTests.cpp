@@ -2,8 +2,10 @@
 // 0001 uses a SmartThumbnail spy to observe AudioFileManager::releaseFile() directly.
 // 0003 makes a block arrive in the middle of a change of graph.
 // 0004 verifies that AudioFileManager creates its thumbnail cache and thread only on demand.
+// 0005 has a worker that takes nodes while the block is still being queued, as one paused by the system does.
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <chrono>
@@ -22,6 +24,7 @@
 #include <tracktion_engine/tracktion_engine.h>
 #include <tracktion_graph/tracktion_graph.h>
 #include <utility>
+#include <vector>
 #if defined(_WIN32)
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -522,6 +525,128 @@ TEST_CASE("A block that arrives while the graph changes is not lost", "[tracktio
         CHECK(allEqual(nextBlock(), float(change + 1)));
     }
     player.clearNode();
+}
+
+namespace
+{
+// A worker looks at the number of queued nodes and then takes one. If the system pauses it in between, it takes one of
+// a later block, maybe while that block is still being queued. This does only the second half, so it is always late.
+void takeOneLate(Player &, Player::ThreadPool &);
+
+// The player keeps all this private, but an explicit instantiation may name private members.
+template <auto queuedCount, auto processNode, auto currentGraph> struct LateWorker
+{
+    friend void takeOneLate(Player &player, Player::ThreadPool &pool)
+    {
+        auto *graph = (pool.*currentGraph).load();
+        tracktion::graph::Node *node = nullptr;
+        if (graph == nullptr || !graph->nodesReadyToBeProcessed->try_dequeue(node))
+            return;
+        --(player.*queuedCount);
+        (player.*processNode)(*graph, *node);
+    }
+};
+template struct LateWorker<&Player::numNodesQueued, &Player::processNode, &Player::ThreadPool::currentPreparedNode>;
+
+struct LatePool final : Player::ThreadPool
+{
+    std::thread thread;
+    using ThreadPool::ThreadPool;
+    void createThreads(size_t, juce::AudioWorkgroup) override
+    {
+        resetExitSignal();
+        thread = std::thread([this] {
+            while (!shouldExit())
+                takeOneLate(player, *this);
+        });
+    }
+    void clearThreads() override
+    {
+        signalShouldExit();
+        if (thread.joinable())
+            thread.join();
+    }
+    void signalOne() override
+    {
+    }
+    void signal(int) override
+    {
+    }
+    void signalAll() override
+    {
+    }
+    void waitForFinalNode() override
+    {
+        std::this_thread::yield();
+    }
+};
+
+// Counts how many times it was processed.
+struct CountingNode final : tracktion::graph::Node
+{
+    const std::vector<tracktion::graph::Node *> inputs;
+    std::atomic<int> &count;
+    CountingNode(std::vector<tracktion::graph::Node *> nodes, std::atomic<int> &counter)
+        : inputs(std::move(nodes)), count(counter)
+    {
+    }
+    tracktion::graph::NodeProperties getNodeProperties() override
+    {
+        tracktion::graph::NodeProperties properties;
+        properties.hasAudio = true;
+        properties.numberOfChannels = 1;
+        return properties;
+    }
+    std::vector<tracktion::graph::Node *> getDirectInputNodes() override
+    {
+        return inputs;
+    }
+    bool isReadyToProcess() override
+    {
+        return std::ranges::all_of(inputs, [](auto *node) { return node->hasProcessed(); });
+    }
+    void process(ProcessContext &) override
+    {
+        ++count;
+    }
+};
+} // namespace
+
+TEST_CASE("A worker that is late from the previous block does not make a node be processed twice",
+          "[tracktion][patch0005]")
+{
+    constexpr int tracks = 32, blocks = 5000;
+    // Each track is a source and an effect, like a clip with a plugin. They have to outlive the player.
+    std::array<std::atomic<int>, 2 * tracks + 1> counts{};
+    std::vector<std::unique_ptr<CountingNode>> nodes;
+    std::vector<tracktion::graph::Node *> effects;
+    for (std::size_t track = 0; track < tracks; ++track)
+    {
+        nodes.push_back(std::make_unique<CountingNode>(std::vector<tracktion::graph::Node *>{}, counts[2 * track]));
+        nodes.push_back(std::make_unique<CountingNode>(std::vector<tracktion::graph::Node *>{nodes.back().get()},
+                                                       counts[2 * track + 1]));
+        effects.push_back(nodes.back().get());
+    }
+    Player player([](Player &p) { return std::make_unique<LatePool>(p); });
+    player.setNumThreads(1);
+    player.setNode(std::make_unique<CountingNode>(effects, counts.back()), sampleRate, 64);
+
+    int played = 0;
+    bool once = true;
+    while (once && played < blocks)
+    {
+        std::array<float, 64> samples{};
+        float *channels[]{samples.data()};
+        te::MidiMessageArray midi;
+        player.process({64,
+                        juce::Range<std::int64_t>::withStartAndLength(std::int64_t(played) * 64, 64),
+                        {choc::buffer::createChannelArrayView(channels, 1, 64), midi}});
+        ++played;
+        once = std::ranges::all_of(counts, [&](const auto &count) { return count == played; });
+    }
+    player.clearNode();
+    CAPTURE(played);
+    CHECK(once);
 }
 
 namespace
