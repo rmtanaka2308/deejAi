@@ -69,6 +69,17 @@ check_cpp_format() {
   clang-format-18 --dry-run --Werror --style=file "${cpp_files[@]}"
 }
 
+# std::llround gives a long long, which is std::int64_t on Windows and another type on Linux. Mixed in std::min, std::max
+# or std::clamp, it compiles here and breaks the build there.
+check_rounding() {
+  local found
+  found=$(git grep -nE 'std::(min|max|clamp)\(.*std::llround' -- '*.cpp' '*.h' ':!third_party' |
+    grep -v 'static_cast<[^>]*>(std::llround') || return 0
+  printf '%s\n' "$found"
+  echo 'Guarde o std::llround em um const std::int64_t, ou escreva std::min<std::int64_t>(...). Sem isso, não compila no Linux.'
+  return 1
+}
+
 check_contract() {
   node contract/generate.mjs --check && node --test contract/generate.test.mjs
 }
@@ -119,6 +130,7 @@ else
   echo "clang-format-18 não encontrado."
   skipped+=("formatação C++ (a CI confere)")
 fi
+start "Arredondamento que só compila no Windows" check_rounding
 start "Tipos gerados dos comandos" check_contract
 start "Limpeza do cache do vcpkg" bash scripts/prune-vcpkg-cache.test.sh
 start "Divisão dos testes na CI" bash scripts/ci-tests.test.sh

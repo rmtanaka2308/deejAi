@@ -1869,8 +1869,8 @@ struct Room::Impl
             std::min<std::int64_t>(inClip.sourceOffsetSamples + inClip.lengthSamples, inDurationSamples);
         const auto inPlayable = std::max<std::int64_t>(0, inEndMax - inStart);
         const auto outHeard = static_cast<std::int64_t>(std::floor(double(outPlayable) / outSpeed));
-        const auto sharedHeard =
-            std::min({std::llround(mix::kShortCrossfadeSeconds * sampleRate), inPlayable / 2, outHeard / 2});
+        const std::int64_t shortest = std::llround(mix::kShortCrossfadeSeconds * sampleRate);
+        const auto sharedHeard = std::min({shortest, inPlayable / 2, outHeard / 2});
         const auto outStart =
             std::max<std::int64_t>(outClip.sourceOffsetSamples, outEnd - std::llround(double(sharedHeard) * outSpeed));
         const auto inEnd = std::min<std::int64_t>(inEndMax, inStart + sharedHeard);
