@@ -18,6 +18,37 @@ enum class Agent
     Codex,
 };
 
+// Deterministic UUIDs for the built-in default accounts (Rule 5: UUID, never index).
+inline constexpr const char *kDefaultClaudeAccountId = "00000000-0000-4000-8000-000000000001";
+inline constexpr const char *kDefaultCodexAccountId = "00000000-0000-4000-8000-000000000002";
+inline constexpr const char *kDefaultClaudeAccountColor = "#d97757";
+inline constexpr const char *kDefaultCodexAccountColor = "#10a37f";
+
+enum class AccountState
+{
+    Checking,
+    Connected,
+    NotLoggedIn,
+    AgentMissing,
+    FolderMissing,
+    Error,
+};
+
+struct Account
+{
+    Id id;
+    Agent agent = Agent::Claude;
+    std::string name;
+    // Lowercase #rrggbb hex string.
+    std::string color;
+    // Empty for the built-in default accounts (inherits CLAUDE_CONFIG_DIR / CODEX_HOME from startup).
+    // Never saved in the project file, never sent to the AI, never logged.
+    std::string folder;
+    bool enabled = true;
+    bool isDefault = false;
+    bool operator==(const Account &) const = default;
+};
+
 // What went wrong and what the person can do about it.
 struct Problem
 {
@@ -43,6 +74,7 @@ struct Problem
         WindowsCmdUnsupported,
         WindowsShellMissing,
         NotLoggedIn,
+        AccountFolderMissing,
         AccountBlocked,
         UsageLimitReached,
         OutOfCredit,
@@ -127,6 +159,27 @@ struct AgentStatus
     // Why `model` can no longer be used. It blocks the requests to this agent until the person chooses again.
     std::optional<Problem> modelProblem{};
     bool operator==(const AgentStatus &) const = default;
+};
+
+struct AccountStatus
+{
+    Id id;
+    Agent agent = Agent::Claude;
+    std::string name;
+    std::string color;
+    std::string folder;
+    bool enabled = true;
+    bool isDefault = false;
+    AccountState state = AccountState::Checking;
+    std::optional<Problem> problem{};
+    std::vector<Model> models{};
+    std::optional<ChosenModel> model{};
+    std::optional<Effort> effort{};
+    std::optional<Problem> modelProblem{};
+    // In-memory only (never persisted to disk): set when this account hit a plan limit or ran out of credit.
+    bool quotaExhausted = false;
+    std::string quotaResetsAt{};
+    bool operator==(const AccountStatus &) const = default;
 };
 
 // What the person wrote, cut where something is mentioned. The ids are of places in the queue, as in room::Song, and
@@ -256,6 +309,10 @@ struct State
     std::optional<std::string> failed{};
     // Operating system of this computer, for the setup guide. Absent when the host did not say.
     std::optional<System> system{};
+    // All configured accounts in display order (defaults included).
+    std::vector<AccountStatus> accounts{};
+    // The single active account across the app. Absent until the person chooses.
+    std::optional<Id> activeAccountId{};
     bool operator==(const State &) const = default;
 };
 
@@ -274,6 +331,41 @@ class Control
 
     // Starts a new conversation, because an agent does not know what was said to the other.
     virtual std::optional<CommandError> chooseAgent(Agent agent) = 0;
+
+    struct AccountUpdate
+    {
+        std::optional<std::string> name{};
+        std::optional<std::string> color{};
+        std::optional<std::string> folder{};
+        std::optional<bool> enabled{};
+    };
+    virtual std::optional<CommandError> addAccount(Agent agent, const std::string &name, const std::string &color,
+                                                   const std::string &folder, bool enabled = true)
+    {
+        (void)agent;
+        (void)name;
+        (void)color;
+        (void)folder;
+        (void)enabled;
+        return CommandError{ErrorCode::InvalidValue, "Esta ação não está disponível."};
+    }
+    virtual std::optional<CommandError> updateAccount(const Id &id, const AccountUpdate &update)
+    {
+        (void)id;
+        (void)update;
+        return CommandError{ErrorCode::InvalidValue, "Esta ação não está disponível."};
+    }
+    virtual std::optional<CommandError> removeAccount(const Id &id)
+    {
+        (void)id;
+        return CommandError{ErrorCode::InvalidValue, "Esta ação não está disponível."};
+    }
+    virtual std::optional<CommandError> chooseAccount(const Id &id, bool resumeAutoMode = false)
+    {
+        (void)id;
+        (void)resumeAutoMode;
+        return CommandError{ErrorCode::InvalidValue, "Esta ação não está disponível."};
+    }
     // Counts from the next request on, and never for the one in progress. The conversation goes on, unless the agent is
     // another one, and then it is also a chooseAgent(). What is absent goes back to the default. Fails when the agent
     // does not offer it.

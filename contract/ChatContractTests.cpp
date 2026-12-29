@@ -54,9 +54,9 @@ struct FakeChat final : chat::Control
     {
         return called("remove account " + id);
     }
-    std::optional<CommandError> chooseAccount(const Id &id) override
+    std::optional<CommandError> chooseAccount(const Id &id, bool resumeAutoMode) override
     {
-        return called("choose account " + id);
+        return called("choose account " + id + (resumeAutoMode ? " resume" : ""));
     }
     std::optional<CommandError> chooseModel(chat::Agent agent, const std::optional<std::string> &model,
                                             std::optional<chat::Effort> effort) override
@@ -685,13 +685,25 @@ TEST_CASE("Account operations and status validate against the schema and keep ba
     fake.current.accounts = {
         {chat::kDefaultClaudeAccountId, chat::Agent::Claude, "Claude Code", chat::kDefaultClaudeAccountColor, "", true,
          true, chat::AccountState::Connected},
-        {"11111111-1111-4111-8111-111111111111", chat::Agent::Claude, "Trabalho", "#3b82f6", "C:\\fake-accounts\\work",
-         true, false, chat::AccountState::FolderMissing,
+        {"11111111-1111-4111-8111-111111111111",
+         chat::Agent::Claude,
+         "Trabalho",
+         "#3b82f6",
+         "C:\\fake-accounts\\work",
+         true,
+         false,
+         chat::AccountState::FolderMissing,
          chat::Problem{"A pasta não existe.",
                        "Confira o caminho.",
                        "",
                        {Action::CheckAgents},
-                       chat::Problem::Code::AccountFolderMissing}},
+                       chat::Problem::Code::AccountFolderMissing},
+         {},
+         {},
+         {},
+         {},
+         true,
+         "2026-12-26T21:30:00Z"},
     };
 
     const auto sent = session.read();
@@ -700,6 +712,8 @@ TEST_CASE("Account operations and status validate against the schema and keep ba
     REQUIRE(sent["accounts"].array().size() == 2);
     CHECK(sent["accounts"].array()[1]["state"].str() == "folder_missing");
     CHECK(sent["accounts"].array()[1]["problem"]["code"].str() == "account_folder_missing");
+    CHECK(sent["accounts"].array()[1]["quotaExhausted"].boolean());
+    CHECK(sent["accounts"].array()[1]["quotaResetsAt"].str() == "2026-12-26T21:30:00Z");
 
     const std::vector<std::pair<std::string, std::string>> ops{
         {R"({"kind":"addAccount","agent":"claude","name":"Trabalho","color":"#3b82f6","folder":"C:\\work"})",
@@ -708,6 +722,7 @@ TEST_CASE("Account operations and status validate against the schema and keep ba
          "update account acc-1 Estúdio - - off"},
         {R"({"kind":"removeAccount","id":"acc-1"})", "remove account acc-1"},
         {R"({"kind":"chooseAccount","id":"acc-1"})", "choose account acc-1"},
+        {R"({"kind":"chooseAccount","id":"acc-1","resumeAutoMode":true})", "choose account acc-1 resume"},
     };
     for (const auto &[action, expected] : ops)
     {

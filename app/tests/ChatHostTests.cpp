@@ -508,7 +508,7 @@ TEST_CASE("The app closes in the middle of a request without changing the projec
     if (moment == "opening")
     {
         desk.open();
-        for (auto &[kind, done] : std::exchange(desk.agent->questions, {}))
+        for (auto &[kind, configDir, done] : std::exchange(desk.agent->questions, {}))
             done(desk.agent->claude);
         REQUIRE(desk.ask(sendRequest)["ok"].boolean());
         REQUIRE(desk.agent->starts.size() == 1);

@@ -945,6 +945,8 @@ const char *problemCode(chat::Problem::Code code)
         return "windows_shell_missing";
     case Code::NotLoggedIn:
         return "not_logged_in";
+    case Code::AccountFolderMissing:
+        return "account_folder_missing";
     case Code::AccountBlocked:
         return "account_blocked";
     case Code::UsageLimitReached:
@@ -1132,6 +1134,56 @@ Json encodeModel(const chat::Model &model)
                   {"isDefault", model.isDefault},
                   {"isOld", model.isOld}};
 }
+const char *accountStateName(chat::AccountState state)
+{
+    using State = chat::AccountState;
+    switch (state)
+    {
+    case State::Checking:
+        return "checking";
+    case State::Connected:
+        return "connected";
+    case State::NotLoggedIn:
+        return "not_logged_in";
+    case State::AgentMissing:
+        return "agent_missing";
+    case State::FolderMissing:
+        return "folder_missing";
+    case State::Error:
+        return "error";
+    }
+    throw std::logic_error("Unmapped account state");
+}
+Json encodeAccount(const chat::AccountStatus &account)
+{
+    Object result{{"id", account.id},
+                  {"agent", agentName(account.agent)},
+                  {"name", account.name},
+                  {"color", account.color},
+                  {"enabled", account.enabled},
+                  {"isDefault", account.isDefault},
+                  {"state", accountStateName(account.state)}};
+    addText(result, "folder", account.folder);
+    if (account.problem)
+        result.emplace("problem", encodeProblem(*account.problem));
+    if (!account.models.empty())
+    {
+        Array models;
+        for (const auto &model : account.models)
+            models.push_back(encodeModel(model));
+        result.emplace("models", std::move(models));
+    }
+    if (account.model)
+        result.emplace("model", Object{{"id", account.model->id}, {"name", account.model->name}});
+    if (account.effort)
+        result.emplace("effort", effortName(*account.effort));
+    if (account.modelProblem)
+        result.emplace("modelProblem", encodeProblem(*account.modelProblem));
+    if (account.quotaExhausted)
+        result.emplace("quotaExhausted", true);
+    addText(result, "quotaResetsAt", account.quotaResetsAt);
+    return result;
+}
 Json encodeAgent(const chat::AgentStatus &status)
 {
     Object agent{{"agent", agentName(status.agent)}, {"ready", status.ready}};
@@ -1194,6 +1246,15 @@ Json chatObject(const BridgeServices &services)
         result.emplace("system", systemName(*state.system));
     if (state.agent)
         result.emplace("agent", agentName(*state.agent));
+    if (!state.accounts.empty())
+    {
+        Array accounts;
+        for (const auto &account : state.accounts)
+            accounts.push_back(encodeAccount(account));
+        result.emplace("accounts", std::move(accounts));
+    }
+    if (state.activeAccountId)
+        result.emplace("activeAccountId", *state.activeAccountId);
     if (state.blocked)
         result.emplace("blocked", *state.blocked);
     if (state.warning)
@@ -1235,6 +1296,27 @@ std::optional<CommandError> actOnChat(chat::Control &chat, const Json &action)
     const auto agent = [&] { return action["agent"].str() == "claude" ? chat::Agent::Claude : chat::Agent::Codex; };
     if (kind == "chooseAgent")
         return chat.chooseAgent(agent());
+    if (kind == "addAccount")
+        return chat.addAccount(agent(), action["name"].str(), action["color"].str(), action["folder"].str(),
+                               !action.has("enabled") || action["enabled"].boolean());
+    if (kind == "updateAccount")
+    {
+        chat::Control::AccountUpdate update;
+        if (action.has("name"))
+            update.name = action["name"].str();
+        if (action.has("color"))
+            update.color = action["color"].str();
+        if (action.has("folder"))
+            update.folder = action["folder"].str();
+        if (action.has("enabled"))
+            update.enabled = action["enabled"].boolean();
+        return chat.updateAccount(action["id"].str(), update);
+    }
+    if (kind == "removeAccount")
+        return chat.removeAccount(action["id"].str());
+    if (kind == "chooseAccount")
+        return chat.chooseAccount(action["id"].str(),
+                                  action.has("resumeAutoMode") && action["resumeAutoMode"].boolean());
     if (kind == "chooseModel")
         return chat.chooseModel(agent(), action.has("model") ? std::optional(action["model"].str()) : std::nullopt,
                                 action.has("effort") ? std::optional(effortOf(action["effort"].str())) : std::nullopt);

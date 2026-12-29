@@ -56,6 +56,10 @@ class AutoModeController
     void turnOff(room::Room *room);
     // Same as turnOff(), recording why it could not turn on or stopped on error.
     void failOff(Problem problem, room::Room *room);
+    void clearProblem()
+    {
+        state_.problem.reset();
+    }
 
     // Observes manual edits and undo/redo on the bus so ownership and undone rounds stay accurate.
     void observeHistory(const CommandBus &bus);

@@ -15,6 +15,11 @@ export function answerChat(chat: ChatState, action: ChatOperation | { kind: 'fin
   const work: Omit<ChatTurn, 'id' | 'request'> = { state: 'working', activity: 'Conferindo a fila', problem: undefined, changes: [], answer: '' }
   switch (action.kind) {
     case 'chooseAgent': return { ...chatScenes.first.chat, askFirst, agent: action.agent }
+    case 'addAccount':
+    case 'updateAccount':
+    case 'removeAccount':
+    case 'chooseAccount':
+      return chat
     case 'chooseModel': {
       const agents = chat.agents.map(one => one.agent !== action.agent ? one : { ...one, modelProblem: undefined, effort: action.effort,
         model: one.models?.find(({ id }) => id === action.model) })

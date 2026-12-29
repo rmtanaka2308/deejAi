@@ -365,20 +365,14 @@ TEST_CASE_METHOD(Folder, "Configured AI accounts persist across runs and fall ba
 {
     const std::string workId = "11111111-1111-4111-8111-111111111111";
     const std::string codexWorkId = "22222222-2222-4222-8222-222222222222";
-    const std::string workFolder = "C:\\fake-accounts\\claude-work";
-    const std::string codexFolder = "C:\\fake-accounts\\codex-work";
+    const std::string workFolder = root.getChildFile("claude-work").getFullPathName().toStdString();
+    const std::string codexFolder = root.getChildFile("codex-work").getFullPathName().toStdString();
 
-    // Never touched: defaults only, compatible with legacy chatAgent.
+    // Never touched: empty list (Chat derives the two built-in defaults) and compatible with legacy chatAgent.
     {
         Preferences preferences(file);
         const auto chosen = preferences.chat();
-        REQUIRE(chosen.accounts.size() == 2);
-        CHECK(chosen.accounts[0].id == chat::kDefaultClaudeAccountId);
-        CHECK(chosen.accounts[0].isDefault);
-        CHECK(chosen.accounts[0].folder.empty());
-        CHECK(chosen.accounts[1].id == chat::kDefaultCodexAccountId);
-        CHECK(chosen.accounts[1].isDefault);
-        CHECK(chosen.accounts[1].folder.empty());
+        CHECK(chosen.accounts.empty());
         CHECK_FALSE(chosen.activeAccountId.has_value());
     }
 
@@ -420,17 +414,15 @@ TEST_CASE_METHOD(Folder, "Configured AI accounts persist across runs and fall ba
     CAPTURE(badPayload);
     write("<PROPERTIES><VALUE name=\"volumeDb\" val=\"-9.5\"/><VALUE name=\"chatAgent\" val=\"codex\"/>"
           "<VALUE name=\"chatAskFirst\" val=\"1\"/><VALUE name=\"chatAccounts\" val=\"" +
-          juce::XmlElement::createTextElement(badPayload)->getText() + "\"/></PROPERTIES>");
+          juce::String(badPayload).replace("&", "&amp;").replace("\"", "&quot;") + "\"/></PROPERTIES>");
     {
         Preferences preferences(file);
         const auto loaded = preferences.chat();
         CHECK(preferences.volumeDb() == -9.5);
         CHECK(loaded.askFirst);
         CHECK(loaded.agent == chat::Agent::Codex);
-        REQUIRE(loaded.accounts.size() == 2);
-        CHECK(loaded.accounts[0].id == chat::kDefaultClaudeAccountId);
-        CHECK(loaded.accounts[1].id == chat::kDefaultCodexAccountId);
-        CHECK(loaded.activeAccountId == chat::kDefaultCodexAccountId);
+        CHECK(loaded.accounts.empty());
+        CHECK_FALSE(loaded.activeAccountId.has_value());
     }
 }
 } // namespace

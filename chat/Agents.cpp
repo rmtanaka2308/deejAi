@@ -1,5 +1,6 @@
 #include "Agents.h"
 
+#include "Accounts.h"
 #include "ModelChoices.h"
 
 #include <algorithm>
@@ -33,7 +34,7 @@ std::optional<Problem::Code> causeOf(Code code)
     case Code::NotLoggedIn:
         return Problem::Code::NotLoggedIn;
     case Code::AccountFolderMissing:
-        break;
+        return Problem::Code::AccountFolderMissing;
     case Code::AccountBlocked:
         return Problem::Code::AccountBlocked;
     case Code::UsageLimitReached:
@@ -171,9 +172,157 @@ void Agents::check(agent::AgentLink &link)
                     });
 }
 
+void Agents::checkAll(agent::AgentLink &link, const std::vector<Account> &accounts)
+{
+    for (const auto &account : accounts)
+        checkAccount(link, account);
+}
+
+void Agents::checkAccount(agent::AgentLink &link, const Account &account)
+{
+    auto token = std::make_shared<Check>();
+    accountChecks_[account.id] = token;
+    auto existingModels =
+        accountStatuses_.contains(account.id) ? std::move(accountStatuses_[account.id].models) : std::vector<Model>{};
+    accountStatuses_[account.id] = {.agent = account.agent, .models = std::move(existingModels)};
+
+    link.status(kindOf(account.agent), account.folder,
+                [this, &link, id = account.id, agent = account.agent, folder = account.folder,
+                 asked = std::weak_ptr(token)](const agent::AgentStatus &answer) {
+                    if (asked.expired())
+                        return;
+                    auto problem = problemOf(agent, answer);
+                    const bool ready = !problem;
+                    auto &status = accountStatuses_[id];
+                    status.agent = agent;
+                    status.ready = ready;
+                    status.problem = std::move(problem);
+                    if (!ready)
+                    {
+                        status.models.clear();
+                        return;
+                    }
+                    link.models(kindOf(agent), folder, [this, id, asked](const std::vector<agent::Model> &models) {
+                        if (!asked.expired() && accountStatuses_.contains(id))
+                            accountStatuses_[id].models = modelsOf(models);
+                    });
+                });
+}
+
+void Agents::removeAccount(const Id &id)
+{
+    accountChecks_.erase(id);
+    accountStatuses_.erase(id);
+    quotas_.erase(id);
+}
+
 void Agents::lost(Agent agent, const agent::Error &error)
 {
     find(agent) = {agent, false, problemOf(error, {Action::CheckAgents})};
+}
+
+void Agents::lostAccount(const Id &id, Agent agent, const agent::Error &error)
+{
+    accountChecks_.erase(id);
+    accountStatuses_[id] = {agent, false, problemOf(error, {Action::CheckAgents})};
+}
+
+void Agents::markQuota(const Id &id, const std::string &resetsAt)
+{
+    quotas_[id] = {.exhausted = true, .resetsAt = resetsAt};
+}
+
+void Agents::clearQuota(const Id &id)
+{
+    quotas_.erase(id);
+}
+
+void Agents::expireQuotas(std::chrono::system_clock::time_point now)
+{
+    for (auto it = quotas_.begin(); it != quotas_.end();)
+    {
+        if (!it->second.resetsAt.empty())
+        {
+            const auto resets = parseIsoUtc(it->second.resetsAt);
+            if (resets && now >= *resets)
+            {
+                it = quotas_.erase(it);
+                continue;
+            }
+        }
+        ++it;
+    }
+}
+
+bool Agents::isQuotaExhausted(const Id &id) const
+{
+    const auto found = quotas_.find(id);
+    return found != quotas_.end() && found->second.exhausted;
+}
+
+std::string Agents::quotaResetsAt(const Id &id) const
+{
+    const auto found = quotas_.find(id);
+    return found != quotas_.end() ? found->second.resetsAt : std::string{};
+}
+
+AgentStatus Agents::statusOfAccount(const Id &id, Agent agent) const
+{
+    if (const auto found = accountStatuses_.find(id); found != accountStatuses_.end())
+        return found->second;
+    return of(agent);
+}
+
+void Agents::syncLegacy(const std::optional<Id> &activeId, const std::optional<Id> &lastClaude,
+                        const std::optional<Id> &lastCodex, const std::vector<Account> &accounts)
+{
+    const auto pickFor = [&](Agent agent, const std::optional<Id> &last) -> std::optional<Id> {
+        if (activeId)
+        {
+            if (const auto it = std::ranges::find(accounts, *activeId, &Account::id);
+                it != accounts.end() && it->agent == agent)
+                return it->id;
+        }
+        if (last)
+        {
+            if (const auto it = std::ranges::find(accounts, *last, &Account::id);
+                it != accounts.end() && it->agent == agent)
+                return it->id;
+        }
+        return defaultAccountId(agent);
+    };
+    for (const auto agent : {Agent::Claude, Agent::Codex})
+    {
+        const auto id = pickFor(agent, agent == Agent::Claude ? lastClaude : lastCodex);
+        if (id)
+            if (const auto found = accountStatuses_.find(*id); found != accountStatuses_.end())
+                find(agent) = found->second;
+    }
+}
+
+AccountState Agents::accountStateOf(const AgentStatus &status)
+{
+    if (!status.ready && !status.problem)
+        return AccountState::Checking;
+    if (status.ready)
+        return AccountState::Connected;
+    if (!status.problem || !status.problem->code)
+        return AccountState::Error;
+    switch (*status.problem->code)
+    {
+    case Problem::Code::AccountFolderMissing:
+        return AccountState::FolderMissing;
+    case Problem::Code::NotLoggedIn:
+        return AccountState::NotLoggedIn;
+    case Problem::Code::AgentNotInstalled:
+    case Problem::Code::AgentOutdated:
+    case Problem::Code::AgentNotReleased:
+    case Problem::Code::WindowsCmdUnsupported:
+    case Problem::Code::WindowsShellMissing:
+        return AccountState::AgentMissing;
+    default:
+        return AccountState::Error;
+    }
 }
 
 const std::vector<AgentStatus> &Agents::all() const
@@ -190,6 +339,9 @@ AgentStatus &Agents::find(Agent agent)
 }
 bool Agents::isChecking() const
 {
-    return std::ranges::any_of(agents_, [](const AgentStatus &status) { return !status.ready && !status.problem; });
+    if (std::ranges::any_of(agents_, [](const AgentStatus &status) { return !status.ready && !status.problem; }))
+        return true;
+    return std::ranges::any_of(accountStatuses_,
+                               [](const auto &pair) { return !pair.second.ready && !pair.second.problem; });
 }
 } // namespace deejai::chat
