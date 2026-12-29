@@ -182,6 +182,13 @@ struct SetClipSpeedCommand
     double speed = 1.0;
 };
 
+struct SetClipPitchCommand
+{
+    Id clipId;
+    // Whole semitones above the original, within [kMinClipPitchSemitones, kMaxClipPitchSemitones].
+    int pitchSemitones = 0;
+};
+
 // Mixer commands
 struct SetVolumeCommand
 {
@@ -373,9 +380,9 @@ struct SetTimeSignatureCommand
 using Command =
     std::variant<AddTrackCommand, RemoveTrackCommand, RenameTrackCommand, ReorderTrackCommand, ImportMediaCommand,
                  CreateClipCommand, MoveClipCommand, SplitClipCommand, TrimClipCommand, DuplicateClipCommand,
-                 DeleteClipCommand, SetClipFadesCommand, SetClipSpeedCommand, SetVolumeCommand, SetPanCommand,
-                 SetMuteCommand, SetSoloCommand, AddBusCommand, RemoveBusCommand, RouteTrackCommand, RouteBusCommand,
-                 AddEffectCommand, RemoveEffectCommand, ReorderEffectCommand, SetEffectParamsCommand,
+                 DeleteClipCommand, SetClipFadesCommand, SetClipSpeedCommand, SetClipPitchCommand, SetVolumeCommand,
+                 SetPanCommand, SetMuteCommand, SetSoloCommand, AddBusCommand, RemoveBusCommand, RouteTrackCommand,
+                 RouteBusCommand, AddEffectCommand, RemoveEffectCommand, ReorderEffectCommand, SetEffectParamsCommand,
                  AddAutomationPointsCommand, ClearAutomationCommand, SetTransitionInfoCommand,
                  RemoveTransitionInfoCommand, AddToQueueCommand, MoveInQueueCommand, RemoveFromQueueCommand,
                  LinkQueueEntryCommand, SetQueueShuffleCommand, SetQueueFixedCommand, SetChosenTransitionCommand,
@@ -412,6 +419,8 @@ inline std::string_view commandName(const Command &command) noexcept
                 return "set_clip_fades";
             else if constexpr (std::is_same_v<T, SetClipSpeedCommand>)
                 return "set_clip_speed";
+            else if constexpr (std::is_same_v<T, SetClipPitchCommand>)
+                return "set_clip_pitch";
             else if constexpr (std::is_same_v<T, SetVolumeCommand>)
                 return "set_volume";
             else if constexpr (std::is_same_v<T, SetPanCommand>)

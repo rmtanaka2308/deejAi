@@ -226,6 +226,8 @@ void assertModelInvariants(const ProjectSnapshot &snap)
             REQUIRE(c.speed >= kMinClipSpeed);
             REQUIRE(c.speed <= kMaxClipSpeed);
             REQUIRE(c.speed == quantizeDouble(c.speed));
+            REQUIRE(c.pitchSemitones >= kMinClipPitchSemitones);
+            REQUIRE(c.pitchSemitones <= kMaxClipPitchSemitones);
         }
     }
 
@@ -706,6 +708,9 @@ Command randomCommand(std::mt19937_64 &rng, std::uint64_t seed, std::uint64_t &i
         return command;
     }
     case 32:
+        // From -3 to 3, so that some are refused.
+        if (rng() % 3 == 0)
+            return SetClipPitchCommand{pickClip(), static_cast<int>(rng() % 7) - 3};
         return SetClipSpeedCommand{pickClip(), rng() % 4 == 0 ? 1.0 : randomSpeed()};
     case 33: {
         // Invalid speeds, and changes below the grid of the model.

@@ -79,6 +79,16 @@ Um clipe pode tocar mais rápido ou mais devagar que o original, sem mudar o tom
 - `split_clip` corta na amostra do original mais próxima do ponto pedido, a no máximo duas amostras dele. As duas partes ficam emendadas, sem perder nem repetir som. Um corte que deixaria uma parte sem som é recusado com `OutOfRange`.
 - O clipe com velocidade diferente de 1 toca um arquivo que o app prepara sozinho e fica em silêncio até lá. Veja [Músicas em outra velocidade](#músicas-em-outra-velocidade).
 
+`set_clip_pitch` guarda quantos semitons o clipe sobe ou desce, sem mudar o tempo. **O valor é guardado, mas ainda não se ouve:** o clipe continua no tom original.
+
+```json
+{"op":"execute","command":{"kind":"set_clip_pitch","clipId":"9a184892-70c3-4f95-a4e2-90568331e077","pitchSemitones":-1}}
+```
+
+- `pitchSemitones` é inteiro, de -2 a 2. Fora disso, o pedido é recusado com `OutOfRange`; com fração, com `WrongType`.
+- No retrato, o campo só aparece quando não é 0. `set_clip_pitch` com 0 volta ao original. `create_clip` não o aceita.
+- Os outros comandos não mudam o tom, e `split_clip` e `duplicate_clip` o copiam.
+
 A conta de onde um clipe começa e termina fica em `core/ClipTime.h`. Quem precisar dela usa `heardRange`.
 
 ## Ficha da transição

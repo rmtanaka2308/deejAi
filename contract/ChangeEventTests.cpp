@@ -338,6 +338,8 @@ struct Randomizer
             const auto type = below(2) == 0 ? TransitionType::Crossfade : TransitionType::BassSwap;
             return SetTransitionInfoCommand{changes ? one(project.transitions) : id, type, clip.id, one(clips), 1 - db};
         }
+        case 48:
+            return SetClipPitchCommand{clip.id, static_cast<int>(below(5)) - 2};
         case 47:
             return SetQueueShuffleCommand{!project.queueShuffle};
         case 45: {
@@ -360,7 +362,8 @@ TEST_CASE("The events alone rebuild the project after any sequence of edits", "[
     std::set<std::string_view> covered;
     int undone = 0, redone = 0, automatic = 0, drags = 0, groups = 0;
     std::size_t curves = 0;
-    for (const std::uint64_t seed : {3ULL, 44ULL, 20261223ULL})
+    // Several, because in few sequences some of the rare kinds never get their turn.
+    for (const std::uint64_t seed : {3ULL, 44ULL, 20261223ULL, 1ULL, 2ULL, 4ULL, 5ULL, 6ULL})
     {
         CAPTURE(seed);
         Randomizer random{std::mt19937_64(seed)};

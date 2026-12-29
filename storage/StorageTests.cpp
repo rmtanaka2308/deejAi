@@ -1046,6 +1046,59 @@ TEST_CASE("A v1 project without clip speeds opens the same and a broken speed is
     CHECK(readRawFile(path) == text);
 }
 
+TEST_CASE("The pitch of a clip is saved only when it changes the sound", "[storage]")
+{
+    TempDir temp;
+    const auto dir = temp.path / "pitch";
+    const auto path = dir / utf8ToPath(kProjectFileName);
+    const auto track = generateId(), media = generateId(), clip = generateId();
+    const auto setPitch = [&](int semitones) {
+        return wire::Object{{"kind", "set_clip_pitch"}, {"clipId", clip}, {"pitchSemitones", semitones}};
+    };
+    std::string original, changed;
+    ProjectSnapshot saved;
+    {
+        ProjectSession session;
+        REQUIRE(session.createProject(dir, {generateId(), "Pitch", 48000, 120.0, {4, 4}}).ok);
+        REQUIRE(session.bus().execute(AddTrackCommand{track, "A"}).ok);
+        REQUIRE(session.bus().execute(ImportMediaCommand{media, "media/a.wav", "sha256:a", 480000}).ok);
+        REQUIRE(session.bus().execute(CreateClipCommand{clip, track, media, 4, 1000, 96000, 0, 0}).ok);
+        REQUIRE(session.saveProject().ok);
+        // This is a project of before the field existed.
+        original = readRawFile(path);
+        REQUIRE(original.find("pitchSemitones") == std::string::npos);
+        requireAccepted(session.bus(), setPitch(-2));
+        saved = session.bus().snapshot();
+        REQUIRE(session.saveProject().ok);
+        changed = readRawFile(path);
+        CHECK(changed.find("\"pitchSemitones\": -2") != std::string::npos);
+    }
+    {
+        ProjectSession reopened;
+        REQUIRE(reopened.openProject(dir).ok);
+        CHECK(reopened.bus().snapshot() == saved);
+        REQUIRE(reopened.saveProject().ok);
+        CHECK(readRawFile(path) == changed);
+        // Back at the original pitch, the file is the old one again.
+        requireAccepted(reopened.bus(), setPitch(0));
+        REQUIRE(reopened.saveProject().ok);
+        CHECK(readRawFile(path) == original);
+    }
+
+    // A file changed by hand or by another version never opens with a pitch that the app cannot make.
+    const std::string field = "\"pitchSemitones\": ";
+    for (const auto *semitones : {"3", "-3", "0.5", "\"1\"", "null"})
+    {
+        CAPTURE(semitones);
+        auto text = changed;
+        text.replace(text.find(field), field.size() + 2, field + semitones);
+        const auto result = deserializeProject(text);
+        REQUIRE_FALSE(result.ok);
+        CHECK(result.error->code == StorageErrorCode::SchemaViolation);
+        CHECK(result.error->path == "tracks[0].clips[0].pitchSemitones");
+    }
+}
+
 // The test above already opens and saves a media without this field.
 TEST_CASE("What a mashup was made from survives saving and reopening, and a broken recipe is refused", "[storage]")
 {
