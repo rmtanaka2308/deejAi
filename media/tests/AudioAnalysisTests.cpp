@@ -17,6 +17,9 @@
 #include <functional>
 #include <iterator>
 #include <limits>
+#include <numbers>
+#include <random>
+#include <span>
 #include <string>
 #include <thread>
 #include <vector>
@@ -42,6 +45,16 @@ using namespace deejai::media::test;
 namespace fs = std::filesystem;
 
 constexpr int rate = 48000;
+
+void addTriad(std::span<float> samples, int rootMidi, int third)
+{
+    for (const int note : {rootMidi, rootMidi + third, rootMidi + 7})
+    {
+        const double hz = 440 * std::exp2((note - 69) / 12.0);
+        for (std::size_t i = 0; i < samples.size(); ++i)
+            samples[i] += static_cast<float>(0.12 * std::sin(2 * std::numbers::pi * hz * static_cast<double>(i) / rate));
+    }
+}
 
 std::vector<float> steadyDrums(double seconds, double bpm)
 {
@@ -118,6 +131,96 @@ std::uint64_t peakMemoryBytes()
 #endif
 }
 } // namespace
+
+TEST_CASE("Bar harmony follows downbeats after a pickup and through meter changes", "[analysis][chords]")
+{
+    // Alternate three and five beats at 120 BPM. The last bar ends at EOF.
+    std::vector<float> mono(rate / 2);
+    std::vector<std::int64_t> starts;
+    for (int bar = 0; bar < 24; ++bar)
+    {
+        const auto start = mono.size();
+        starts.push_back(static_cast<std::int64_t>(start));
+        mono.resize(start + (bar % 2 == 0 ? 3 : 5) * rate / 2);
+        addTriad(std::span{mono}.subspan(start), 48 + bar % 12, bar < 12 ? 4 : 3);
+    }
+
+    CHECK(analyzeChords(mono, rate, {}).empty());
+    const auto bars = analyzeChords(mono, rate, starts);
+    REQUIRE(bars.size() == starts.size());
+    // Require 24/24: clean equal-level sine waves, exact boundaries and no competing notes.
+    // This is a regression threshold for isolated triads, not an accuracy claim for recordings.
+    for (std::size_t i = 0; i < bars.size(); ++i)
+    {
+        CAPTURE(i);
+        CHECK(bars[i].startSample == starts[i]);
+        const auto root = i % 12;
+        CHECK(bars[i].chord == Triad{static_cast<PitchClass>(root), i < 12 ? Mode::Major : Mode::Minor});
+        const auto &notes = bars[i].chroma;
+        const auto third = (root + (i < 12 ? 4 : 3)) % 12;
+        const auto fifth = (root + 7) % 12;
+        const auto weakest = std::min({notes[root], notes[third], notes[fifth]});
+        CHECK(weakest > 0);
+        for (std::size_t n = 0; n < notes.size(); ++n)
+            if (n != root && n != third && n != fifth)
+                CHECK(notes[n] < weakest);
+    }
+}
+
+TEST_CASE("Silence, white noise and drums have no certain chord", "[analysis][chords]")
+{
+    std::vector<float> mono(2 * rate);
+    std::mt19937 random(137);
+    for (int i = 0; i < 2 * rate; ++i)
+        mono.push_back(static_cast<float>(static_cast<double>(random()) / std::mt19937::max() - 0.5));
+    const auto drums = steadyDrums(2, 120);
+    mono.insert(mono.end(), drums.begin(), drums.end());
+    const std::array<std::int64_t, 3> starts{0, 2 * rate, 4 * rate};
+    const auto bars = analyzeChords(mono, rate, starts);
+    REQUIRE(bars.size() == starts.size());
+    for (const auto &bar : bars)
+    {
+        CAPTURE(bar.startSample);
+        CHECK_FALSE(bar.chord);
+    }
+}
+
+TEST_CASE("Chord analysis polls for cancellation after it starts", "[analysis][chords]")
+{
+    auto mono = steadyDrums(8, 120);
+    addPad(mono, rate);
+    const std::array<std::int64_t, 4> starts{0, 2 * rate, 4 * rate, 6 * rate};
+    int polls = 0;
+    AnalysisControl control;
+    control.isCancelled = [&] { return ++polls >= 2; };
+    CHECK_THROWS_AS(analyzeChords(mono, rate, starts, control), AnalysisCancelled);
+}
+
+TEST_CASE("A clear local chord survives a conflicting global key and a cache hit", "[analysis][chords]")
+{
+    auto mono = steadyDrums(32, 120);
+    std::vector<float> pad(mono.size());
+    addPad(pad, rate); // A minor, except for a short F sharp major passage.
+    auto passage = std::span{pad}.subspan(12 * rate, 6 * rate);
+    std::ranges::fill(passage, 0.0f);
+    addTriad(passage, 54, 4);
+    for (std::size_t i = 0; i < mono.size(); ++i)
+        mono[i] += pad[i];
+
+    const Library library(mono);
+    const auto first = library.analyze();
+    REQUIRE(first.analysis);
+    const auto &analysis = *first.analysis;
+    REQUIRE(analysis.keyEnergy.key);
+    CHECK(*analysis.keyEnergy.key != MusicalKey{PitchClass::FSharp, Mode::Major});
+    CHECK(analysis.harmony == analyzeChords(mono, rate, analysis.beats.downbeats));
+    const auto local = std::ranges::find_if(analysis.harmony, [](const auto &bar) {
+        return bar.startSample >= 13 * rate && bar.startSample < 16 * rate;
+    });
+    REQUIRE(local != analysis.harmony.end());
+    CHECK(local->chord == Triad{PitchClass::FSharp, Mode::Major});
+    CHECK(library.analyze(library.noModel).analysis == first.analysis);
+}
 
 TEST_CASE("The full analysis of an imported WAV equals the separate analyses", "[analysis]")
 {
@@ -242,6 +345,10 @@ TEST_CASE("A damaged or outdated cache file is ignored and replaced", "[analysis
     SECTION("Another format")
     {
         bad = detail::encodeAnalysis(*reference.analysis, {version.format + 1, version.algorithm});
+    }
+    SECTION("The format from before bar harmony")
+    {
+        bad = detail::encodeAnalysis(*reference.analysis, {2, version.algorithm});
     }
     SECTION("Another model or algorithm")
     {
@@ -477,6 +584,8 @@ TEST_CASE("Four minutes from the WAV to the cache take less than 30 s without ex
     CHECK(result.cached);
     CHECK(result.analysis->beats == beats);
     CHECK(result.analysis->keyEnergy == keyEnergy);
+    REQUIRE_FALSE(result.analysis->harmony.empty());
+    CHECK(result.analysis->harmony.size() == beats.downbeats.size());
     CHECK(elapsed.count() < 30);
     // Allow 32 MB for allocator fragmentation; one more mono copy of the music takes 44 MB.
     CHECK(fullPeak <= sequencePeak + (32u << 20));
