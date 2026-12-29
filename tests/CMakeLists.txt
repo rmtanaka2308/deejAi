@@ -66,14 +66,14 @@ set_tests_properties(session.mashup session.mashupStops session.bridge PROPERTIE
 
 # The Sala on top of the same session: files from the disk in, sound of a simulated device out.
 add_executable(room_tests RoomTests.cpp RoomChoiceTests.cpp RoomEditorTests.cpp RoomEditorSuggestionTests.cpp
-               RoomBridgeTests.cpp RoomRandomTests.cpp RoomReopenedTests.cpp RoomShuffleTests.cpp
+               RoomPreviewTests.cpp RoomBridgeTests.cpp RoomRandomTests.cpp RoomReopenedTests.cpp RoomShuffleTests.cpp
                RoomSuggestionTests.cpp RoomTimelineTests.cpp RoomWindowTests.cpp)
 target_link_libraries(room_tests PRIVATE room mix storage deejai_media audio deejai_tracktion Catch2::Catch2WithMain)
 # One test for each case, because they play whole songs and the whole set takes long.
 foreach(case IN ITEMS bars ten volume broken edit next heard short soon tail order again unread reading played jump
              project limit end wait timeline keeps rhythm unready ready
              travels leaves returns cut pick bar held request refusal history historyLate random randomBeat
-             arrange arrangeEdit arrangeHold arrangeSound choice editor editorSuggestion bridgeEditor randomOrder randomLate shuffled shuffledBroken shuffledSound shuffledFixed shuffledNear requeueShuffled
+             arrange arrangeEdit arrangeHold arrangeSound choice editor editorSuggestion preview bridgeEditor randomOrder randomLate shuffled shuffledBroken shuffledSound shuffledFixed shuffledNear requeueShuffled
              suggestions window windowUnmount windowFeatures randomWindow randomWindowOrder
              windowSame windowTransition windowRequest windowListen windowShuffle windowSound windowSpeeds
              reopenedUndo reopenedBack reopenedBackJump reopenedLate reopenedLateSound reopenedOrder

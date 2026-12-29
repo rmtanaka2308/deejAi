@@ -1,5 +1,5 @@
 add_library(room STATIC AutoOrder.cpp Changes.cpp Mashups.cpp QueueChanges.cpp QueueEdits.cpp Room.cpp ShuffleOrder.cpp
-                        SongSound.cpp Suggestions.cpp Timeline.cpp)
+                        SongSound.cpp Suggestions.cpp Timeline.cpp TransitionPreview.cpp)
 target_include_directories(room PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(room PUBLIC core mix)
 

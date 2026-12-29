@@ -342,6 +342,19 @@ struct Room::Impl
     std::optional<Editing> editing;
     // The automatic order waits while it is open.
     bool orderWaits = true;
+    // Draft transition preview state (RF-42).
+    PreviewTools previewTools;
+    struct PreviewResume
+    {
+        bool shouldResume = false;
+        std::int64_t sample = 0;
+    };
+    std::optional<PreviewResume> previewResume;
+    std::optional<TransitionEditor::Preview> previewState;
+    std::optional<double> previewElapsed;
+    std::optional<PreviewHandle> previewHandle;
+    std::uint64_t previewGeneration = 0;
+    std::shared_ptr<bool> previewAlive = std::make_shared<bool>(true);
     // Immediate transition checks pending in an open RoomTools request, verified inside assemble() before commit.
     std::weak_ptr<const std::vector<Room::ImmediateCheck>> immediateChecks;
 
@@ -383,12 +396,14 @@ struct Room::Impl
     Mashups mashups;
 
     Impl(CommandBus &b, JobManager &j, Transport &t, const SongAnalyses &a, std::function<void()> c,
-         std::function<void()> p, Rhythm r, Ordering o, std::optional<std::size_t> limit, MashupTools m)
+         std::function<void()> p, Rhythm r, Ordering o, std::optional<std::size_t> limit, MashupTools m,
+         PreviewTools preview)
         : bus(b), jobs(j), transport(t), analyses(a), changed(std::move(c)), progressed(std::move(p)),
           mixedAhead(limit), ordering(std::move(o)), draws(ordering.randomSeed.value_or(std::random_device{}())),
           changes(std::move(r)), hasMashups(bool(m.stems)),
           mashups(std::move(m), j, b,
-                  [this](const Id &voice, const Id &base) { return gapBetween(project().queue, voice, base); })
+                  [this](const Id &voice, const Id &base) { return gapBetween(project().queue, voice, base); }),
+          previewTools(std::move(preview))
     {
         // A mix that is opened keeps its order.
         for (const auto &entry : project().queue)
@@ -400,6 +415,14 @@ struct Room::Impl
         for (const auto &song : opened.songs)
             if (auto &speeds = memory[song.entryId].speeds; !contains(speeds, song.clip.speed))
                 speeds.push_back(song.clip.speed);
+    }
+
+    ~Impl()
+    {
+        *previewAlive = false;
+        stopPreview(false);
+        if (previewTools.clearEditorCache)
+            previewTools.clearEditorCache();
     }
 
     // What there is now.
@@ -1722,11 +1745,177 @@ struct Room::Impl
 
     // Where the song that enters is in outlook(). Without it the editor is closed for good: its songs are no longer one
     // after the other, or the change between them started.
+    bool previewActive() const
+    {
+        return previewState && previewState->state != TransitionEditor::Preview::State::Failed;
+    }
+
+    void finishPreviewResume()
+    {
+        const auto resume = std::exchange(previewResume, std::nullopt);
+        if (!resume || !resume->shouldResume)
+            return;
+        const auto status = transport.status();
+        if (status.state == Transport::State::paused && status.sample == resume->sample)
+            transport.play();
+    }
+
+    void checkPreviewTransport()
+    {
+        if (!previewResume || !previewResume->shouldResume)
+            return;
+        const auto status = transport.status();
+        if (status.state != Transport::State::paused || status.sample != previewResume->sample)
+            previewResume->shouldResume = false;
+    }
+
+    void stopPreview(bool allowResume)
+    {
+        ++previewGeneration;
+        previewState.reset();
+        previewElapsed.reset();
+        auto handle = std::exchange(previewHandle, std::nullopt);
+        if (handle && handle->stop)
+            handle->stop();
+        if (allowResume)
+            finishPreviewResume();
+        else
+            previewResume.reset();
+    }
+
+    void closeEditor(bool allowResume = true)
+    {
+        stopPreview(allowResume);
+        editing.reset();
+        if (previewTools.clearEditorCache)
+            previewTools.clearEditorCache();
+    }
+
+    std::optional<double> previewElapsedSeconds() const
+    {
+        if (!previewState || previewState->state != TransitionEditor::Preview::State::Playing)
+            return std::nullopt;
+        return previewElapsed;
+    }
+
+    std::optional<CommandError> previewTransition(const Id &id, TransitionType type, double beats)
+    {
+        follow();
+        const auto when = moment();
+        const auto place = editedPlace(when);
+        if (!place || editing->id != id)
+            return refused(kEditorClosed);
+        const auto song = editing->to;
+        if (auto error = cannotEdit(song, when, true))
+            return error;
+        const auto editor = editorNow(when).value();
+        const auto picked = pick(editing->fits, editor.choices, type, beats);
+        if (const auto *error = std::get_if<CommandError>(&picked))
+            return *error;
+        if (!previewTools.start)
+            return CommandError{ErrorCode::AudioUnavailable, "A prévia não está disponível agora."};
+
+        const auto *wanted = &std::get<ShownTransition>(picked);
+        const auto &mix = outlook();
+        const auto &from = editing->bridge ? mix.songs[*place - 2] : mix.songs[*place - 1];
+        const auto &to = mix.songs[*place];
+        const auto outAnalysis = changes.analysisOf(from.clip.mediaId);
+        const auto inAnalysis = changes.analysisOf(to.clip.mediaId);
+        const auto &snap = project();
+        const auto outMedia = std::ranges::find(snap.media, from.clip.mediaId, &MediaItem::id);
+        const auto inMedia = std::ranges::find(snap.media, to.clip.mediaId, &MediaItem::id);
+        if (!outAnalysis || !inAnalysis || outMedia == snap.media.end() || inMedia == snap.media.end())
+            return CommandError{ErrorCode::AudioUnavailable, "Os arquivos da prévia não estão prontos."};
+
+        const auto question = forChange(mix, from, to, musicEnd());
+        auto specResult = buildPreviewSpec({*outAnalysis, question.first}, {*inAnalysis, question.second}, *outMedia,
+                                           *inMedia, mix.sampleRate, mix.bpm, from.volumeDb, to.volumeDb,
+                                           mix::TransitionWish{type, wanted->beats}, from.name, to.name);
+        if (const auto *reason = std::get_if<std::string>(&specResult))
+            return refused(*reason);
+        auto spec = std::get<PreviewSpec>(std::move(specResult));
+
+        // Capture playback state only when starting fresh; replacing an active preview preserves the original resume.
+        if (!previewResume)
+        {
+            const auto status = transport.status();
+            previewResume = PreviewResume{status.state == Transport::State::playing, status.sample};
+            if (status.state == Transport::State::playing)
+                transport.pause();
+        }
+        else
+        {
+            checkPreviewTransport();
+            // Cancel any previous backend work without resuming Sala between two previews.
+            ++previewGeneration;
+            auto oldHandle = std::exchange(previewHandle, std::nullopt);
+            if (oldHandle && oldHandle->stop)
+                oldHandle->stop();
+        }
+
+        const auto gen = ++previewGeneration;
+        const auto alive = previewAlive;
+        const double totalSeconds = spec.durationSeconds;
+        previewState = TransitionEditor::Preview{TransitionEditor::Preview::State::Preparing,
+                                                 type,
+                                                 wanted->beats,
+                                                 totalSeconds,
+                                                 spec.contextBeforeSeconds,
+                                                 spec.contextAfterSeconds,
+                                                 std::nullopt};
+        previewElapsed.reset();
+
+        PreviewCallbacks callbacks;
+        callbacks.onPlaying = [this, alive, gen] {
+            if (!*alive || gen != previewGeneration || !previewState)
+                return;
+            previewState->state = TransitionEditor::Preview::State::Playing;
+            previewElapsed = 0.0;
+        };
+        callbacks.onProgress = [this, alive, gen, totalSeconds](double elapsed) {
+            if (!*alive || gen != previewGeneration || !previewState ||
+                previewState->state != TransitionEditor::Preview::State::Playing)
+                return;
+            previewElapsed = std::clamp(elapsed, 0.0, totalSeconds);
+        };
+        callbacks.onEnded = [this, alive, gen] {
+            if (!*alive || gen != previewGeneration)
+                return;
+            previewHandle.reset();
+            previewState.reset();
+            previewElapsed.reset();
+            finishPreviewResume();
+        };
+        callbacks.onFailed = [this, alive, gen](std::string reason) {
+            if (!*alive || gen != previewGeneration || !previewState)
+                return;
+            previewHandle.reset();
+            previewState->state = TransitionEditor::Preview::State::Failed;
+            previewState->reason = std::move(reason);
+            previewElapsed.reset();
+            finishPreviewResume();
+        };
+
+        auto handle = previewTools.start(PreviewRequest{type, wanted->beats, std::move(spec)}, std::move(callbacks));
+        if (!handle.stop)
+        {
+            previewState->state = TransitionEditor::Preview::State::Failed;
+            previewState->reason = "Não foi possível iniciar a prévia agora.";
+            previewElapsed.reset();
+            finishPreviewResume();
+            return std::nullopt;
+        }
+        // A synchronous test fake may already have invoked onEnded/onFailed during start().
+        if (gen == previewGeneration && previewActive())
+            previewHandle = std::move(handle);
+        return std::nullopt;
+    }
+
     std::optional<std::size_t> editedPlace(const Moment &when)
     {
         const auto place = placeInEditor(when);
         if (!place)
-            editing.reset();
+            closeEditor();
         return place;
     }
     std::optional<std::size_t> placeInEditor(const Moment &when)
@@ -2124,7 +2313,7 @@ struct Room::Impl
         const auto outgoing = changes.analysisOf(from.clip.mediaId), incoming = changes.analysisOf(to.clip.mediaId);
         if (!outgoing || !incoming || outgoing->sampleRate != mix.sampleRate || incoming->sampleRate != mix.sampleRate)
         {
-            editing.reset();
+            closeEditor();
             return {};
         }
         if (auto question = forChange(mix, from, to, musicEnd());
@@ -2165,7 +2354,8 @@ struct Room::Impl
             {to.clip.mediaId, inMin, inMax, inSong.clip.speed},
         };
         return TransitionEditor{editing->id,        to.entryId,       from.name,         there,
-                                std::move(choices), std::move(offer), std::move(mashup), std::move(waveforms)};
+                                std::move(choices), std::move(offer), std::move(mashup), std::move(waveforms),
+                                previewState};
     }
 
     std::optional<CommandError> editTransition(const Id &song)
@@ -2177,6 +2367,10 @@ struct Room::Impl
         const auto &queue = project().queue;
         const auto entry = std::ranges::find(queue, song, &QueueEntry::id);
         const auto bridge = bridgeBefore(queue, song);
+        if (previewActive())
+            stopPreview(true);
+        else if (previewTools.clearEditorCache)
+            previewTools.clearEditorCache();
         editing = {generateId(), (bridge ? entry - 2 : std::prev(entry))->id, song, bridge};
         // As in Room::holdOrder().
         if (orderWaits)
@@ -2214,7 +2408,7 @@ struct Room::Impl
                                   "Não foi possível mudar a transição agora. Tente de novo."))
                 return error;
             stopReading();
-            editing.reset();
+            closeEditor();
             return {};
         }
         if (!isInMix(*wanted, outlook(), *place, editor.transition))
@@ -2226,7 +2420,7 @@ struct Room::Impl
                                   "Não foi possível mudar a transição agora. Tente de novo."))
                 return error;
         }
-        editing.reset();
+        closeEditor();
         return {};
     }
 
@@ -2767,13 +2961,13 @@ struct Room::Impl
         if (mashups.isStopping() && !nextMashup)
         {
             nextMashup = std::move(recipe);
-            editing.reset();
+            closeEditor();
             return {};
         }
         LastMashup started{generateId(), recipe.voice.name, recipe.base.name, Mashup{}};
         if (auto error = mashups.make(std::move(recipe)))
             return error;
-        editing.reset();
+        closeEditor();
         latestMashup = std::move(started);
         latestMashupEntry.clear();
         forgetMashupNotices();
@@ -3548,6 +3742,7 @@ struct Room::Impl
 
     void update()
     {
+        checkPreviewTransport();
         followHistory();
         stopReading();
         if (auto end = mashups.checkTime())
@@ -3567,7 +3762,7 @@ struct Room::Impl
             if (moreComing())
                 wait();
         }
-        if (waiting && moment().now < end)
+        if (waiting && !previewActive() && moment().now < end)
         {
             stopWaiting();
             if (const auto error = transport.play())
@@ -3725,9 +3920,10 @@ struct Room::Impl
 
 Room::Room(CommandBus &bus, JobManager &jobs, Transport &transport, const SongAnalyses &analyses,
            std::function<void()> changed, std::function<void()> progressed, Rhythm rhythm, Ordering ordering,
-           std::optional<std::size_t> mixedAhead, MashupTools mashups)
+           std::optional<std::size_t> mixedAhead, MashupTools mashups, PreviewTools preview)
     : impl_(std::make_unique<Impl>(bus, jobs, transport, analyses, std::move(changed), std::move(progressed),
-                                   std::move(rhythm), std::move(ordering), mixedAhead, std::move(mashups)))
+                                   std::move(rhythm), std::move(ordering), mixedAhead, std::move(mashups),
+                                   std::move(preview)))
 {
 }
 Room::~Room() = default;
@@ -3766,10 +3962,16 @@ void Room::add(const std::vector<std::string> &paths)
 
 std::optional<CommandError> Room::play()
 {
+    if (impl_->previewActive())
+        impl_->stopPreview(false);
     return impl_->play();
 }
 std::optional<CommandError> Room::pause()
 {
+    if (impl_->previewActive())
+        impl_->stopPreview(false);
+    else if (impl_->previewResume)
+        impl_->previewResume->shouldResume = false;
     if (!impl_->waiting)
         return impl_->transport.pause();
     impl_->stopWaiting();
@@ -3777,15 +3979,21 @@ std::optional<CommandError> Room::pause()
 }
 std::optional<CommandError> Room::next(SongChange change, const std::optional<ImmediateTransition> &transition)
 {
+    if (impl_->previewActive())
+        impl_->stopPreview(false);
     return impl_->skip(change, transition);
 }
 std::optional<CommandError> Room::previous()
 {
+    if (impl_->previewActive())
+        impl_->stopPreview(false);
     return impl_->previous();
 }
 std::optional<CommandError> Room::playSong(const Id &song, SongChange change,
                                            const std::optional<ImmediateTransition> &transition)
 {
+    if (impl_->previewActive())
+        impl_->stopPreview(false);
     return impl_->playSong(song, change, false, transition);
 }
 std::optional<CommandError> Room::move(const Id &song, const std::optional<Id> &after)
@@ -3896,11 +4104,23 @@ std::optional<CommandError> Room::editTransition(const Id &song)
 }
 void Room::cancelTransition()
 {
-    impl_->editing.reset();
+    impl_->closeEditor();
 }
 std::optional<CommandError> Room::applyTransition(const Id &editor, TransitionType type, double beats)
 {
     return impl_->applyTransition(editor, type, beats);
+}
+std::optional<double> Room::previewElapsedSeconds() const
+{
+    return impl_->previewElapsedSeconds();
+}
+std::optional<CommandError> Room::previewTransition(const Id &editor, TransitionType type, double beats)
+{
+    return impl_->previewTransition(editor, type, beats);
+}
+void Room::stopPreview()
+{
+    impl_->stopPreview(true);
 }
 void Room::setOrderWaits(bool on)
 {

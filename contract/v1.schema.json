@@ -1208,6 +1208,26 @@
       "required": ["kind", "editorId", "transition"],
       "additionalProperties": false
     },
+    "RoomPreviewTransition": {
+      "type": "object",
+      "description": "Previews the draft transition of the open editor without altering the queue, project, or history. Pauses the Sala while preparing or playing and resumes it afterwards only if it was playing and nobody touched playback meanwhile.",
+      "properties": {
+        "kind": { "const": "previewTransition" },
+        "editorId": { "type": "string", "description": "Id of the editor, not of its song." },
+        "transition": { "$ref": "#/$defs/RoomChosenTransition", "description": "Draft type and duration to hear." }
+      },
+      "required": ["kind", "editorId", "transition"],
+      "additionalProperties": false
+    },
+    "RoomStopPreview": {
+      "type": "object",
+      "description": "Stops or cancels the active editor preview cleanly. Does nothing when no preview is running.",
+      "properties": {
+        "kind": { "const": "stopPreview" }
+      },
+      "required": ["kind"],
+      "additionalProperties": false
+    },
     "RoomSetOrderWaits": {
       "type": "object",
       "description": "Chooses whether the automatic order of the queue waits for the open editor. It belongs to this computer: the project and its undo stay the same.",
@@ -1279,6 +1299,8 @@
         { "$ref": "#/$defs/RoomEditTransition" },
         { "$ref": "#/$defs/RoomCancelTransition" },
         { "$ref": "#/$defs/RoomApplyTransition" },
+        { "$ref": "#/$defs/RoomPreviewTransition" },
+        { "$ref": "#/$defs/RoomStopPreview" },
         { "$ref": "#/$defs/RoomSetOrderWaits" },
         { "$ref": "#/$defs/RoomSetShuffle" },
         { "$ref": "#/$defs/RoomChooseMashup" },
@@ -2521,6 +2543,16 @@
       "required": ["revision", "songId", "progress"],
       "additionalProperties": false
     },
+    "RoomPreview": {
+      "type": "object",
+      "description": "Elapsed seconds of the active editor preview, sent between two states of the Sala so the queue does not redraw on ticks.",
+      "properties": {
+        "revision": { "$ref": "#/$defs/Index", "description": "Revision of the state of the Sala that this belongs to. Ignore it for any other state." },
+        "elapsedSeconds": { "type": "number", "minimum": 0, "description": "Seconds played from the start of the preview, including the context before the passage." }
+      },
+      "required": ["revision", "elapsedSeconds"],
+      "additionalProperties": false
+    },
     "RoomSoundPoint": {
       "type": "array",
       "description": "A point of what is heard: [sample of the project, value in dB]. From one point to the next it is a straight line, and the values of the first and of the last one hold.",
@@ -2852,6 +2884,25 @@
       "required": ["voiceId"],
       "additionalProperties": false
     },
+    "RoomEditorPreview": {
+      "type": "object",
+      "description": "State and timing metadata of the draft transition preview in the editor. Absent while idle.",
+      "properties": {
+        "state": {
+          "type": "string",
+          "enum": ["preparing", "playing", "failed"],
+          "description": "Whether the preview is preparing, playing, or failed."
+        },
+        "type": { "$ref": "#/$defs/TransitionType", "description": "Draft transition type being previewed." },
+        "beats": { "type": "number", "minimum": 0, "description": "Draft transition beats being previewed." },
+        "durationSeconds": { "type": "number", "minimum": 0, "description": "Total duration of the preview in seconds, including context on both sides." },
+        "contextBeforeSeconds": { "type": "number", "minimum": 0, "description": "Seconds of outgoing context before the passage starts." },
+        "contextAfterSeconds": { "type": "number", "minimum": 0, "description": "Seconds of incoming context after the passage ends." },
+        "reason": { "type": "string", "description": "Why the preview could not play, in Portuguese for the person. Present only when state is `failed`." }
+      },
+      "required": ["state", "type", "beats", "durationSeconds", "contextBeforeSeconds", "contextAfterSeconds"],
+      "additionalProperties": false
+    },
     "RoomTransitionEditor": {
       "type": "object",
       "description": "The transition between two songs in a row while the person changes it.",
@@ -2864,6 +2915,7 @@
         "suggestion": { "$ref": "#/$defs/RoomTransitionSuggestion", "description": "What the app would choose between these two songs, when the current transition was chosen and differs from it. Absent otherwise, when dismissed, or when suggestions are off." },
         "mashup": { "$ref": "#/$defs/RoomEditorMashup", "description": "Whether a mashup can join these two songs, or already does. Absent when the Sala makes no mashups." },
         "waveforms": { "$ref": "#/$defs/RoomEditorWaveforms", "description": "Media ids and playable sample bounds of the two songs, for reading their waveforms with `readSpectrum`." },
+        "preview": { "$ref": "#/$defs/RoomEditorPreview", "description": "Active or failed preview of the draft transition. Absent while idle." },
         "orderWaits": { "type": "boolean", "description": "Whether the automatic order of the queue waits for this edit. The person chooses it for this computer." }
       },
       "required": ["id", "songId", "from", "transition", "choices", "orderWaits"],

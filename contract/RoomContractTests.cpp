@@ -24,7 +24,9 @@ struct FakeRoom final : room::Control
     std::vector<std::string> calls;
     std::optional<CommandError> refusal;
     std::optional<double> progress;
+    std::optional<double> previewElapsed;
     std::optional<std::pair<TransitionType, double>> applied;
+    std::optional<std::pair<TransitionType, double>> previewed;
     bool broken = false;
 
     std::optional<CommandError> called(std::string call)
@@ -126,6 +128,19 @@ struct FakeRoom final : room::Control
     {
         applied = {type, beats};
         return called("apply " + editor);
+    }
+    std::optional<double> previewElapsedSeconds() const override
+    {
+        return previewElapsed;
+    }
+    std::optional<CommandError> previewTransition(const Id &editor, TransitionType type, double beats) override
+    {
+        previewed = {type, beats};
+        return called("preview " + editor);
+    }
+    void stopPreview() override
+    {
+        called("stopPreview");
     }
     void setOrderWaits(bool on) override
     {
@@ -466,6 +481,51 @@ TEST_CASE("The editor validates waveform metadata and windows with and without b
     CHECK(now["editor"]["waveforms"]["sampleRate"].number() == 48000);
     CHECK(now["editor"]["choices"]["bassSwap"]["durations"].array().at(0)["window"]["bars"].number() == 4);
     CHECK_FALSE(now["editor"]["choices"]["crossfade"]["durations"].array().at(0)["window"].has("bars"));
+}
+
+TEST_CASE("The editor previews a draft transition through the contract and sends elapsed time apart", "[room][editor]")
+{
+    FakeRoom room;
+    Session session(&room);
+    room.current.queue = {{{"s2", "Brisa", {}, 232, {}}, true}};
+    room.current.editor = openEditor();
+
+    const auto start = session.ask(
+        request(R"({"kind":"previewTransition","editorId":"e1","transition":{"type":"bassSwap","beats":16}})"));
+    REQUIRE(start["ok"].boolean());
+    CHECK(room.calls == std::vector<std::string>{"preview e1"});
+    CHECK(room.previewed == std::pair{TransitionType::BassSwap, 16.0});
+
+    room.current.editor->preview = {
+        room::TransitionEditor::Preview::State::Playing, TransitionType::BassSwap, 16, 12, 2, 2, std::nullopt};
+    const auto state = parse(encodeRoom(session.services));
+    validate(state, definitions()["RoomStatus"]);
+    CHECK(state["editor"]["preview"]["state"].str() == "playing");
+    CHECK(state["editor"]["preview"]["durationSeconds"].number() == 12);
+    CHECK(state["editor"]["preview"]["contextBeforeSeconds"].number() == 2);
+    CHECK(state["editor"]["preview"]["contextAfterSeconds"].number() == 2);
+    CHECK_FALSE(state["editor"]["preview"].has("reason"));
+
+    room.previewElapsed = 3.456;
+    const auto tick = encodeRoomPreview(session.services);
+    REQUIRE_FALSE(tick.empty());
+    const auto parsedTick = parse(tick);
+    validate(parsedTick, definitions()["RoomPreview"]);
+    CHECK(parsedTick["revision"].number() == state["revision"].number());
+    CHECK(parsedTick["elapsedSeconds"].number() == 3.46);
+
+    room.current.editor->preview = {
+        room::TransitionEditor::Preview::State::Failed, TransitionType::BassSwap, 16, 12, 2, 2, "Sem espaço em disco."};
+    const auto failed = parse(encodeRoom(session.services));
+    validate(failed, definitions()["RoomStatus"]);
+    CHECK(failed["editor"]["preview"]["state"].str() == "failed");
+    CHECK(failed["editor"]["preview"]["reason"].str() == "Sem espaço em disco.");
+    CHECK(encodeRoomPreview(session.services).empty());
+
+    room.calls.clear();
+    const auto stop = session.ask(request(R"({"kind":"stopPreview"})"));
+    REQUIRE(stop["ok"].boolean());
+    CHECK(room.calls == std::vector<std::string>{"stopPreview"});
 }
 
 TEST_CASE("The page knows the suggestion inside the open editor, when there is one", "[room][editor][suggestions]")
