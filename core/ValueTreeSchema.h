@@ -75,6 +75,7 @@ inline const juce::Identifier kFadeInBeats("fadeInBeats");
 inline const juce::Identifier kFadeOutBeats("fadeOutBeats");
 inline const juce::Identifier kSpeed("speed");
 inline const juce::Identifier kPitchSemitones("pitchSemitones");
+inline const juce::Identifier kStemLevels("stemLevels");
 
 inline const juce::Identifier kFromClipId("fromClipId");
 inline const juce::Identifier kToClipId("toClipId");
@@ -129,6 +130,29 @@ inline juce::var toPointsVar(std::vector<AutomationPoint> points)
 inline const std::vector<AutomationPoint> &readPoints(const juce::ValueTree &curve)
 {
     return static_cast<const AutomationPoints *>(curve[kPoints].getObject())->values;
+}
+
+// Same immutable sharing as AutomationPoints so split_clip, duplicate_clip and command staging never deep-copy points.
+struct StemLevelsValue final : juce::ReferenceCountedObject
+{
+    explicit StemLevelsValue(StemLevels levels) : values(std::move(levels))
+    {
+    }
+
+    const StemLevels values;
+};
+
+inline juce::var toStemLevelsVar(StemLevels levels)
+{
+    return juce::var(new StemLevelsValue(std::move(levels)));
+}
+
+inline StemLevels readStemLevels(const juce::ValueTree &clipTree)
+{
+    const auto value = clipTree[kStemLevels];
+    if (!value.isObject())
+        return {};
+    return static_cast<const StemLevelsValue *>(value.getObject())->values;
 }
 
 inline juce::ValueTree createCurveTree(std::string_view param, std::vector<AutomationPoint> points)
@@ -387,6 +411,8 @@ inline juce::ValueTree createProjectTreeFromSnapshot(const ProjectSnapshot &snap
             clipTree.setProperty(kFadeOutBeats, quantizeDouble(clip.fadeOutBeats), nullptr);
             clipTree.setProperty(kSpeed, quantizeDouble(clip.speed), nullptr);
             clipTree.setProperty(kPitchSemitones, clip.pitchSemitones, nullptr);
+            if (!clip.stemLevels.empty())
+                clipTree.setProperty(kStemLevels, toStemLevelsVar(clip.stemLevels), nullptr);
             clips.appendChild(clipTree, nullptr);
         }
         trackTree.appendChild(clips, nullptr);
@@ -476,6 +502,7 @@ inline Clip readClip(const juce::ValueTree &clipTree)
     clip.fadeOutBeats = quantizeDouble(static_cast<double>(clipTree[kFadeOutBeats]));
     clip.speed = quantizeDouble(static_cast<double>(clipTree[kSpeed]));
     clip.pitchSemitones = static_cast<int>(clipTree[kPitchSemitones]);
+    clip.stemLevels = readStemLevels(clipTree);
     return clip;
 }
 

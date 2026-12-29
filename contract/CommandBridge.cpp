@@ -79,6 +79,18 @@ std::vector<AutomationPoint> points(const Json &c)
         result.push_back({point.array()[0].number(), point.array()[1].number()});
     return result;
 }
+StemLevels decodeStemLevelsCommand(const Json &levels)
+{
+    StemLevels result;
+    for (const auto &[stem, value] : levels.object())
+    {
+        auto &dest = result[stem];
+        dest.reserve(value.array().size());
+        for (const auto &point : value.array())
+            dest.push_back({static_cast<std::int64_t>(point["sample"].number()), point["db"].number()});
+    }
+    return result;
+}
 Command decode(const Json &c)
 {
     auto &kind = c["kind"].str();
@@ -127,6 +139,8 @@ Command decode(const Json &c)
         return SetClipSpeedCommand{c["clipId"].str(), c["speed"].number()};
     if (kind == "set_clip_pitch")
         return SetClipPitchCommand{c["clipId"].str(), static_cast<int>(c["pitchSemitones"].number())};
+    if (kind == "set_clip_stem_levels")
+        return SetClipStemLevelsCommand{c["clipId"].str(), decodeStemLevelsCommand(c["stemLevels"])};
     if (kind == "set_volume")
         return SetVolumeCommand{c["targetId"].str(), c["volumeDb"].number()};
     if (kind == "set_pan")

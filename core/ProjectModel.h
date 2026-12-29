@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <map>
 #include <optional>
@@ -31,6 +32,10 @@ inline constexpr double kMaxClipSpeed = 3.0 / 2.0;
 inline constexpr int kMaxVoiceSemitones = 2;
 inline constexpr int kMinClipPitchSemitones = -kMaxVoiceSemitones;
 inline constexpr int kMaxClipPitchSemitones = kMaxVoiceSemitones;
+// The four separated parts used by stems (media/StemSeparator.h).
+inline constexpr std::size_t kStemCount = 4;
+inline constexpr std::array<std::string_view, kStemCount> kStemNames{"vocals", "drums", "bass", "other"};
+inline constexpr std::size_t kMaxStemLevelPointsPerStem = 1024;
 // Louder and quieter. More than the volume of a track, because a quiet song can go over a loud one.
 inline constexpr double kMaxMashupVolumeDb = 120.0;
 // Fixed quantization grid for all doubles stored in the model so distinct
@@ -113,6 +118,18 @@ struct Effect
     bool operator==(const Effect &) const = default;
 };
 
+struct StemLevelPoint
+{
+    std::int64_t sample = 0;
+    double db = 0.0;
+
+    bool operator==(const StemLevelPoint &) const = default;
+};
+
+// Volume of each separated part along the clip, in samples of the original media (ADR 0016).
+// Empty map or missing part means 0 dB. Stored, but not heard yet.
+using StemLevels = std::map<std::string, std::vector<StemLevelPoint>>;
+
 struct Clip
 {
     Id id;
@@ -129,6 +146,8 @@ struct Clip
     double speed = 1.0;
     // How many semitones above the original the clip plays, for the same time. Stored, but not heard yet.
     int pitchSemitones = 0;
+    // Volume envelope per separated part in original samples. Preserved across trim, split, duplicate, speed and pitch.
+    StemLevels stemLevels{};
 
     bool operator==(const Clip &) const = default;
 };

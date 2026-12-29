@@ -415,6 +415,107 @@ TEST_CASE("An invalid clip pitch is refused and changes nothing", "[clip_pitch]"
              "OutOfRange", "commands[1].pitchSemitones");
 }
 
+TEST_CASE("A clip keeps its own stem levels until a command asks for another", "[clip_stem_levels]")
+{
+    SongProject song;
+    song.edit(song.createClip(4, 1000, 96000));
+    CHECK_FALSE(song.clips().at(0).has("stemLevels"));
+
+    const auto setLevels = [&](Object levels) {
+        return Object{{"kind", "set_clip_stem_levels"}, {"clipId", song.clip}, {"stemLevels", std::move(levels)}};
+    };
+    const Object levels{{"drums", Array{Object{{"sample", 0}, {"db", 0}}, Object{{"sample", 96000}, {"db", -120}}}},
+                        {"vocals", Array{Object{{"sample", 48000}, {"db", -6.5}}}}};
+    song.edit(setLevels(levels));
+    CHECK(encode(song.clips().at(0)["stemLevels"]) == encode(levels));
+
+    // Repeating the same value leaves revision unchanged.
+    const auto revision = song.bus->revision();
+    success(*song.bus, execute(setLevels(levels)));
+    CHECK(song.bus->revision() == revision);
+
+    // Other clip edits keep stemLevels on the clip, its copy and both split parts.
+    song.edit({{"kind", "set_project_tempo"}, {"bpm", 90}});
+    song.edit({{"kind", "move_clip"}, {"clipId", song.clip}, {"targetTrackId", song.track}, {"startBeat", 8}});
+    song.edit({{"kind", "trim_clip"},
+               {"clipId", song.clip},
+               {"startBeat", 8},
+               {"sourceOffsetSamples", 2000},
+               {"lengthSamples", 64000}});
+    song.edit({{"kind", "set_clip_speed"}, {"clipId", song.clip}, {"speed", 1.25}});
+    song.edit({{"kind", "set_clip_pitch"}, {"clipId", song.clip}, {"pitchSemitones", -1}});
+    song.edit({{"kind", "duplicate_clip"}, {"clipId", song.clip}, {"newClipId", generateId()}, {"startBeat", 32}});
+    song.edit({{"kind", "split_clip"}, {"clipId", song.clip}, {"rightClipId", generateId()}, {"splitBeat", 9}});
+    auto expected = song.clips();
+    REQUIRE(expected.size() == 3);
+    for (const auto &clip : expected)
+        CHECK(encode(clip["stemLevels"]) == encode(levels));
+
+    // Empty object removes the field from the clip and repeating it creates no undo step.
+    song.edit(setLevels({}));
+    const auto cleared = std::ranges::find(expected, song.clip, [](const Json &clip) { return clip["id"].str(); });
+    REQUIRE(cleared != expected.end());
+    auto clip = cleared->object();
+    clip.erase("stemLevels");
+    *cleared = clip;
+    CHECK(encode(song.clips()) == encode(expected));
+    const auto clearedRevision = song.bus->revision();
+    success(*song.bus, execute(setLevels({})));
+    CHECK(song.bus->revision() == clearedRevision);
+}
+
+TEST_CASE("Invalid clip stem levels are refused and change nothing", "[clip_stem_levels]")
+{
+    SongProject song;
+    song.edit(song.createClip(0, 0, 96000));
+    const auto setLevels = [&](const Id &clip, Object levels) {
+        return Object{{"kind", "set_clip_stem_levels"}, {"clipId", clip}, {"stemLevels", std::move(levels)}};
+    };
+    const auto point = [](Json sample, Json db) {
+        return Object{{"sample", std::move(sample)}, {"db", std::move(db)}};
+    };
+
+    rejected(*song.bus, execute(setLevels(song.clip, {{"guitar", Array{point(0, -6)}}})), "UnknownField",
+             "command.stemLevels.guitar");
+    rejected(*song.bus,
+             execute(setLevels(song.clip, {{"drums", Array{Object{{"sample", 0}, {"db", -6}, {"beat", 1}}}}})),
+             "UnknownField", "command.stemLevels.drums[0].beat");
+    rejected(*song.bus, execute(setLevels(song.clip, {{"drums", Array{point(-1, 0)}}})), "OutOfRange",
+             "command.stemLevels.drums[0].sample");
+    rejected(*song.bus, execute(setLevels(song.clip, {{"drums", Array{point(1.5, 0)}}})), "WrongType",
+             "command.stemLevels.drums[0].sample");
+    for (const double db : {-121.0, 13.0})
+        rejected(*song.bus, execute(setLevels(song.clip, {{"drums", Array{point(0, db)}}})), "OutOfRange",
+                 "command.stemLevels.drums[0].db");
+    rejected(*song.bus, execute(setLevels(song.clip, {{"drums", Array{Object{{"sample", 0}}}}})), "MissingField",
+             "command.stemLevels.drums[0].db");
+    rejected(*song.bus, execute(setLevels(song.clip, {{"drums", Array{Object{{"db", 0}}}}})), "MissingField",
+             "command.stemLevels.drums[0].sample");
+    rejected(*song.bus, execute({{"kind", "set_clip_stem_levels"}, {"clipId", song.clip}}), "MissingField",
+             "command.stemLevels");
+
+    // Model-level rejections: past media end, out of order, duplicate, unknown clip and too many points.
+    rejected(*song.bus, execute(setLevels(song.clip, {{"drums", Array{point(10'000'001, 0)}}})), "OutOfRange",
+             "command");
+    rejected(*song.bus, execute(setLevels(song.clip, {{"drums", Array{point(2000, -6), point(1000, 0)}}})),
+             "InvalidValue", "command");
+    rejected(*song.bus, execute(setLevels(song.clip, {{"drums", Array{point(1000, 0), point(1000, -6)}}})),
+             "InvalidValue", "command");
+    Array tooMany;
+    for (std::size_t i = 0; i <= kMaxStemLevelPointsPerStem; ++i)
+        tooMany.push_back(point(static_cast<double>(i), 0));
+    rejected(*song.bus, execute(setLevels(song.clip, {{"bass", std::move(tooMany)}})), "OutOfRange", "command");
+    rejected(*song.bus, execute(setLevels(generateId(), {{"drums", Array{point(0, -6)}}})), "NotFound", "command");
+
+    // One wrong command takes back the whole group.
+    rejected(*song.bus,
+             encode(Object{{"op", "executeGroup"},
+                           {"label", "Stems"},
+                           {"commands", Array{setLevels(song.clip, {{"drums", Array{point(0, -6)}}}),
+                                              setLevels(song.clip, {{"guitar", Array{point(0, -6)}}})}}}),
+             "UnknownField", "commands[1].stemLevels.guitar");
+}
+
 // What a clip plays: `count` frames of the song at that speed, from frame `from`, starting on output sample `at`.
 // stretchWav() puts source frame n on the frame nearest to n / speed, and the engine starts a clip on the nearest
 // sample. The parts of a clip sound like the whole when these pieces continue each other.
@@ -1013,6 +1114,10 @@ TEST_CASE("Every wire edit matches the typed edit, including undo and redo")
         {SetClipFadesCommand{clip, 0.1, 0.3}, {{"clipId", clip}, {"fadeInBeats", 0.1}, {"fadeOutBeats", 0.3}}},
         {SetClipSpeedCommand{clip, 1.25}, {{"clipId", clip}, {"speed", 1.25}}},
         {SetClipPitchCommand{clip, -2}, {{"clipId", clip}, {"pitchSemitones", -2}}},
+        {SetClipStemLevelsCommand{clip, {{"drums", {{0, 0}, {96000, -120}}}}},
+         {{"clipId", clip},
+          {"stemLevels",
+           Object{{"drums", Array{Object{{"sample", 0}, {"db", 0}}, Object{{"sample", 96000}, {"db", -120}}}}}}}},
         {DuplicateClipCommand{clip, copy, 9, a},
          {{"clipId", clip}, {"newClipId", copy}, {"startBeat", 9}, {"targetTrackId", a}}},
         {DuplicateClipCommand{clip, sameTrackCopy, 12},
