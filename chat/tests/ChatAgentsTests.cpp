@@ -570,3 +570,144 @@ TEST_CASE_METHOD(Talk, "A new conversation gets no note about what another one h
     CHECK(agent.starts.size() == 2);
     CHECK(agent.texts.back() == "Outro pedido");
 }
+
+// Acceptance tests for configurable AI accounts (#574, PR 2, RF-11, RNF-09).
+
+TEST_CASE("Default account keeps empty configDir so startup CLAUDE_CONFIG_DIR is inherited unchanged",
+          "[chat_agents][accounts]")
+{
+    Talk talk{Preferences{}};
+    REQUIRE(talk.client.state().accounts.size() == 2);
+    CHECK(talk.client.state().accounts[0].id == chat::kDefaultClaudeAccountId);
+    CHECK(talk.client.state().accounts[0].folder.empty());
+    CHECK(talk.client.state().accounts[0].isDefault);
+    CHECK(talk.client.state().accounts[1].id == chat::kDefaultCodexAccountId);
+    CHECK(talk.client.state().accounts[1].isDefault);
+    for (const auto &question : talk.agent.questions)
+        CHECK(question.configDir.empty());
+
+    REQUIRE_FALSE(talk.client.chooseAgent(claude));
+    CHECK(talk.client.state().activeAccountId == chat::kDefaultClaudeAccountId);
+    talk.ask("Oi");
+    REQUIRE(talk.agent.starts.size() == 1);
+    CHECK(talk.agent.starts[0].configDir.empty());
+}
+
+TEST_CASE_METHOD(Talk, "Managing AI accounts validates rules and never deletes the folder from disk",
+                 "[chat_agents][accounts]")
+{
+    const std::string workFolder = "C:\\fake-accounts\\claude-work";
+    const std::string altFolder = "C:\\fake-accounts\\claude-alt";
+
+    // Refusals on add.
+    CHECK(client.addAccount(claude, "   ", "#3b82f6", workFolder).has_value());
+    CHECK(client.addAccount(claude, "Trabalho", "azul", workFolder).has_value());
+    CHECK(client.addAccount(claude, "Trabalho", "#123", workFolder).has_value());
+    CHECK(client.addAccount(claude, "Trabalho", "#3b82f6", "pasta/relativa").has_value());
+    CHECK(client.addAccount(claude, "Trabalho", "#3b82f6", "").has_value());
+
+    // Valid add does not switch the active account automatically.
+    REQUIRE_FALSE(client.addAccount(claude, "Trabalho", "#3B82F6", workFolder));
+    const auto afterAdd = client.state();
+    REQUIRE(afterAdd.accounts.size() == 3);
+    const auto workId = afterAdd.accounts[2].id;
+    CHECK(afterAdd.accounts[2].color == "#3b82f6");
+    CHECK(afterAdd.activeAccountId == chat::kDefaultClaudeAccountId);
+
+    // Duplicate folder for the same program is refused; same folder for the other program is allowed.
+    CHECK(client.addAccount(claude, "Duplicada", "#ef4444", workFolder).has_value());
+    REQUIRE_FALSE(client.addAccount(codex, "Codex Extra", "#a855f7", workFolder));
+
+    // Refusals on default account.
+    CHECK(client.removeAccount(chat::kDefaultClaudeAccountId).has_value());
+    CHECK(client.updateAccount(chat::kDefaultClaudeAccountId, {.folder = altFolder}).has_value());
+    CHECK(client.updateAccount(chat::kDefaultClaudeAccountId, {.enabled = false}).has_value());
+
+    // Edit non-active custom account and disable it; choosing a disabled account is refused.
+    REQUIRE_FALSE(client.updateAccount(workId, {.name = "Estúdio", .color = "#22c55e", .enabled = false}));
+    CHECK(client.chooseAccount(workId).has_value());
+    REQUIRE_FALSE(client.updateAccount(workId, {.enabled = true}));
+
+    // Choose work account; then editing its folder, disabling it, or removing it are all refused.
+    REQUIRE_FALSE(client.chooseAccount(workId));
+    CHECK(client.state().activeAccountId == workId);
+    CHECK(client.updateAccount(workId, {.folder = altFolder}).has_value());
+    CHECK(client.updateAccount(workId, {.enabled = false}).has_value());
+    CHECK(client.removeAccount(workId).has_value());
+
+    // Switching program via chooseAgent picks the last-used account of that program (or default).
+    REQUIRE_FALSE(client.chooseAgent(codex));
+    CHECK(client.state().activeAccountId == chat::kDefaultCodexAccountId);
+    REQUIRE_FALSE(client.chooseAgent(claude));
+    CHECK(client.state().activeAccountId == workId);
+
+    // Switching away allows editing folder and removing from the list.
+    REQUIRE_FALSE(client.chooseAccount(chat::kDefaultClaudeAccountId));
+    REQUIRE_FALSE(client.updateAccount(workId, {.folder = altFolder}));
+    REQUIRE_FALSE(client.removeAccount(workId));
+    const auto finalAccounts = client.state().accounts;
+    CHECK(std::ranges::none_of(finalAccounts, [&](const auto &acc) { return acc.id == workId; }));
+}
+
+TEST_CASE_METHOD(Talk, "Switching accounts stops an in-flight request, clears stale quota error, and hides the folder",
+                 "[chat_agents][accounts]")
+{
+    const std::string secretFolder = "C:\\Users\\pessoa\\pasta-privada-conta-2";
+    REQUIRE_FALSE(client.addAccount(claude, "Trabalho", "#3b82f6", secretFolder));
+    const auto workId = client.state().accounts.back().id;
+    agent.settle();
+
+    // Start a request on default account and leave it in flight.
+    REQUIRE_FALSE(client.send({chat::Words{"Reorganiza a fila"}}));
+    agent.settle();
+    REQUIRE(client.state().turns.back().state == State::Working);
+
+    // Simulate quota error stopping automatic mode.
+    REQUIRE_FALSE(client.setAutoMode(true));
+    client.agentSaid(agent::Failed{errorOf(Code::UsageLimitReached)});
+    agent.settle();
+    REQUIRE_FALSE(client.state().autoMode.on);
+    REQUIRE(client.state().autoMode.problem.has_value());
+
+    // Switch live to the second account:
+    // - in-flight request and conversation are dropped cleanly (project untouched);
+    // - auto mode stays OFF (does not spend new account quota), stale quota problem is cleared;
+    // - next request opens with the new account's folder, never leaking the path to the AI or UI texts.
+    REQUIRE_FALSE(client.chooseAccount(workId));
+    const auto afterSwitch = client.state();
+    CHECK(afterSwitch.activeAccountId == workId);
+    CHECK(afterSwitch.turns.empty());
+    CHECK_FALSE(afterSwitch.autoMode.on);
+    CHECK_FALSE(afterSwitch.autoMode.problem.has_value());
+    CHECK_FALSE(afterSwitch.warning.has_value());
+
+    ask("Continua com a outra conta");
+    REQUIRE(agent.starts.back().configDir == secretFolder);
+    for (const auto &text : agent.texts)
+        CHECK(text.find(secretFolder) == std::string::npos);
+    for (const auto &turn : client.state().turns)
+    {
+        CHECK(turn.answer.find(secretFolder) == std::string::npos);
+        if (turn.problem)
+        {
+            CHECK(turn.problem->text.find(secretFolder) == std::string::npos);
+            CHECK(turn.problem->hint.find(secretFolder) == std::string::npos);
+        }
+    }
+}
+
+TEST_CASE_METHOD(Talk, "Switching accounts while auto mode is active keeps auto mode on and checks the new account",
+                 "[chat_agents][accounts]")
+{
+    const std::string workFolder = "C:\\fake-accounts\\claude-work";
+    REQUIRE_FALSE(client.addAccount(claude, "Trabalho", "#3b82f6", workFolder));
+    const auto workId = client.state().accounts.back().id;
+    agent.settle();
+
+    REQUIRE_FALSE(client.setAutoMode(true));
+    REQUIRE(client.state().autoMode.on);
+
+    REQUIRE_FALSE(client.chooseAccount(workId));
+    CHECK(client.state().autoMode.on);
+    CHECK(client.state().activeAccountId == workId);
+}
