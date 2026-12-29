@@ -309,8 +309,8 @@
 .room .suggested { display: inline-flex; align-items: baseline; gap: var(--space-xs); font-weight: var(--weight-strong); }
 .room small.suggested svg { flex: none; align-self: center; width: var(--space-lg); height: var(--space-lg); }
 /* Transition editor (Editor.tsx), following docs/design/transicao.html. */
-.room .editor { display: grid; gap: var(--space-sm); background: var(--surface-panel); border: 1px solid var(--border-divider); }
-.room .editor-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-sm); flex-wrap: wrap; }
+.room .editor { display: grid; gap: var(--space-sm); background: var(--surface-panel); border: 1px solid var(--border-divider); padding: var(--space-lg); border-radius: var(--radius-medium); }
+.room .editor-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-sm); flex-wrap: wrap; min-height: var(--height-control); }
 .room .editor-head .title { min-width: 0; overflow-wrap: anywhere; }
 .room .editor svg.suggested { flex: none; }
 .room .editor .waits { flex: none; }
@@ -319,42 +319,41 @@
   background: var(--surface-base);
   border-radius: var(--radius-small);
   overflow: hidden;
-  --lane: 110px;
 }
-.room .chart.mashup-chart { min-height: calc(2 * var(--lane) + 29px); display: flex; align-items: center; justify-content: center; }
+.room .chart.mashup-chart { min-height: calc(2 * (var(--height-track) + var(--space-xl)) + var(--space-xl) + var(--space-xs)); display: flex; align-items: center; justify-content: center; }
 .room .mashup-visual { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: var(--space-md); padding: var(--space-md); color: var(--text-secondary); font-size: var(--size-small); }
-.room .ruler { height: 29px; position: relative; color: var(--text-secondary); font: 13px var(--font-number); }
-.room .ruler span { position: absolute; top: 7px; transform: translateX(-50%); }
+.room .ruler { height: calc(var(--space-xl) + var(--space-xs)); position: relative; color: var(--text-secondary); font: var(--size-small) var(--font-number); }
+.room .ruler span { position: absolute; top: var(--space-xs); transform: translateX(-50%); }
 .room .window, .room .cut-line { position: absolute; inset-block: 0; pointer-events: none; }
 .room .window { background: var(--surface-raised); border-inline: 1px solid var(--action); }
 .room .cut-line { left: 50%; border-left: 2px solid var(--action); }
-.room .lane { height: var(--lane); position: relative; border-top: 1px solid var(--border-divider); }
-.room .lane strong { position: absolute; z-index: 1; top: 2px; left: 8px; max-width: calc(100% - 16px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; background: var(--surface-base); padding: 0 5px; border-radius: 3px; font-size: var(--size-small); }
+.room .lane { height: calc(var(--height-track) + var(--space-xl)); position: relative; border-top: 1px solid var(--border-divider); }
+.room .lane strong { position: absolute; z-index: 1; top: 2px; left: var(--space-sm); max-width: calc(100% - var(--space-lg)); overflow-wrap: anywhere; background: var(--surface-base); padding: 0 var(--space-xs); border-radius: var(--radius-small); font-size: var(--size-small); }
 .room .lane svg { display: block; width: 100%; height: 100%; }
 .room .chart-legend { display: flex; flex-wrap: wrap; gap: var(--space-lg); font-size: var(--size-small); font-weight: var(--weight-strong); }
-.room .chart-legend span { display: inline-flex; align-items: center; gap: 6px; }
-.room .chart-legend span::before { content: ""; display: inline-block; width: 20px; border-top: 3px solid; }
+.room .chart-legend span { display: inline-flex; align-items: center; gap: var(--space-xs); }
+.room .chart-legend span::before { content: ""; display: inline-block; width: calc(var(--space-lg) + var(--space-xs)); border-top: calc(var(--space-xs) - 1px) solid; }
 .room .legend-volume { color: var(--track-mint); }
 .room .legend-bass { color: var(--track-peach); }
 .room .legend-bass::before { border-top-style: dashed; }
-.room .editor-settings { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); column-gap: 32px; align-items: start; }
+.room .editor-settings { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); column-gap: calc(var(--space-xl) + var(--space-sm)); align-items: start; }
 .room .setting {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr);
-  gap: 6px 12px;
+  gap: var(--space-xs) var(--space-md);
   align-items: center;
   border-bottom: 1px solid var(--border-divider);
-  padding: 12px 0;
+  padding: var(--space-md) 0;
   min-width: 0;
 }
 .room .setting label { color: var(--text-primary); font-weight: var(--weight-strong); min-width: 0; }
 .room .setting label small { display: block; font-weight: normal; }
-.room .setting select { width: 100%; min-width: 0; min-height: 36px; }
+.room .setting select { width: 100%; min-width: 0; min-height: var(--height-control); }
 .room .setting select:disabled { background: var(--surface-base); color: var(--text-secondary); cursor: default; }
 .room .editor-note { grid-column: 1 / -1; color: var(--warning); line-height: 1.35; }
-.room .editor-footer { display: flex; align-items: center; justify-content: flex-end; gap: 12px; flex-wrap: wrap; padding-top: 6px; }
+.room .editor-footer { display: flex; align-items: center; justify-content: flex-end; gap: var(--space-md); flex-wrap: wrap; padding-top: var(--space-xs); }
 .room .editor-status { margin-right: auto; }
-.room .editor-footer button { min-width: 88px; min-height: 36px; }
+.room .editor-footer button { min-width: calc(var(--space-xl) * 3 + var(--space-lg)); min-height: var(--height-control); }
 .room .editor-footer .save-transition:enabled { background: var(--action); color: var(--text-on-action); border-color: var(--action); }
 .room .editor-footer .save-transition:disabled { background: var(--surface-base); color: var(--text-secondary); border-color: var(--border-divider); cursor: default; }
 .room .editor > .offer { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-sm); padding: var(--space-xs) var(--space-sm); border: 1px dashed var(--border-control); border-radius: var(--radius-small); color: var(--text-secondary); }
@@ -399,9 +398,10 @@
   .room .level > svg { display: block; flex: none; }
   .room .track { flex: 1; }
   .room .editor { padding: var(--space-md); }
-  .room .chart { --lane: 88px; }
+  .room .lane { height: var(--height-track); }
+  .room .chart.mashup-chart { min-height: calc(2 * var(--height-track) + var(--space-xl) + var(--space-xs)); }
   .room .editor-settings { grid-template-columns: 1fr; }
-  .room .setting { padding: 8px 0; }
+  .room .setting { padding: var(--space-sm) 0; }
   /* The answers share the line of the kind, and what is suggested goes under them. */
   .room .offer > :is(svg, .grow) { order: 1; }
   .room .offer .grow { min-width: 60%; }
@@ -412,6 +412,6 @@
 
 @container sala (max-width: 440px) {
   .room .setting { grid-template-columns: minmax(0, 1fr); }
-  .room .setting label small { display: inline; margin-left: 6px; }
-  .room .editor-footer { gap: 8px; }
+  .room .setting label small { display: inline; margin-left: var(--space-xs); }
+  .room .editor-footer { gap: var(--space-sm); }
 }

@@ -367,6 +367,9 @@ async function testOrderButton(expect: Expect) {
     expect(at.ariaLabel === orderButton && !at.innerText.trim(), `${when}, it is only a picture, always called "${orderButton}"`, at.ariaLabel)
     const wanted = JSON.stringify(waits ? { border: action, dots: action } : { border: clear, dots: '' })
     expect(JSON.stringify(look()) === wanted, `${when}, its border and its dot are ${wanted}`, look())
+    // Arriving by the keys shows the tip.
+    focusOn(page.field('Tipo')!)
+    press('Tab')
     arrive(at)
     const tip = () => page.place.querySelector<HTMLElement>('[role="tooltip"]')!
     const text = waits ? waitsTip : goesOnTip
@@ -375,9 +378,13 @@ async function testOrderButton(expect: Expect) {
   }
 
   const stops = [...page.editor()!.querySelectorAll<HTMLElement>('button, select')].filter(({ tabIndex }) => tabIndex >= 0)
-  expect(stops[0] === toggle() && stops[1] === page.field('Tipo') && stops[2] === page.field('Duração'),
-    'the order button comes right before Tipo and Duração', stops.map(({ ariaLabel, textContent, tagName }) => ariaLabel ?? textContent ?? tagName))
+  expect(stops[0] === toggle() && stops[1] === page.field('Tipo') && stops[2] === page.field('Duração') && stops.every(({ tabIndex }) => !tabIndex),
+    'the order button comes right before Tipo and Duração in tab order', stops.map(({ ariaLabel, textContent, tagName }) => ariaLabel ?? textContent ?? tagName))
   page.focused(page.field('Tipo'), 'Tipo', 'when the editor opens with the button')
+  const { paddingRight, paddingTop } = getComputedStyle(page.editor()!), { right, top } = box(page.editor()!)
+  const corner = { right: right - parseFloat(paddingRight), top: top + parseFloat(paddingTop) }
+  expect(Math.abs(box(toggle()!).right - corner.right) <= 2 && Math.abs(box(toggle()!).top - corner.top) <= 2,
+    'the button is in the top right corner', [box(toggle()!), corner])
 
   await shows(true, 'at first')
   const drawing = toggle()!.querySelector('svg')!.innerHTML
@@ -395,12 +402,15 @@ async function testOrderButton(expect: Expect) {
   await page.click(orderButton)
   page.asks([{ kind: 'setOrderWaits', on: true }], 'pressing it again')
   await shows(true, 'turned on again')
+  const height = box(page.editor()!).height
   page.close()
 
   const byHand = await start(expect, { automaticOrder: false })
   await byHand.open(lume.id)
   expect(!!byHand.editor() && !button(byHand.editor()!, orderButton), 'without the automatic order there is no such button',
     byHand.editor()?.innerText ?? 'no editor')
+  if (byHand.editor()) expect(Math.abs(box(byHand.editor()!).height - height) <= 1, `the button does not make the editor taller (${height} px)`,
+    box(byHand.editor()!).height)
   byHand.close()
 }
 

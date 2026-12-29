@@ -69,44 +69,57 @@ export async function testMashupBridge(expect: Expect) {
     screen.close()
   }
 
-  // 2. Editor: choosing Mashup and clicking Aplicar calls makeMashup with voice and base.
+  const selectType = (root: HTMLElement) => {
+    const label = [...root.querySelectorAll<HTMLLabelElement>('label')].find(el => el.firstChild?.textContent?.trim() === 'Tipo')
+    return label?.htmlFor ? root.querySelector<HTMLSelectElement>(`#${CSS.escape(label.htmlFor)}`) : null
+  }
+  const setSelectValue = (select: HTMLSelectElement, value: string) => {
+    const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!
+    flushSync(() => {
+      setter.call(select, value)
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+  }
+
+  // 2. Editor: choosing Mashup and clicking Salvar transição calls makeMashup with voice and base.
   {
     const screen = open({
       ...editing.state,
       editor: { ...editing.state.editor, suggestion: undefined, mashup: { voiceId: 'mare', reason: 'Mesmo ritmo e tom.' } },
     })
     await pass(20)
-    const mashupRadio = [...screen.place.querySelectorAll<HTMLElement>('.editor button[role="radio"]')]
-      .find(b => b.ariaLabel === 'Mashup')
-    expect(!!mashupRadio, 'editor offers Mashup radio choice', 'none')
-    if (mashupRadio) {
-      flushSync(() => mashupRadio.click())
+    const select = selectType(screen.place.querySelector('.editor')!)
+    const mashupOption = [...select?.options ?? []].find(opt => opt.value === 'mashup')
+    expect(!!select && !!mashupOption && !mashupOption.disabled, 'editor offers Mashup option in Tipo select', select?.outerHTML ?? 'none')
+    if (select && mashupOption) {
+      setSelectValue(select, 'mashup')
       await pass(20)
       screen.asked()
-      button(screen.place.querySelector('.editor')!, 'Aplicar')?.click()
+      button(screen.place.querySelector('.editor')!, 'Salvar transição')?.click()
       await pass(20)
       expect(JSON.stringify(screen.asked()) === JSON.stringify([{ type: 'makeMashup', voiceId: 'mare', baseId: 'brisa' }]),
-        'picking Mashup and clicking Aplicar calls makeMashup', screen.asked())
+        'picking Mashup and clicking Salvar transição calls makeMashup', screen.asked())
     }
     screen.close()
   }
 
-  // 3. Editor with active bridge: choosing a regular transition and clicking Aplicar calls applyTransition.
+  // 3. Editor with active bridge: choosing a regular transition and clicking Salvar transição calls applyTransition.
   {
     const screen = open({
       ...editing.state,
       editor: { ...editing.state.editor, suggestion: undefined, mashup: { voiceId: 'mare', bridgeId: 'm0' } },
     })
     await pass(20)
-    const radios = [...screen.place.querySelectorAll<HTMLElement>('.editor button[role="radio"]')]
-    const mashupRadio = radios.find(b => b.ariaLabel === 'Mashup')
-    const bassRadio = radios.find(b => b.ariaLabel === 'Troca de graves')
-    expect(mashupRadio?.getAttribute('aria-checked') === 'true', 'with active bridge, Mashup starts checked', mashupRadio?.getAttribute('aria-checked'))
-    if (bassRadio) {
-      flushSync(() => bassRadio.click())
+    const editorEl = screen.place.querySelector<HTMLElement>('.editor')!
+    const select = selectType(editorEl)
+    expect(select?.value === 'mashup', 'with active bridge, Mashup starts selected', select?.value)
+    expect(!!button(editorEl, 'Salvar transição')?.hasAttribute('disabled'),
+      'with active bridge unchanged, Salvar transição starts disabled', button(editorEl, 'Salvar transição')?.outerHTML)
+    if (select) {
+      setSelectValue(select, 'bassSwap')
       await pass(20)
       screen.asked()
-      button(screen.place.querySelector('.editor')!, 'Aplicar')?.click()
+      button(editorEl, 'Salvar transição')?.click()
       await pass(20)
       expect(JSON.stringify(screen.asked()) === JSON.stringify([
         { type: 'applyTransition', songId: 'brisa', transition: { type: 'bassSwap', beats: 16 } },

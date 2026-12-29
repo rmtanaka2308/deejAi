@@ -374,7 +374,7 @@ export function Editor({ editor, song, automaticOrder, readSpectrum, act, say }:
     </div>
 
     <div className="editor-footer">
-      <small role="status" className="editor-status">{statusText}</small>
+      <small className="editor-status">{statusText}</small>
       <button type="button" onClick={() => act({ type: 'cancelTransition' })}>Fechar</button>
       <button type="button" className="save-transition" aria-label="Salvar transição"
         disabled={!canSave} aria-disabled={!canSave || undefined}
