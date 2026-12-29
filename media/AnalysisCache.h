@@ -17,13 +17,14 @@ struct CacheVersion
 };
 
 CacheVersion currentCacheVersion();
+CacheVersion preHarmonyVersion();
 
 // Exposed so tests can write well-formed files with an old version or impossible values.
 std::string encodeAnalysis(const AudioAnalysis &analysis, const CacheVersion &version);
 
 // Empty when there is no entry for this audio, or when the entry is damaged, outdated or impossible. Never throws.
 std::optional<AudioAnalysis> loadAnalysis(const std::filesystem::path &directory, const std::string &audioSha256,
-                                          int sampleRate, std::int64_t durationSamples);
+                                          int sampleRate, std::int64_t durationSamples, bool *needsHarmony = nullptr);
 
 // Creates the folder if needed and replaces the entry at once, so a reader never sees half a file. Returns false when
 // it could not be saved. Polls the cancellation once, right before publishing, and throws only what that poll throws.

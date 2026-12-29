@@ -117,19 +117,28 @@ AnalyzeResult analyze(const AnalyzeOptions &options)
     control.throwIfCancelled();
 
     const auto found = readSong(options.wavPath, false, step(control, 0, 0.05));
-    if (auto analysis = detail::loadAnalysis(options.cacheDirectory, found.sha256, found.sampleRate, found.frames))
+    bool needsHarmony = false;
+    auto previous = detail::loadAnalysis(options.cacheDirectory, found.sha256, found.sampleRate, found.frames,
+                                         &needsHarmony);
+    if (previous && !needsHarmony)
     {
         control.throwIfCancelled();
         reportDone(control);
-        return {AnalyzeStatus::Ok, std::move(analysis), {}, true};
+        return {AnalyzeStatus::Ok, std::move(previous), {}, true};
     }
 
     // The file may have changed since the first reading, so from here on only the hash of this one counts.
     const auto song = readSong(options.wavPath, true, step(control, 0.05, 0.1));
     AudioAnalysis analysis{song.sha256, song.sampleRate, song.frames, {}, {}, {}, song.loudness};
-    analysis.beats = analyzeBeats(song.mono, song.sampleRate, options.modelPath, step(control, 0.1, 0.95));
-    analysis.keyEnergy = analyzeKeyEnergy(song.mono, song.sampleRate, step(control, 0.95, 0.99));
-    analysis.grid = buildBeatGrid(analysis.beats, analysis.keyEnergy.energy, song.frames, song.sampleRate);
+    if (previous && previous->audioSha256 == song.sha256)
+        analysis = std::move(*previous);
+    else
+    {
+        analysis.beats = analyzeBeats(song.mono, song.sampleRate, options.modelPath, step(control, 0.1, 0.90));
+        analysis.keyEnergy = analyzeKeyEnergy(song.mono, song.sampleRate, step(control, 0.90, 0.95));
+        analysis.grid = buildBeatGrid(analysis.beats, analysis.keyEnergy.energy, song.frames, song.sampleRate);
+    }
+    analysis.harmony = analyzeChords(song.mono, song.sampleRate, analysis.beats.downbeats, step(control, 0.95, 0.99));
 
     const bool cached = detail::saveAnalysis(options.cacheDirectory, analysis, control);
     reportDone(control);
