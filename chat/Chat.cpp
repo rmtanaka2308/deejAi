@@ -760,6 +760,10 @@ void Chat::setAskFirst(bool on)
     if (std::exchange(impl_->preferences.askFirst, on) != on)
         impl_->keep();
 }
+std::optional<CommandError> Chat::setAutoMode(bool)
+{
+    return CommandError{ErrorCode::InternalError, "Modo automático ainda não implementado."};
+}
 
 std::optional<CommandError> Chat::send(const std::vector<Piece> &request)
 {

@@ -89,7 +89,7 @@ struct Desk
     std::unique_ptr<JobManager> jobs;
     std::unique_ptr<room::Room> room;
 
-    Desk()
+    explicit Desk(room::Ordering ordering = {})
     {
         JobManager::Options options;
         options.prepare = [this](const JobRequest &request, const CommandBus &) {
@@ -107,7 +107,7 @@ struct Desk
             bus, *jobs, clock, analyses, [] {}, [] {},
             room::Rhythm{[this](const Id &media) { return analyses.whole(media); },
                          [](const Id &, double) { return true; }},
-            room::Ordering{}, std::nullopt,
+            std::move(ordering), std::nullopt,
             room::MashupTools{[this](const StemJob &wanted) { return stemsOf(wanted.mediaId); }, folder,
                               [this](const media::MashupOptions &mashup) { return build(mashup); }});
     }

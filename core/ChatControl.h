@@ -193,6 +193,8 @@ struct Turn
     };
     Id id;
     std::vector<Piece> request;
+    // Started by automatic mode rather than written by the person.
+    bool automatic = false;
     State state = State::Working;
     // What the AI wrote so far. Text only, never HTML.
     std::string answer;
@@ -223,6 +225,18 @@ struct Turn
     bool operator==(const Turn &) const = default;
 };
 
+// Automatic DJ mode (RF-10, RF-31, RF-39, RF-40): the connected AI watches the queue and adjusts order, transitions
+// and neighbor mashups on its own, using the person's quota.
+struct AutoMode
+{
+    bool on = false;
+    // Why it is temporarily waiting (e.g. round cap) while staying on.
+    std::optional<std::string> waiting{};
+    // Why it could not turn on or stopped by itself (no AI connected, quota limit, error).
+    std::optional<Problem> problem{};
+    bool operator==(const AutoMode &) const = default;
+};
+
 struct State
 {
     // In the order to show, always the same.
@@ -231,6 +245,7 @@ struct State
     std::optional<Agent> agent{};
     // Each request waits for the person before it changes the project.
     bool askFirst = false;
+    AutoMode autoMode{};
     // Why send() is refused now. Absent when it can happen.
     std::optional<std::string> blocked{};
     // The limit of the plan is close to its end.
@@ -268,6 +283,8 @@ class Control
     virtual void checkAgents() = 0;
     // Counts from the next request on.
     virtual void setAskFirst(bool on) = 0;
+    // Turns automatic DJ mode on or off. Starts off.
+    virtual std::optional<CommandError> setAutoMode(bool on) = 0;
 
     // One request at a time. One in Conflict does not count: it becomes Declined.
     virtual std::optional<CommandError> send(const std::vector<Piece> &request) = 0;
