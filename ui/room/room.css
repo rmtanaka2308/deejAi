@@ -6,6 +6,8 @@
   flex-direction: column;
   /* The chat may be beside it, so what is inside follows its width and not the one of the window. */
   container: sala / inline-size;
+  /* What is only for screen readers (.spoken) stays in here, or it would make the whole window scroll. */
+  position: relative;
   flex: 1;
   height: 100dvh;
   overflow: auto;

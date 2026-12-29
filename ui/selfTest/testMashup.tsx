@@ -1,8 +1,10 @@
 // Choosing the two songs of a mashup in a real page (#484): what the lists do, where the focus goes, what the keys do and
 // whether it fits in a narrow window. Part of testScreen.tsx.
+import { chatScenes } from '../chat/scenes'
 import { scenes } from '../room/scenes'
 import type { RoomAction, RoomState } from '../room/state'
 import { button, motion, open, openIn, pass, type Expect } from './openRoom'
+import { openChat } from './testChat'
 import { enter, focusOn, press } from './testScreen'
 
 const { mashup, ...calm } = scenes.mashup.state
@@ -95,5 +97,14 @@ export async function testMashup(expect: Expect) {
       expect(!over.length, `in a window of ${width} px, nothing in ${what} leaves its own panel or card`, over.map(({ outerHTML }) => outerHTML.slice(0, 90)))
       close()
     }
+
+  // As in the app, with the AI: the line of the automatic mode is over the choice, as it is over the queue.
+  const app = openChat({ ...chatScenes.done.chat, autoMode: { on: true } }, scenes.mashup.state)
+  const line = app.place.querySelector('.auto-mode')!, [toggle, words] = [...line.children].map(part => part.getBoundingClientRect().height)
+  const tall = Math.round(line.getBoundingClientRect().height)
+  expect(tall <= toggle + words + 16, 'over the choice, the line of the automatic mode is only as tall as what it says', tall + ' px')
+  const { scrollHeight, clientHeight } = app.place
+  expect(scrollHeight <= clientHeight, 'only the Sala scrolls, and not the whole window', `${scrollHeight} px in ${clientHeight}`)
+  app.close()
   motion()
 }
