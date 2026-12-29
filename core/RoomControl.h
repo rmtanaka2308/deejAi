@@ -292,6 +292,15 @@ enum class SongChange
     Transition,
 };
 
+// Optional transition type and duration chosen for an immediate change of songs (RF-10, RF-30, RF-39).
+struct ImmediateTransition
+{
+    TransitionType type = TransitionType::Crossfade;
+    // Absent picks the usual duration that fits from now. Must be absent or 0 for a Cut.
+    std::optional<double> beats{};
+    bool operator==(const ImmediateTransition &) const = default;
+};
+
 // What the page can ask of the Sala (RF-30). Undo and redo go through the bus. Message thread only.
 class Control
 {
@@ -310,13 +319,15 @@ class Control
     virtual std::optional<CommandError> play() = 0;
     virtual std::optional<CommandError> pause() = 0;
     // Changes to the next song. With the sound paused, it comes back.
-    virtual std::optional<CommandError> next(SongChange change = SongChange::Transition) = 0;
+    virtual std::optional<CommandError> next(SongChange change = SongChange::Transition,
+                                             const std::optional<ImmediateTransition> &transition = std::nullopt) = 0;
     // Back to the start of a song, playing or paused: of the one that leaves during a change, of the one that plays
     // after its first 3 s, and before that of the one that played before it. The first song only goes back to its own
     // start. It is not an edit, so the queue, undo and redo stay as they are.
     virtual std::optional<CommandError> previous() = 0;
     // The same with any song of the queue. It goes to the front, and the ones that were before it come right after.
-    virtual std::optional<CommandError> playSong(const Id &song, SongChange change) = 0;
+    virtual std::optional<CommandError> playSong(
+        const Id &song, SongChange change, const std::optional<ImmediateTransition> &transition = std::nullopt) = 0;
     // Without `after`, the song becomes the next one.
     virtual std::optional<CommandError> move(const Id &song, const std::optional<Id> &after) = 0;
     // A song of State::played goes back to the queue, in one step of undo: right after another one or, without it, at

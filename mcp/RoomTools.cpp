@@ -121,9 +121,34 @@ std::optional<Id> optionalIdIn(const Json &arguments, const char *field)
 {
     return arguments.has(field) ? std::optional(idIn(arguments, field)) : std::nullopt;
 }
-SongChange changeIn(const Json &arguments)
+struct ParsedChange
 {
-    return arguments.has("change") && arguments["change"].str() == "cut" ? SongChange::Cut : SongChange::Transition;
+    SongChange change = SongChange::Transition;
+    std::optional<room::ImmediateTransition> transition{};
+    std::optional<std::string> error{};
+};
+ParsedChange parseChange(const Json &arguments)
+{
+    const bool hasChange = arguments.has("change");
+    auto change = hasChange && arguments["change"].str() == "cut" ? SongChange::Cut : SongChange::Transition;
+    if (arguments.has("beats") && !arguments.has("type"))
+        return {change, std::nullopt, "Informe o tipo da transição (type) junto com beats."};
+    if (!arguments.has("type"))
+        return {change, std::nullopt, std::nullopt};
+    const auto found =
+        std::ranges::find(kTypes, arguments["type"].str(), &std::pair<TransitionType, std::string>::second);
+    if (found == kTypes.end())
+        return {change, std::nullopt, "Tipo de transição inválido."};
+    const bool isCut = found->first == TransitionType::Cut;
+    if (hasChange && (change == SongChange::Cut) != isCut)
+        return {change, std::nullopt,
+                isCut ? "change pede transição, mas type pede corte seco (cut)."
+                      : "change pede corte seco (cut), mas type pede transição."};
+    if (!hasChange)
+        change = isCut ? SongChange::Cut : SongChange::Transition;
+    const std::optional<double> beats =
+        arguments.has("beats") ? std::optional(arguments["beats"].number()) : std::nullopt;
+    return {change, room::ImmediateTransition{found->first, beats}, std::nullopt};
 }
 
 const MediaItem *findMedia(const ProjectSnapshot &project, const Id &id)
@@ -162,6 +187,8 @@ struct RoomTools::Impl
         Object names{};
         // For automatic mode: queued neighbor mashup pair (voiceId, baseId).
         std::optional<std::pair<Id, Id>> mashupPair{};
+        // Validated before DraftSession commits so a refusal leaves queue, sound, and undo untouched.
+        std::optional<room::Room::ImmediateCheck> check{};
     };
     // One thing for `undo` to take back. Playing a song is both an edit and an action. The draft has no step for a song
     // that already was in its place.
@@ -177,6 +204,9 @@ struct RoomTools::Impl
     std::vector<Action> actions{};
     std::size_t turns = 0;
     std::vector<Step> done{}, undone{};
+    // Held here and passed as weak_ptr to Room so Room and RoomTools can be destroyed in either order.
+    std::shared_ptr<std::vector<room::Room::ImmediateCheck>> checks =
+        std::make_shared<std::vector<room::Room::ImmediateCheck>>();
 
     bool isLockedPairMember(const Id &song) const
     {
@@ -204,11 +234,19 @@ struct RoomTools::Impl
         return std::ranges::any_of(restrictions.lockedPairs, [&](const auto &pair) { return pair.second == *before; });
     }
 
+    void syncChecks() const
+    {
+        checks->clear();
+        for (const auto &action : actions)
+            if (action.check)
+                checks->push_back(*action.check);
+    }
     void forget()
     {
         actions.clear();
         done.clear();
         undone.clear();
+        syncChecks();
     }
     void keep(Step step)
     {
@@ -382,6 +420,7 @@ struct RoomTools::Impl
             std::erase_if(actions, [&](const Action &other) { return other.turn == action->turn; });
         undone.push_back(std::move(done.back()));
         done.pop_back();
+        syncChecks();
         return answer(queueOf(draft));
     }
     ToolResult redo(Draft &draft)
@@ -394,12 +433,18 @@ struct RoomTools::Impl
             actions.insert(std::ranges::upper_bound(actions, action->turn, {}, &Action::turn), *action);
         done.push_back(std::move(undone.back()));
         undone.pop_back();
+        syncChecks();
         return answer(queueOf(draft));
     }
 
-    Action &wait(std::string text, std::function<std::optional<CommandError>(bool)> run, std::optional<Id> song = {})
+    Action &wait(std::string text, std::function<std::optional<CommandError>(bool)> run, std::optional<Id> song = {},
+                 std::optional<room::Room::ImmediateCheck> check = {})
     {
-        return actions.emplace_back(Action{turns++, std::move(text), std::move(run), std::move(song)});
+        auto &action = actions.emplace_back(
+            Action{turns++, std::move(text), std::move(run), std::move(song), Action::Mashup::None, {}, {},
+                   std::move(check)});
+        syncChecks();
+        return action;
     }
     static ToolResult waiting(Object about = {})
     {
@@ -408,7 +453,8 @@ struct RoomTools::Impl
     }
 
     // The song also goes to the front in the draft, so that the person sees it there and undoes it with the rest.
-    ToolResult playSong(Draft &draft, const Id &song, SongChange change)
+    ToolResult playSong(Draft &draft, const Id &song, SongChange change,
+                        const std::optional<room::ImmediateTransition> &transition)
     {
         const auto project = draft.snapshot();
         const auto entry = std::ranges::find(project.queue, song, &QueueEntry::id);
@@ -418,6 +464,14 @@ struct RoomTools::Impl
         const auto end = held.songs.begin() + std::ptrdiff_t(held.started);
         if (std::ranges::find(held.songs.begin(), end, song, &Held::Song::id) != end)
             return refusal(room::kAlreadyPlayed);
+
+        std::optional<room::Room::ImmediateCheck> check;
+        if (transition)
+        {
+            check = room::Room::ImmediateCheck{song, change, transition};
+            if (const auto error = services.room.checkImmediate(project, *check))
+                return refusal(error->message);
+        }
 
         // The playback may be about to start other songs, and it can only go right after them. One of these stays.
         std::vector<Command> commands;
@@ -438,12 +492,13 @@ struct RoomTools::Impl
         const auto *media = entry->mediaId ? findMedia(project, *entry->mediaId) : nullptr;
         const auto &action = wait(
             "Tocar “" + room::shownName(media, entry->fileName) + "”",
-            [this, song, change](bool hasStep) {
+            [this, song, change, transition](bool hasStep) {
                 // The song may have to move again, as when it goes before a first one that nobody heard. Without a step
                 // to go along with, it is an edit like the click of the person.
-                return hasStep ? services.room.playSongFromRequest(song, change) : services.room.playSong(song, change);
+                return hasStep ? services.room.playSongFromRequest(song, change, transition)
+                               : services.room.playSong(song, change, transition);
             },
-            song);
+            song, std::move(check));
         keep({*stepped, action});
         return waiting();
     }
@@ -759,14 +814,31 @@ std::vector<Tool> RoomTools::tools()
         }));
     tools.push_back(impl->tool("play_next",
                                "Changes to the next song. With the sound paused, it comes back. Something must have "
-                               "played before. Without `change`, `transition`." +
+                               "played before. Without `type`, behaves as before (`transition` without `change`). "
+                               "With `type`, picks that transition from now on; `beats` is optional and requires "
+                               "`type`, and `change` cannot contradict `type`. When it does not fit, nothing changes "
+                               "and the answer says what fits." +
                                    waits + stays,
-                               inputOf("RoomNext"), [impl](Draft &, const Json &arguments) {
+                               inputOf("RoomNext"), [impl](Draft &draft, const Json &arguments) {
                                    if (impl->restrictions.automatic)
                                        return refusal("No modo automático, a IA não pode controlar a reprodução.");
-                                   impl->wait("Ir para a próxima", [impl, change = changeIn(arguments)](bool) {
-                                       return impl->services.room.next(change);
-                                   });
+                                   const auto parsed = parseChange(arguments);
+                                   if (parsed.error)
+                                       return refusal(*parsed.error);
+                                   std::optional<room::Room::ImmediateCheck> check;
+                                   if (parsed.transition)
+                                   {
+                                       check = room::Room::ImmediateCheck{std::nullopt, parsed.change,
+                                                                          parsed.transition};
+                                       if (const auto error = impl->services.room.checkImmediate(draft.snapshot(),
+                                                                                                 *check))
+                                           return refusal(error->message);
+                                   }
+                                   impl->wait("Ir para a próxima",
+                                              [impl, change = parsed.change, transition = parsed.transition](bool) {
+                                                  return impl->services.room.next(change, transition);
+                                              },
+                                              {}, std::move(check));
                                    return impl->waiting();
                                }));
     tools.push_back(impl->tool("play_previous",
@@ -783,13 +855,20 @@ std::vector<Tool> RoomTools::tools()
                                }));
     tools.push_back(impl->tool("play_song",
                                "Plays a song of the queue. It goes to the front, and the ones that were before it come "
-                               "right after. Without `change`, `transition`." +
+                               "right after. Without `type`, behaves as before (`transition` without `change`). "
+                               "With `type`, picks that transition from now on; `beats` is optional and requires "
+                               "`type`, and `change` cannot contradict `type`. When it does not fit, nothing changes "
+                               "and the answer says what fits." +
                                    waits +
                                    " `undo` takes back all of it: the song does not play, and returns to its place.",
                                inputOf("RoomPlaySong"), [impl](Draft &draft, const Json &arguments) {
                                    if (impl->restrictions.automatic)
                                        return refusal("No modo automático, a IA não pode controlar a reprodução.");
-                                   return impl->playSong(draft, idIn(arguments, "songId"), changeIn(arguments));
+                                   const auto parsed = parseChange(arguments);
+                                   if (parsed.error)
+                                       return refusal(*parsed.error);
+                                   return impl->playSong(draft, idIn(arguments, "songId"), parsed.change,
+                                                         parsed.transition);
                                }));
 
     tools.push_back(impl->tool(
@@ -832,6 +911,7 @@ void RoomTools::begin(const Id &request, Restrictions restrictions)
 {
     impl_->request = request;
     impl_->restrictions = std::move(restrictions);
+    impl_->services.room.setImmediateChecks(impl_->checks);
     impl_->forget();
 }
 

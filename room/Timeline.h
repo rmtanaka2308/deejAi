@@ -3,6 +3,7 @@
 #include "Commands.h"
 #include "MixSong.h"
 #include "ProjectModel.h"
+#include "TransitionBuild.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -128,6 +129,8 @@ struct Guide
     ChoiceOf choice{};
     // A preview needs only the songs whose entry is known. Playback still needs the whole mix.
     bool knownOnly = false;
+    // Transition chosen specifically for an early exit (RF-10, RF-30, RF-39). Ignored unless `leaves` applies.
+    std::optional<mix::TransitionWish> exitWish{};
 };
 // The change into the first song that is not settled, when it can be on the beat.
 struct NextChange

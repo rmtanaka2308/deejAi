@@ -795,19 +795,44 @@ bool dispatchRoom(BridgeServices &services, const Json &request, Object &respons
     {
         const auto &action = request["action"];
         const auto &kind = action["kind"].str();
-        const auto change = action.has("change") && action["change"].str() == "cut" ? room::SongChange::Cut
-                                                                                    : room::SongChange::Transition;
+        const auto hasChange = action.has("change");
+        auto change =
+            hasChange && action["change"].str() == "cut" ? room::SongChange::Cut : room::SongChange::Transition;
+        std::optional<room::ImmediateTransition> immediate;
         std::optional<CommandError> error;
-        if (kind == "play")
+        if (kind == "next" || kind == "playSong")
+        {
+            if (action.has("beats") && !action.has("type"))
+                error = CommandError{ErrorCode::InvalidValue, "Informe o tipo da transição (type) junto com beats."};
+            else if (action.has("type"))
+            {
+                const auto type = decodeTransitionType(action["type"]);
+                const bool isCut = type == TransitionType::Cut;
+                if (hasChange && (change == room::SongChange::Cut) != isCut)
+                    error = CommandError{ErrorCode::InvalidValue,
+                                         isCut ? "change pede transição, mas type pede corte seco (cut)."
+                                               : "change pede corte seco (cut), mas type pede transição."};
+                else
+                {
+                    if (!hasChange)
+                        change = isCut ? room::SongChange::Cut : room::SongChange::Transition;
+                    immediate = room::ImmediateTransition{
+                        type, action.has("beats") ? std::optional(action["beats"].number()) : std::nullopt};
+                }
+            }
+        }
+        if (error)
+            ;
+        else if (kind == "play")
             error = room.play();
         else if (kind == "pause")
             error = room.pause();
         else if (kind == "next")
-            error = room.next(change);
+            error = room.next(change, immediate);
         else if (kind == "previous")
             error = room.previous();
         else if (kind == "playSong")
-            error = room.playSong(action["songId"].str(), change);
+            error = room.playSong(action["songId"].str(), change, immediate);
         else if (kind == "moveSong")
             error = room.move(action["songId"].str(),
                               action.has("afterId") ? std::optional(action["afterId"].str()) : std::nullopt);

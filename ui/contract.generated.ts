@@ -712,6 +712,10 @@ export type RoomNext = {
   kind: "next"
   /** How to change songs. Without it, `transition`. */
   change?: RoomSongChange
+  /** Transition type to use from now on. Without it, the app chooses. Cannot contradict `change`. */
+  type?: TransitionType
+  /** Optional duration in beats of the outgoing song for `type`. Requires `type`. Without it, picks the usual duration that fits from now. 0 or omitted for `cut`. */
+  beats?: number
 }
 
 /** Goes back to the start of a song, playing or paused: the one that leaves during a change of songs, the one that plays after its first 3 seconds, and before that the one that played before it. */
@@ -726,6 +730,10 @@ export type RoomPlaySong = {
   songId: string
   /** How to change songs. Before the first song plays, the two are the same. */
   change: RoomSongChange
+  /** Transition type to use from now on. Without it, the app chooses. Cannot contradict `change`. */
+  type?: TransitionType
+  /** Optional duration in beats of the outgoing song for `type`. Requires `type`. Without it, picks the usual duration that fits from now. 0 or omitted for `cut`. */
+  beats?: number
 }
 
 /** How the song that plays gives way: `cut` stops it at once and starts the other at its first sound, and `transition` plays both together from the next bar on, a few seconds from now. */

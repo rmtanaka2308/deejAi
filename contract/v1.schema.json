@@ -989,7 +989,9 @@
       "description": "Changes to the next song. With the sound paused, it comes back.",
       "properties": {
         "kind": { "const": "next" },
-        "change": { "$ref": "#/$defs/RoomSongChange", "description": "How to change songs. Without it, `transition`." }
+        "change": { "$ref": "#/$defs/RoomSongChange", "description": "How to change songs. Without it, `transition`." },
+        "type": { "$ref": "#/$defs/TransitionType", "description": "Transition type to use from now on. Without it, the app chooses. Cannot contradict `change`." },
+        "beats": { "type": "number", "minimum": 0, "description": "Optional duration in beats of the outgoing song for `type`. Requires `type`. Without it, picks the usual duration that fits from now. 0 or omitted for `cut`." }
       },
       "required": ["kind"],
       "additionalProperties": false
@@ -1009,7 +1011,9 @@
       "properties": {
         "kind": { "const": "playSong" },
         "songId": { "type": "string", "description": "Id of the place in the queue, not of the file, which can be there twice." },
-        "change": { "$ref": "#/$defs/RoomSongChange", "description": "How to change songs. Before the first song plays, the two are the same." }
+        "change": { "$ref": "#/$defs/RoomSongChange", "description": "How to change songs. Before the first song plays, the two are the same." },
+        "type": { "$ref": "#/$defs/TransitionType", "description": "Transition type to use from now on. Without it, the app chooses. Cannot contradict `change`." },
+        "beats": { "type": "number", "minimum": 0, "description": "Optional duration in beats of the outgoing song for `type`. Requires `type`. Without it, picks the usual duration that fits from now. 0 or omitted for `cut`." }
       },
       "required": ["kind", "songId", "change"],
       "additionalProperties": false

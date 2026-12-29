@@ -419,4 +419,86 @@ TEST_CASE("Automatic mode still refuses play_next and play_song with a transitio
     CHECK(ai.refusal("play_song", {{"songId", desk.entry("b").id}, {"type", "cut"}}).find("automático") !=
           std::string::npos);
 }
+
+TEST_CASE("beats without type and change contradicting type are refused, while agreeing change is accepted",
+          "[immediate_transition]")
+{
+    Desk desk;
+    desk.add("a", 120);
+    desk.add("b", 124);
+    desk.playAt(5 * rate);
+    const auto before = projectOf(desk);
+    const auto revision = desk.bus.revision();
+
+    Ai ai(desk);
+    CHECK_FALSE(ai.refusal("play_next", {{"beats", 8}}).empty());
+    CHECK_FALSE(ai.refusal("play_next", {{"change", "cut"}, {"type", "fade"}}).empty());
+    CHECK_FALSE(ai.refusal("play_next", {{"change", "transition"}, {"type", "cut"}}).empty());
+    CHECK_FALSE(ai.refusal("play_song", {{"songId", desk.entry("b").id}, {"beats", 8}}).empty());
+    CHECK_FALSE(
+        ai.refusal("play_song", {{"songId", desk.entry("b").id}, {"change", "cut"}, {"type", "crossfade"}}).empty());
+    CHECK(ai.apply().answer.outcome == Outcome::NothingChanged);
+    CHECK(projectOf(desk) == before);
+    CHECK(desk.bus.revision() == revision);
+
+    Ai ok(desk);
+    ok.use("play_next", {{"change", "transition"}, {"type", "crossfade"}, {"beats", 8}});
+    REQUIRE_FALSE(ok.apply().ending.error);
+    CHECK(changeInto(desk, "b") == std::optional(Record{Crossfade, 8}));
+}
+
+TEST_CASE("Choosing a transition type across a mashup bridge is refused without changing anything",
+          "[immediate_transition]")
+{
+    Desk desk;
+    desk.add("a", 120);
+    desk.add("b", 120);
+    const auto mediaA = desk.entry("a").mediaId.value();
+    const auto mediaB = desk.entry("b").mediaId.value();
+
+    // Insert a bridge mashup right between "a" and "b".
+    desk.tunes["bridge"] = {120, analysisOf("bridge", 120, 48, Beat::Steady)};
+    const auto bridgeMedia = generateId(), bridgeEntry = generateId();
+    desk.names[bridgeMedia] = "bridge";
+    const auto length = desk.tunes["bridge"].analysis->durationSamples;
+    MashupRecipe recipe{{mediaA, 24 * rate, 36 * rate}, {mediaB, 0, 12 * rate}, 1.0, 0, 0.0, 0.0, true};
+    REQUIRE(desk.bus
+                .executeGroup("Bridge",
+                              {ImportMediaCommand{bridgeMedia, "media/bridge.wav", {}, length, "bridge", {}, recipe},
+                               AddToQueueCommand{bridgeEntry, "bridge.wav"},
+                               MoveInQueueCommand{bridgeEntry, desk.entry("a").id},
+                               LinkQueueEntryCommand{bridgeEntry, bridgeMedia}})
+                .ok);
+    desk.turns();
+    desk.playAt(5 * rate);
+    const auto before = projectOf(desk);
+    const auto revision = desk.bus.revision();
+
+    Ai ai(desk);
+    const auto nextRefusal = ai.refusal("play_next", {{"type", "crossfade"}, {"beats", 8}});
+    CHECK(nextRefusal.find("mashup") != std::string::npos);
+    const auto songRefusal = ai.refusal("play_song", {{"songId", bridgeEntry}, {"type", "cut"}});
+    CHECK(songRefusal.find("mashup") != std::string::npos);
+    CHECK(ai.apply().answer.outcome == Outcome::NothingChanged);
+    CHECK(projectOf(desk) == before);
+    CHECK(desk.bus.revision() == revision);
+}
+
+TEST_CASE("If the song advances before apply and the chosen transition still fits, it applies",
+          "[immediate_transition]")
+{
+    Desk desk;
+    desk.add("a", 120); // 96 beats = 48 s
+    desk.add("b", 124);
+    desk.playAt(5 * rate);
+
+    Ai ai(desk);
+    ai.use("play_next", {{"type", "crossfade"}, {"beats", 32}});
+    // At 20 s, earliest exit is 22 s; 32 beats (16 s) still ends at 38 s < 48 s.
+    desk.playAt(20 * rate);
+    const auto done = ai.apply();
+    REQUIRE_FALSE(done.ending.error);
+    CHECK(changeInto(desk, "b") == std::optional(Record{Crossfade, 32}));
+    CHECK(desk.songs()[1].start >= 22 * rate);
+}
 } // namespace

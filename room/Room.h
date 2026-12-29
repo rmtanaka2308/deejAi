@@ -113,9 +113,11 @@ class Room final : public Control
     void add(const std::vector<std::string> &paths) override;
     std::optional<CommandError> play() override;
     std::optional<CommandError> pause() override;
-    std::optional<CommandError> next(SongChange change = SongChange::Transition) override;
+    std::optional<CommandError> next(SongChange change = SongChange::Transition,
+                                     const std::optional<ImmediateTransition> &transition = std::nullopt) override;
     std::optional<CommandError> previous() override;
-    std::optional<CommandError> playSong(const Id &song, SongChange change) override;
+    std::optional<CommandError> playSong(const Id &song, SongChange change,
+                                         const std::optional<ImmediateTransition> &transition = std::nullopt) override;
     std::optional<CommandError> move(const Id &song, const std::optional<Id> &after) override;
     std::optional<CommandError> remove(const Id &song) override;
     std::optional<CommandError> requeueSong(const Id &song, const std::optional<Id> &after = std::nullopt) override;
@@ -186,7 +188,20 @@ class Room final : public Control
                                          const Id &song, TransitionType type, const std::optional<double> &beats);
     // The same as playSong(), for a request to the AI that has just entered the project. The place of the song goes
     // along with the step of the request, so that one undo takes back all of it.
-    std::optional<CommandError> playSongFromRequest(const Id &song, SongChange change);
+    std::optional<CommandError> playSongFromRequest(
+        const Id &song, SongChange change, const std::optional<ImmediateTransition> &transition = std::nullopt);
+    // For RoomTools: validates an immediate transition choice against a draft snapshot without changing anything.
+    struct ImmediateCheck
+    {
+        // Absent for play_next; present for play_song.
+        std::optional<Id> song{};
+        SongChange change = SongChange::Transition;
+        std::optional<ImmediateTransition> transition{};
+    };
+    std::optional<CommandError> checkImmediate(const ProjectSnapshot &draft, const ImmediateCheck &check) const;
+    // Pending immediate checks owned by RoomTools so assemble() refuses before anything enters the project.
+    // Stored as a weak_ptr so Room and RoomTools can be destroyed in either order.
+    void setImmediateChecks(std::weak_ptr<const std::vector<ImmediateCheck>> checks);
 
     // Mashups for the tools of the AI, by the same rules as on the screen. `asked` is the queue as a request leaves it.
     struct MashupPairs
