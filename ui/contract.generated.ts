@@ -1018,11 +1018,57 @@ export type ChatTransitionMention = {
 /** A part of a request to the AI. All the parts in order are the whole text. */
 export type ChatPiece = ChatWords | ChatSongMention | ChatTransitionMention
 
-/** Chooses who gets the requests, and starts a new conversation. */
+/** Chooses who gets the requests, and starts a new conversation. Uses the last-used enabled account of that program, or its default account. */
 export type ChatChooseAgent = {
   kind: "chooseAgent"
   /** The agent. */
   agent: ChatAgentKind
+}
+
+/** Adds an AI account to this computer's preferences without switching to it. */
+export type ChatAddAccount = {
+  kind: "addAccount"
+  /** Which program this account belongs to. */
+  agent: ChatAgentKind
+  /** Display name chosen by the person. */
+  name: string
+  /** Color in #rrggbb hex format. */
+  color: string
+  /** Absolute path to CLAUDE_CONFIG_DIR or CODEX_HOME. Never stored in the project or sent to the AI. */
+  folder: string
+  /** Whether the account can be chosen. Defaults to true. */
+  enabled?: boolean
+}
+
+/** Updates one configured AI account. Absent fields keep their current value. The default account folder cannot change, and the active account folder or enabled state cannot be changed or disabled while in use. */
+export type ChatUpdateAccount = {
+  kind: "updateAccount"
+  /** UUID of the account. */
+  id: string
+  /** New display name. */
+  name?: string
+  /** New color in #rrggbb hex format. */
+  color?: string
+  /** New absolute path to the account folder. */
+  folder?: string
+  /** Whether the account can be chosen. */
+  enabled?: boolean
+}
+
+/** Removes an account from the list only; never deletes its folder on disk. Default and active accounts cannot be removed. */
+export type ChatRemoveAccount = {
+  kind: "removeAccount"
+  /** UUID of the account to remove. */
+  id: string
+}
+
+/** Switches the single active account across the app immediately without restarting. Drops any in-flight draft and starts a new conversation. When `resumeAutoMode` is true, turns automatic mode back on only after the switch succeeds and the new account is ready. */
+export type ChatChooseAccount = {
+  kind: "chooseAccount"
+  /** UUID of the account to use. */
+  id: string
+  /** When true, tries to turn automatic mode back on after switching. */
+  resumeAutoMode?: boolean
 }
 
 /** How much the AI thinks before it answers, from the least to the most. */
@@ -1133,7 +1179,7 @@ export type ChatNewConversation = {
 }
 
 /** What the person can do in the chat with the AI. */
-export type ChatOperation = ChatChooseAgent | ChatChooseModel | ChatCheckAgents | ChatSetAskFirst | ChatSetAutoMode | ChatSetLayout | ChatSend | ChatSendAgain | ChatApplyRest | ChatStop | ChatAccept | ChatDecline | ChatUndo | ChatNewConversation
+export type ChatOperation = ChatChooseAgent | ChatAddAccount | ChatUpdateAccount | ChatRemoveAccount | ChatChooseAccount | ChatChooseModel | ChatCheckAgents | ChatSetAskFirst | ChatSetAutoMode | ChatSetLayout | ChatSend | ChatSendAgain | ChatApplyRest | ChatStop | ChatAccept | ChatDecline | ChatUndo | ChatNewConversation
 
 /** Does something in the chat and answers with its new state. */
 export type ChatRequest = {
@@ -2124,7 +2170,7 @@ export type RoomStatus = {
 export type ChatProblemAction = "sendAgain" | "applyRest" | "checkAgents" | "switchAgent" | "chooseModel" | "newConversation"
 
 /** What caused a problem with an agent or the bridge, from bridge/errors.ts. The screen chooses the right step from this, never from `text`. */
-export type ChatProblemCode = "agent_not_installed" | "agent_not_released" | "agent_outdated" | "agent_not_responding" | "windows_cmd_unsupported" | "windows_shell_missing" | "not_logged_in" | "account_blocked" | "usage_limit_reached" | "out_of_credit" | "no_connection" | "service_unavailable" | "conversation_too_long" | "isolation_rejected" | "isolation_blocked" | "bridge_crashed" | "bridge_not_contained" | "bridge_not_opened" | "bridge_missing" | "model_refused" | "agent_error"
+export type ChatProblemCode = "agent_not_installed" | "agent_not_released" | "agent_outdated" | "agent_not_responding" | "windows_cmd_unsupported" | "windows_shell_missing" | "not_logged_in" | "account_folder_missing" | "account_blocked" | "usage_limit_reached" | "out_of_credit" | "no_connection" | "service_unavailable" | "conversation_too_long" | "isolation_rejected" | "isolation_blocked" | "bridge_crashed" | "bridge_not_contained" | "bridge_not_opened" | "bridge_missing" | "model_refused" | "agent_error"
 
 /** Operating system of this computer, so the setup guide shows the right commands and Terminal shortcut. */
 export type ChatSystem = "windows" | "linux"
@@ -2171,6 +2217,43 @@ export type ChatChosenModel = {
   id: string
   /** The name to show, known even without the list. */
   name: string
+}
+
+/** Current connection state of one configured AI account. */
+export type ChatAccountState = "checking" | "connected" | "not_logged_in" | "agent_missing" | "folder_missing" | "error"
+
+/** One configured AI account on this computer. Its folder is never stored in the project or sent to the AI. */
+export type ChatAccount = {
+  /** UUID of the account. */
+  id: string
+  /** Which program this account belongs to. */
+  agent: ChatAgentKind
+  /** Display name chosen by the person. */
+  name: string
+  /** Color in #rrggbb hex format. */
+  color: string
+  /** Absolute path to the account folder. Absent for the built-in default account. */
+  folder?: string
+  /** Whether the account can be chosen. */
+  enabled: boolean
+  /** True for the built-in default account of each program, which cannot be removed. */
+  isDefault: boolean
+  /** Current state discovered by asking the program. */
+  state: ChatAccountState
+  /** Why this account cannot be used right now. */
+  problem?: ChatProblem
+  /** Models offered to this account, in the program's order. */
+  models?: Array<ChatModel>
+  /** Chosen model for this account. Absent for the program default. */
+  model?: ChatChosenModel
+  /** Chosen effort for this account. Absent for the model default. */
+  effort?: ChatEffort
+  /** Why the chosen model cannot be used on this account. */
+  modelProblem?: ChatProblem
+  /** True while this account is known to be out of quota or credit (in memory only). */
+  quotaExhausted?: boolean
+  /** ISO 8601 UTC timestamp when the account quota comes back, when reported. */
+  quotaResetsAt?: string
 }
 
 /** An agent, and whether it can be used. */
@@ -2268,6 +2351,10 @@ export type ChatStatus = {
   agents: Array<ChatAgent>
   /** Who gets the requests. Absent until the person chooses. */
   agent?: ChatAgentKind
+  /** All configured AI accounts on this computer, including the built-in defaults. */
+  accounts?: Array<ChatAccount>
+  /** UUID of the single active account across the app. Absent until chosen. */
+  activeAccountId?: string
   /** Whether each manual request waits for the person before it changes the project. */
   askFirst: boolean
   /** Absent when off without a problem, including at startup. */

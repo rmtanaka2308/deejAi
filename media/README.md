@@ -307,9 +307,18 @@ A pasta deve ser só deste cache. Ela pode ser apagada a qualquer momento: o que
 
 **Nome do arquivo:** `deejai-stretch-<chave>-<soma>.wav`.
 
-- A chave junta o hash do conteúdo do WAV importado, a velocidade, a taxa e a versão do esticador ([ADR 0009](../docs/adr/0009-transicao-entre-musicas.md)). O tom entra só quando é diferente de 0: assim, o que foi preparado antes de ele existir continua valendo. O caminho da música não conta. O hash é do WAV, e não o do arquivo original que está no projeto, porque é o WAV que é lido.
+- A chave junta o hash do conteúdo do WAV importado, a velocidade, a taxa e a versão do esticador ([ADR 0009](../docs/adr/0009-transicao-entre-musicas.md)). O tom entra só quando é diferente de 0: assim, o que foi preparado antes de ele existir continua valendo. O volume das partes também só entra quando muda alguma coisa. O caminho da música não conta. O hash é do WAV, e não o do arquivo original que está no projeto, porque é o WAV que é lido.
 - A soma é o hash do próprio arquivo. No nome, ela aparece junto com ele, na mesma troca atômica, e não há índice que possa ficar desatualizado.
 - A versão é a da biblioteca mais o número `kRules`, em `TimeStretch.cpp`. **Ao mudar algo que altera o som, suba esse número.** Nenhum teste avisa se isso for esquecido.
+
+**Volume de cada parte** (`stemLevels`, [ADR 0016](../docs/adr/0016-musica-com-partes-separadas.md)). A conta parte do original e soma só o que muda, antes de esticar, enquanto a música é lida (`StemMix.h`):
+
+- “Outros” é o original menos voz, bateria e baixo. O `other.flac` do cache de partes nunca é lido.
+- Onde tudo está a 0 dB, as amostras são as do original, bit a bit. Se for assim na música inteira, o arquivo é o comum.
+- Basta ter as partes do trecho que muda. Sem elas o erro é `StemsMissing`, e `StemsUnreadable` se estiverem estragadas ou forem de outra música.
+- As partes necessárias viram WAVs temporários na mesma pasta durante o preparo: até três, de cerca de 92 MB cada em 4 minutos.
+- A chave leva os volumes, e não a versão do separador. Assim, o que está pronto é achado mesmo sem `stems/`. Em troca, um separador melhor não refaz o que já existe.
+- **Ao mudar a conta, suba `kRules`**, em `StemMix.cpp`.
 
 **Conferência completa a cada uso.** A música e o arquivo pronto são lidos inteiros, em blocos. O hash é o MurmurHash3 de 128 bits, que já vem no FFmpeg e é mais de dez vezes mais rápido que o SHA-256. Ele protege contra acidente, e não contra alguém que monte dois arquivos com o mesmo hash. Um arquivo estragado é apagado e refeito. Se ele estiver em uso ou preso por outro programa, fica onde está, e o novo ganha um número no fim do nome.
 
