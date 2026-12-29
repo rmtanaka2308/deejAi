@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <memory>
 #include <numbers>
 #include <stdexcept>
@@ -115,7 +116,7 @@ class Spectrum
             if (i * binHz_ < 65)
                 continue;
             const double left = power(i - 1), center = power(i), right = power(i + 1);
-            if (center <= left || center < right)
+            if (!(center > left && center >= right))
                 continue;
             const double shift = 0.5 * (right - left) / ((center - left) + (center - right));
             const double hz = (i + shift) * binHz_;
@@ -131,7 +132,7 @@ class Spectrum
 } // namespace
 
 std::vector<BarHarmony> analyzeChords(std::span<const float> mono, int sampleRate,
-                                     std::span<const std::int64_t> downbeats, const AnalysisControl &control)
+                                      std::span<const std::int64_t> downbeats, const AnalysisControl &control)
 {
     control.throwIfCancelled();
     if (sampleRate <= 0 || (!downbeats.empty() && downbeats.front() < 0) ||

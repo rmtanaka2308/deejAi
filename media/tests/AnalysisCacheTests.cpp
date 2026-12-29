@@ -465,6 +465,7 @@ TEST_CASE("A damaged sample counts as silence, as in the time stretch", "[analys
     CHECK(damaged.beats == silent.beats);
     CHECK(damaged.grid == silent.grid);
     CHECK(damaged.keyEnergy == silent.keyEnergy);
+    CHECK(damaged.harmony == silent.harmony);
 }
 
 TEST_CASE("Progress reaches 1 only on success, and exceptions from callbacks do not escape", "[analysis]")

@@ -52,7 +52,8 @@ void addTriad(std::span<float> samples, int rootMidi, int third)
     {
         const double hz = 440 * std::exp2((note - 69) / 12.0);
         for (std::size_t i = 0; i < samples.size(); ++i)
-            samples[i] += static_cast<float>(0.12 * std::sin(2 * std::numbers::pi * hz * static_cast<double>(i) / rate));
+            samples[i] +=
+                static_cast<float>(0.12 * std::sin(2 * std::numbers::pi * hz * static_cast<double>(i) / rate));
     }
 }
 
@@ -214,9 +215,8 @@ TEST_CASE("A clear local chord survives a conflicting global key and a cache hit
     REQUIRE(analysis.keyEnergy.key);
     CHECK(*analysis.keyEnergy.key != MusicalKey{PitchClass::FSharp, Mode::Major});
     CHECK(analysis.harmony == analyzeChords(mono, rate, analysis.beats.downbeats));
-    const auto local = std::ranges::find_if(analysis.harmony, [](const auto &bar) {
-        return bar.startSample >= 13 * rate && bar.startSample < 16 * rate;
-    });
+    const auto local = std::ranges::find_if(
+        analysis.harmony, [](const auto &bar) { return bar.startSample >= 13 * rate && bar.startSample < 16 * rate; });
     REQUIRE(local != analysis.harmony.end());
     CHECK(local->chord == Triad{PitchClass::FSharp, Mode::Major});
     CHECK(library.analyze(library.noModel).analysis == first.analysis);
@@ -374,7 +374,12 @@ TEST_CASE("Impossible values in a well-formed cache file are ignored", "[analysi
     REQUIRE_FALSE(reference.analysis->grid.blocks8.empty());
 
     using Change = std::function<void(AudioAnalysis &)>;
-    const std::array<std::pair<const char *, Change>, 22> changes{{
+    REQUIRE_FALSE(reference.analysis->harmony.empty());
+    const std::array<std::pair<const char *, Change>, 26> changes{{
+        {"missing bar", [](auto &a) { a.harmony.pop_back(); }},
+        {"wrong downbeat", [](auto &a) { ++a.harmony.front().startSample; }},
+        {"negative note strength", [](auto &a) { a.harmony.front().chroma[0] = -0.1; }},
+        {"invalid root", [](auto &a) { a.harmony.front().chord = Triad{static_cast<PitchClass>(12), Mode::Major}; }},
         {"negative tempo", [](auto &a) { a.beats.bpm = -120; }},
         {"infinite tempo", [](auto &a) { a.beats.bpm = std::numeric_limits<double>::infinity(); }},
         {"tempo that the beats deny", [](auto &a) { a.beats.bpm = 90; }},

@@ -28,5 +28,5 @@ struct BarHarmony
 // Offline only. Each in-range downbeat starts a bar ending at the next downbeat or EOF.
 // The global key is deliberately not an input. Throws AnalysisCancelled on request.
 std::vector<BarHarmony> analyzeChords(std::span<const float> mono, int sampleRate,
-                                     std::span<const std::int64_t> downbeats, const AnalysisControl &control = {});
+                                      std::span<const std::int64_t> downbeats, const AnalysisControl &control = {});
 } // namespace deejai::media

@@ -166,9 +166,9 @@ bool validHarmony(const AudioAnalysis &analysis)
         }
         if (sum != 0 && std::abs(sum - 1) > 1e-9)
             return false;
-        if (const auto &chord = bar.chord; chord && (sum == 0 || chord->root < PitchClass::C ||
-                                                    chord->root > PitchClass::B || chord->mode < Mode::Major ||
-                                                    chord->mode > Mode::Minor))
+        if (const auto &chord = bar.chord;
+            chord && (sum == 0 || chord->root < PitchClass::C || chord->root > PitchClass::B ||
+                      chord->mode < Mode::Major || chord->mode > Mode::Minor))
             return false;
     }
     return i == starts.size() || starts[i] >= analysis.durationSamples;
@@ -261,13 +261,14 @@ std::optional<AudioAnalysis> loadAnalysis(const std::filesystem::path &directory
         describe(file, result.emplace(), version);
         // Writing it again must give the same bytes, which checks the versions, the checksum and the end of the file.
         // Only rules 3 added harmony without changing any other field.
-        const bool legacy = needsHarmony && version.format == 2 && currentCacheVersion().algorithm.ends_with(", rules 3");
+        constexpr bool canUpgrade = std::string_view(DEEJAI_ANALYSIS_RULES) == "3";
+        const bool legacy = canUpgrade && needsHarmony && version.format == 2;
         if (needsHarmony)
             *needsHarmony = legacy;
         const auto expected = legacy ? preHarmonyVersion() : currentCacheVersion();
-        return file.ok && encodeAnalysis(*result, expected) == *text &&
-               result->audioSha256 == audioSha256 && result->sampleRate == sampleRate &&
-               result->durationSamples == durationSamples && isPossible(*result, legacy);
+        return file.ok && encodeAnalysis(*result, expected) == *text && result->audioSha256 == audioSha256 &&
+               result->sampleRate == sampleRate && result->durationSamples == durationSamples &&
+               isPossible(*result, legacy);
     });
     if (!found)
         result.reset();

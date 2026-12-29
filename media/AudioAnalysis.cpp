@@ -118,8 +118,8 @@ AnalyzeResult analyze(const AnalyzeOptions &options)
 
     const auto found = readSong(options.wavPath, false, step(control, 0, 0.05));
     bool needsHarmony = false;
-    auto previous = detail::loadAnalysis(options.cacheDirectory, found.sha256, found.sampleRate, found.frames,
-                                         &needsHarmony);
+    auto previous =
+        detail::loadAnalysis(options.cacheDirectory, found.sha256, found.sampleRate, found.frames, &needsHarmony);
     if (previous && !needsHarmony)
     {
         control.throwIfCancelled();

@@ -22,7 +22,8 @@ CacheVersion preHarmonyVersion();
 // Exposed so tests can write well-formed files with an old version or impossible values.
 std::string encodeAnalysis(const AudioAnalysis &analysis, const CacheVersion &version);
 
-// Empty when there is no entry for this audio, or when the entry is damaged, outdated or impossible. Never throws.
+// Passing needsHarmony opts into upgrading a verified pre-harmony entry. Otherwise only complete results are returned.
+// Empty when there is no usable entry for this audio. Never throws.
 std::optional<AudioAnalysis> loadAnalysis(const std::filesystem::path &directory, const std::string &audioSha256,
                                           int sampleRate, std::int64_t durationSamples, bool *needsHarmony = nullptr);
 
