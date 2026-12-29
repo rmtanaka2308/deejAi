@@ -5,6 +5,7 @@ import { expect, it } from 'vitest'
 import { scenes } from './scenes'
 import type { RoomState } from './state'
 import { show } from './testing'
+import { waveformFromSpectrum, waveformPath } from './waveform'
 
 const { editing, editingApart } = scenes
 const { editor } = editing.state
@@ -90,4 +91,30 @@ it('keeps blocked types visible with their reason', () => {
   const page = show(editingApart.state)
   const section = editorSection(page.html)
   expect(section).toContain('As velocidades são distantes, e as batidas brigariam.')
+})
+
+it('derives real waveform peaks from spectrum responses and draws nothing when unavailable', () => {
+  // Two bands, 4 steps: quiet, loud, quiet, medium.
+  const levels = btoa(String.fromCharCode(0, 0, 200, 200, 10, 10, 100, 100))
+  const peaks = waveformFromSpectrum({
+    state: 'ready',
+    firstStep: 0,
+    stepsPerSecond: 4,
+    edgesHz: [40, 400, 4000],
+    unitDb: 0.3,
+    levels,
+  }, 48000, 0, 48000, 4)
+
+  expect(peaks).toBeDefined()
+  expect(peaks!.length).toBe(4)
+  expect(peaks![1]).toBeCloseTo(1, 3)
+  expect(peaks![0]).toBeLessThan(peaks![3])
+  expect(peaks![3]).toBeLessThan(peaks![1])
+
+  const path = waveformPath(peaks!, 0, 1000)
+  expect(path).toContain('M')
+
+  // No invented wave when spectrum is missing or pending.
+  expect(waveformFromSpectrum({ state: 'none' }, 48000, 0, 48000, 4)).toBeUndefined()
+  expect(waveformFromSpectrum({ state: 'pending' }, 48000, 0, 48000, 4)).toBeUndefined()
 })

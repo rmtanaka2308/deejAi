@@ -166,12 +166,36 @@ struct Suggestion
 // The transition into a song of the queue, while the person changes it (ADR 0013).
 struct TransitionEditor
 {
+    struct SongWaveform
+    {
+        Id mediaId;
+        std::int64_t minSample = 0, maxSample = 0;
+        double speed = 1;
+        bool operator==(const SongWaveform &) const = default;
+    };
+    struct Waveforms
+    {
+        int sampleRate = 0;
+        SongWaveform outgoing, incoming;
+        bool operator==(const Waveforms &) const = default;
+    };
+    struct Window
+    {
+        std::int64_t outgoingStartSample = 0, outgoingEndSample = 0;
+        double outgoingSpeed = 1;
+        std::int64_t incomingStartSample = 0, incomingEndSample = 0;
+        double incomingSpeed = 1;
+        double durationSeconds = 0;
+        std::optional<int> bars{};
+        bool operator==(const Window &) const = default;
+    };
     // What fits between the two songs, as in TransitionChoice of ui/room/state.ts.
     struct Choice
     {
         struct Duration
         {
             double beats = 0, seconds = 0;
+            std::optional<Window> window{};
             bool operator==(const Duration &) const = default;
         };
         // From the shortest to the longest. Empty for a Cut and for a blocked type.
@@ -216,6 +240,8 @@ struct TransitionEditor
     std::optional<Suggestion> suggestion{};
     // Absent when the Sala makes no mashups.
     std::optional<Mashup> mashup{};
+    // Absent in fixtures/tests without waveform bounds.
+    std::optional<Waveforms> waveforms{};
     bool operator==(const TransitionEditor &) const = default;
 };
 

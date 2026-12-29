@@ -1968,12 +1968,56 @@ export type RoomSuggestion = {
   reason: string
 }
 
+/** Where the audio of one song in the transition editor lives, for reading its waveform with `readSpectrum`. */
+export type RoomEditorSongWaveform = {
+  /** Id of the media, as `readSpectrum` takes it. */
+  mediaId: string
+  /** First playable sample of the original file, in samples. */
+  minSample: Index
+  /** Exclusive last playable sample of the original file, in samples. */
+  maxSample: Index
+  /** Current playback speed relative to the original file. */
+  speed: number
+}
+
+/** Media and playable sample bounds of the two songs in the transition editor. */
+export type RoomEditorWaveforms = {
+  /** Project sample rate, in samples per second. */
+  sampleRate: number
+  /** Outgoing song bounds and speed. */
+  outgoing: RoomEditorSongWaveform
+  /** Incoming song bounds and speed. */
+  incoming: RoomEditorSongWaveform
+}
+
+/** Source-sample range and speed of both songs for one candidate duration of the editor. */
+export type RoomTransitionWindow = {
+  /** Where the outgoing song begins to change, in samples of its original file. */
+  outgoingStartSample: Index
+  /** Exclusive end of the outgoing song passage, in samples of its original file. */
+  outgoingEndSample: Index
+  /** Playback speed of the outgoing song relative to its original file. */
+  outgoingSpeed: number
+  /** Where the incoming song begins, in samples of its original file. */
+  incomingStartSample: Index
+  /** Exclusive end of the incoming song passage, in samples of its original file. */
+  incomingEndSample: Index
+  /** Playback speed of the incoming song relative to its original file. */
+  incomingSpeed: number
+  /** Exact duration of the passage as heard, in seconds. */
+  durationSeconds: number
+  /** Number of 4-beat bars in the passage. Absent when the transition has no aligned bar grid. */
+  bars?: number
+}
+
 /** A duration that fits between the two songs of the editor. */
 export type RoomTransitionDuration = {
   /** How long both sound together, in beats of the song that leaves. Send it back exactly as it came. */
   beats: number
   /** Length of the whole passage in seconds, rounded. It is only for reading. */
   seconds: number
+  /** Exact sample bounds and speeds for drawing the two real waveforms. */
+  window?: RoomTransitionWindow
 }
 
 /** What one type of transition offers between the two songs of the editor. */
@@ -2038,6 +2082,8 @@ export type RoomTransitionEditor = {
   suggestion?: RoomTransitionSuggestion
   /** Whether a mashup can join these two songs, or already does. Absent when the Sala makes no mashups. */
   mashup?: RoomEditorMashup
+  /** Media ids and playable sample bounds of the two songs, for reading their waveforms with `readSpectrum`. */
+  waveforms?: RoomEditorWaveforms
   /** Whether the automatic order of the queue waits for this edit. The person chooses it for this computer. */
   orderWaits: boolean
 }

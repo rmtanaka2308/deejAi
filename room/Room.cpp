@@ -1819,9 +1819,69 @@ struct Room::Impl
     }
 
     using Offered = std::map<TransitionType, TransitionEditor::Choice>;
+    // Source-sample window and speed matching mix/TransitionBuild.cpp for a candidate duration.
+    static std::optional<TransitionEditor::Window> windowOf(const mix::Duration &duration, const mix::MixSong &outSong,
+                                                            const mix::MixSong &inSong, int sampleRate,
+                                                            std::int64_t outDurationSamples,
+                                                            std::int64_t inDurationSamples)
+    {
+        if (sampleRate <= 0)
+            return {};
+        const auto &outClip = outSong.clip, &inClip = inSong.clip;
+        const double outSpeed = outClip.speed;
+        if (const auto *aligned = std::get_if<mix::AlignedTransition>(&duration.plan))
+        {
+            const auto outStart = std::max<std::int64_t>(0, std::llround(aligned->entrySample));
+            const auto outEnd = std::min<std::int64_t>(
+                std::llround(aligned->entrySample + aligned->beats * aligned->beatSamples), outDurationSamples);
+            const auto inStart = std::max<std::int64_t>(0, aligned->incomingStart);
+            const double inSpeed = quantizeDouble(aligned->incomingSpeed);
+            const double inFull = double(aligned->incomingStart) +
+                                  aligned->beats * aligned->beatSamples / outSpeed * aligned->incomingSpeed;
+            const auto inEnd =
+                std::min<std::int64_t>(std::max<std::int64_t>(inStart, std::llround(inFull)), inDurationSamples);
+            const double durationSeconds = double(std::max<std::int64_t>(0, outEnd - outStart)) / sampleRate / outSpeed;
+            std::optional<int> bars;
+            if (aligned->beats >= 4 && aligned->beats % 4 == 0)
+                bars = aligned->beats / 4;
+            return TransitionEditor::Window{outStart, outEnd, outSpeed, inStart, inEnd, inSpeed, durationSeconds, bars};
+        }
+        if (const auto *fade = std::get_if<mix::FadeTransition>(&duration.plan))
+        {
+            const auto outStart = std::max<std::int64_t>(0, std::llround(fade->outgoingFadeStart));
+            const auto outEnd = std::min<std::int64_t>(std::llround(fade->outgoingEnd), outDurationSamples);
+            const auto inStart = std::max<std::int64_t>(0, fade->incomingStart);
+            const double inFull = std::max(fade->incomingFull, fade->bassFull);
+            const auto inEnd =
+                std::min<std::int64_t>(std::max<std::int64_t>(inStart, std::llround(inFull)), inDurationSamples);
+            const double entry = (fade->entrySample - fade->outgoingFadeStart) / outSpeed;
+            const double end = (double(outEnd) - fade->outgoingFadeStart) / outSpeed;
+            const double whole = inFull - double(fade->incomingStart);
+            const double durationSeconds = std::max(0.0, std::max(end, entry + whole)) / sampleRate;
+            return TransitionEditor::Window{outStart, outEnd, outSpeed, inStart, inEnd, 1.0, durationSeconds, {}};
+        }
+        // Short 3 s crossfade without a beat grid (same formula as mix/TransitionBuild.cpp).
+        const auto outEnd =
+            std::min<std::int64_t>(outClip.sourceOffsetSamples + outClip.lengthSamples, outDurationSamples);
+        const auto outPlayable = std::max<std::int64_t>(0, outEnd - outClip.sourceOffsetSamples);
+        const auto inStart = std::max<std::int64_t>(0, inClip.sourceOffsetSamples);
+        const auto inEndMax =
+            std::min<std::int64_t>(inClip.sourceOffsetSamples + inClip.lengthSamples, inDurationSamples);
+        const auto inPlayable = std::max<std::int64_t>(0, inEndMax - inStart);
+        const auto outHeard = static_cast<std::int64_t>(std::floor(double(outPlayable) / outSpeed));
+        const auto sharedHeard =
+            std::min({std::llround(mix::kShortCrossfadeSeconds * sampleRate), inPlayable / 2, outHeard / 2});
+        const auto outStart =
+            std::max<std::int64_t>(outClip.sourceOffsetSamples, outEnd - std::llround(double(sharedHeard) * outSpeed));
+        const auto inEnd = std::min<std::int64_t>(inEndMax, inStart + sharedHeard);
+        const double durationSeconds = double(std::max<std::int64_t>(0, sharedHeard)) / sampleRate;
+        return TransitionEditor::Window{outStart, outEnd, outSpeed, inStart, inEnd, 1.0, durationSeconds, {}};
+    }
     // What still has time. What is `there` stays: when it is too late for it, nothing can change any more.
-    static Offered offered(const mix::TransitionChoices &all, const PlacedSong &from, const Moment &when,
-                           const std::optional<ShownTransition> &there)
+    static Offered offered(
+        const mix::TransitionChoices &all, const PlacedSong &from, const Moment &when,
+        const std::optional<ShownTransition> &there,
+        const std::function<std::optional<TransitionEditor::Window>(const mix::Duration &)> &window = {})
     {
         Offered choices;
         for (const auto &[type, fits] : all.types)
@@ -1837,7 +1897,7 @@ struct Room::Impl
                 if (fall && start < when.entry && !(there && isSameTransition(shown, *there)))
                     choice.reason = kTooLateForLonger;
                 else
-                    choice.durations.push_back({shown.beats, shown.seconds});
+                    choice.durations.push_back({shown.beats, shown.seconds, window ? window(duration) : std::nullopt});
             }
             if (choice.durations.empty() && !fits.durations.empty())
                 choice = {{}, {}, {}, kTooLateForLonger};
@@ -2079,7 +2139,12 @@ struct Room::Impl
         const auto chosen = choiceBetween(choicesOf(project().queue), from.entryId, to.entryId);
         const bool isRecorded = !editing->bridge && hasRecord(from, to);
         auto there = transitionOf(editing->fits, chosen);
-        auto choices = offered(editing->fits, from, when, isRecorded ? std::optional(there) : std::nullopt);
+        const auto &outSong = editing->asked->first, &inSong = editing->asked->second;
+        const auto makeWindow = [&](const mix::Duration &duration) {
+            return windowOf(duration, outSong, inSong, mix.sampleRate, outgoing->durationSamples,
+                            incoming->durationSamples);
+        };
+        auto choices = offered(editing->fits, from, when, isRecorded ? std::optional(there) : std::nullopt, makeWindow);
         if (!isRecorded)
             there = startingWith(choices, there);
         auto offer = editing->bridge
@@ -2088,8 +2153,19 @@ struct Room::Impl
                                                         editing->fits.best, editing->fits.reason, choices, there,
                                                         chosen, held(when).whyNot(to.entryId) != nullptr);
         auto mashup = editorMashup(from, outgoing, incoming, when);
-        return TransitionEditor{editing->id,        to.entryId,       from.name,        there,
-                                std::move(choices), std::move(offer), std::move(mashup)};
+        const auto outMin = std::max<std::int64_t>(0, outSong.clip.sourceOffsetSamples);
+        const auto outMax = std::min<std::int64_t>(outSong.clip.sourceOffsetSamples + outSong.clip.lengthSamples,
+                                                   outgoing->durationSamples);
+        const auto inMin = std::max<std::int64_t>(0, inSong.clip.sourceOffsetSamples);
+        const auto inMax = std::min<std::int64_t>(inSong.clip.sourceOffsetSamples + inSong.clip.lengthSamples,
+                                                  incoming->durationSamples);
+        TransitionEditor::Waveforms waveforms{
+            mix.sampleRate,
+            {from.clip.mediaId, outMin, outMax, outSong.clip.speed},
+            {to.clip.mediaId, inMin, inMax, inSong.clip.speed},
+        };
+        return TransitionEditor{editing->id,        to.entryId,       from.name,         there,
+                                std::move(choices), std::move(offer), std::move(mashup), std::move(waveforms)};
     }
 
     std::optional<CommandError> editTransition(const Id &song)
