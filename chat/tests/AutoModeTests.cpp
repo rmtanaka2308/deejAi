@@ -736,12 +736,12 @@ TEST_CASE("Dragging one song across AI-moved songs locks only the dragged song",
     talk.advance(20s);
     REQUIRE(talk.agent.texts.size() == 2);
     talk.acceptLatestPrompt();
-    CHECK(talk.runTool("move_in_queue", {{"songId", talk.desk.id("Onda")}, {"afterId", talk.desk.id("Brisa")}})
-              .isError);
-    CHECK_FALSE(talk.runTool("move_in_queue", {{"songId", talk.desk.id("Vento")}, {"afterId", talk.desk.id("Céu")}})
-                    .isError);
-    CHECK_FALSE(talk.runTool("move_in_queue", {{"songId", talk.desk.id("Brisa")}, {"afterId", talk.desk.id("Lume")}})
-                    .isError);
+    CHECK(
+        talk.runTool("move_in_queue", {{"songId", talk.desk.id("Onda")}, {"afterId", talk.desk.id("Brisa")}}).isError);
+    CHECK_FALSE(
+        talk.runTool("move_in_queue", {{"songId", talk.desk.id("Vento")}, {"afterId", talk.desk.id("Céu")}}).isError);
+    CHECK_FALSE(
+        talk.runTool("move_in_queue", {{"songId", talk.desk.id("Brisa")}, {"afterId", talk.desk.id("Lume")}}).isError);
     talk.answer();
 }
 

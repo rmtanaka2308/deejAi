@@ -59,24 +59,43 @@ class AutoModeController
 
     // Observes manual edits and undo/redo on the bus so ownership and undone rounds stay accurate.
     void observeHistory(const CommandBus &bus);
-    // Called from a CommandBus observer (read-only) to timestamp queue/analysis changes when they happen.
-    void onProjectChanged(Time now, const CommandBus &bus, const SongAnalyses &analyses);
-    // Syncs trigger state after a manual chat turn finishes so AI edits never trigger an automatic round.
-    void syncAfterManualEdit(const CommandBus &bus, const SongAnalyses &analyses);
+    // Called from a CommandBus observer (read-only) to timestamp queue/analysis changes and record moved entry hints.
+    void onProjectChanged(Time now, const CommandBus &bus, const SongAnalyses &analyses,
+                          const std::vector<Id> &affectedIds);
+    // Absorbs only the songs added or removed by a completed manual chat request, keeping pending or person-added songs
+    // eligible for the next automatic round.
+    void absorbManualRequest(const CommandBus &bus, const SongAnalyses &analyses, const std::vector<Id> &addedSongs,
+                             const std::vector<Id> &removedSongs);
 
     // Returns a round plan when automatic mode should start one now, or nullopt otherwise.
     std::optional<Plan> maybeStart(Time now, const CommandBus &bus, room::Room &room, const SongAnalyses &analyses,
                                    const Transport &transport, bool chatBusy);
 
-    // Code-enforced check before accepting a completed automatic draft. False discards the draft cleanly.
-    bool validateDraft(const Draft &draft, const std::vector<std::pair<Id, Id>> &mashups, const room::Room &room) const;
+    struct DraftCheck
+    {
+        enum class Result
+        {
+            Accept,
+            // Fluency rejected only the reorder; neighbor mashups valid in the current queue still start.
+            MashupsOnly,
+            // Nothing from the draft enters; `note` tells the person in plain Portuguese that the queue stayed as is.
+            Reject,
+        };
+        Result result = Result::Accept;
+        std::vector<std::pair<Id, Id>> keptMashups{};
+        std::vector<std::string> keptMashupTexts{};
+        std::string note{};
+    };
+    // Code-enforced check before accepting a completed automatic draft.
+    DraftCheck validateDraft(const Draft &draft, const std::vector<mcp::RoomTools::PendingMashup> &mashups,
+                             const room::Room &room) const;
 
     // Records the end of an automatic round (applied, rejected, or nothing changed) and pumps any queued mashups.
     void roundEnded(Time now, bool applied, const std::optional<Id> &edit,
                     const std::vector<std::pair<Id, Id>> &mashups, const std::vector<Change> &changes,
                     const CommandBus &bus, room::Room &room);
-    // Called when a manual request preempts an automatic round.
-    void roundPreempted();
+    // Called when a manual request or conversation reset preempts an in-flight automatic round.
+    void roundPreempted(Time now);
 
     // Starts the next queued neighbor mashup (earliest-playing first) when Room is idle.
     void pumpMashups(const CommandBus &bus, room::Room &room);
@@ -107,6 +126,9 @@ class AutoModeController
         // Non-bridge index of each person-fixed song in `origin`.
         std::map<Id, std::size_t> personFixedSlots;
         std::map<Id, ChosenTransition> personTransitions;
+        // Saved so preempting this round restores what it was about to handle.
+        std::optional<TriggerKey> previousLastTriggered{};
+        bool wasImmediate = false;
     };
 
     static TriggerKey triggerOf(const ProjectSnapshot &project, const SongAnalyses &analyses, std::size_t &pendingOut);
@@ -126,6 +148,8 @@ class AutoModeController
     std::map<Id, ChosenTransition> aiTransitions_{};
     std::optional<Id> lastObservedEdit_{};
     std::vector<QueueEntry> lastObservedQueue_{};
+    // Queue entry ids touched by non-auto mutations since `lastObservedEdit_`, used as tie-breakers in LCS.
+    std::set<Id> pendingAffectedIds_{};
 
     std::vector<RoundRecord> appliedRounds_{};
     std::vector<RoundRecord> undoneRounds_{};
@@ -135,6 +159,9 @@ class AutoModeController
     std::optional<Time> batchStartedAt_{};
     std::optional<Time> lastChangeAt_{};
     bool triggerImmediately_ = false;
+    // Set when an initial turn-on round was preempted: stays dirty even if the trigger key matches, while respecting
+    // debounce/cooldown after the preempting manual request ends.
+    bool retryAfterPreempt_ = false;
     std::optional<Time> lastRoundEndedAt_{};
     std::deque<Time> roundStarts_{};
 

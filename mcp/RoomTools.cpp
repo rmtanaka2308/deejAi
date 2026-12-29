@@ -692,6 +692,8 @@ std::vector<Tool> RoomTools::tools()
             const auto after = optionalIdIn(arguments, "afterId");
             if (impl->restrictions.automatic)
             {
+                if (impl->restrictions.lockOrder)
+                    return refusal("Com o aleatório ligado, o modo automático não muda a ordem da fila.");
                 if (impl->restrictions.lockedSongs.contains(song) || impl->isLockedPairMember(song))
                     return refusal("Esta música está em um lugar protegido e não pode ser movida no modo automático.");
                 if (impl->splitsLockedPair(draft, after))
@@ -883,12 +885,12 @@ std::vector<Id> RoomTools::played() const
     return songs;
 }
 
-std::vector<std::pair<Id, Id>> RoomTools::pendingMashups() const
+std::vector<RoomTools::PendingMashup> RoomTools::pendingMashups() const
 {
-    std::vector<std::pair<Id, Id>> pairs;
+    std::vector<PendingMashup> pairs;
     for (const auto &action : impl_->actions)
         if (action.mashupPair)
-            pairs.push_back(*action.mashupPair);
+            pairs.push_back({action.mashupPair->first, action.mashupPair->second, action.text});
     return pairs;
 }
 

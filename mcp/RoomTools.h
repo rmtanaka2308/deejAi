@@ -47,6 +47,8 @@ class RoomTools
     struct Restrictions
     {
         bool automatic = false;
+        // True while shuffle is enabled: automatic mode keeps the queue order and only adjusts transitions/mashups.
+        bool lockOrder = false;
         // Entries whose place cannot be moved (person-fixed, imminent 30 s transition, ready bridge mashups).
         std::set<Id> lockedSongs{};
         // Protected adjacent pairs `to -> from`: neither may move and nothing may be inserted between them.
@@ -80,8 +82,13 @@ class RoomTools
     std::vector<std::string> pending() const;
     // The songs of the queue that it plays, for DraftSession::apply().
     std::vector<Id> played() const;
-    // Neighbor mashup pairs requested during the open automatic round.
-    std::vector<std::pair<Id, Id>> pendingMashups() const;
+    struct PendingMashup
+    {
+        Id voice, base;
+        std::string text;
+    };
+    // Neighbor mashup pairs requested during the open automatic round, with their descriptions for the person.
+    std::vector<PendingMashup> pendingMashups() const;
     const SongAnalyses &analyses() const;
 
   private:

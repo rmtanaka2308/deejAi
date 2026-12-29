@@ -202,6 +202,42 @@ bool areNeighbors(const std::vector<QueueEntry> &queue, const Id &voice, const I
     const auto first = std::ranges::find(queue, voice, &QueueEntry::id);
     return first != queue.end() && std::next(first) != queue.end() && std::next(first)->id == base;
 }
+
+// Longest common subsequence of surviving entries, preferring to keep songs not in `movedHints` on ties so only the
+// dragged song(s) leave the subsequence rather than every song shifted across by the drag.
+std::set<Id> stableOrderEntries(const std::vector<Id> &oldCommon, const std::vector<Id> &newCommon,
+                                const std::set<Id> &movedHints)
+{
+    const auto n = oldCommon.size(), m = newCommon.size();
+    // Score = length * (n + 1) + keptUnhinted, so maximum length always wins and ties prefer unhinted songs.
+    const std::size_t weight = n + 1;
+    std::vector<std::vector<std::size_t>> dp(n + 1, std::vector<std::size_t>(m + 1, 0));
+    for (std::size_t i = n; i-- > 0;)
+        for (std::size_t j = m; j-- > 0;)
+        {
+            if (oldCommon[i] == newCommon[j])
+                dp[i][j] = dp[i + 1][j + 1] + weight + (movedHints.contains(oldCommon[i]) ? 0 : 1);
+            else
+                dp[i][j] = std::max(dp[i + 1][j], dp[i][j + 1]);
+        }
+    std::set<Id> kept;
+    std::size_t i = 0, j = 0;
+    while (i < n && j < m)
+    {
+        if (oldCommon[i] == newCommon[j] &&
+            dp[i][j] == dp[i + 1][j + 1] + weight + (movedHints.contains(oldCommon[i]) ? 0 : 1))
+        {
+            kept.insert(oldCommon[i]);
+            ++i;
+            ++j;
+        }
+        else if (dp[i + 1][j] >= dp[i][j + 1])
+            ++i;
+        else
+            ++j;
+    }
+    return kept;
+}
 } // namespace
 
 void AutoModeController::attach(const CommandBus &bus, const SongAnalyses &analyses)
@@ -222,6 +258,7 @@ void AutoModeController::detach()
     aiTransitions_.clear();
     lastObservedEdit_.reset();
     lastObservedQueue_.clear();
+    pendingAffectedIds_.clear();
     appliedRounds_.clear();
     undoneRounds_.clear();
     lastTriggered_.reset();
@@ -229,6 +266,7 @@ void AutoModeController::detach()
     batchStartedAt_.reset();
     lastChangeAt_.reset();
     triggerImmediately_ = false;
+    retryAfterPreempt_ = false;
     lastRoundEndedAt_.reset();
     roundStarts_.clear();
     active_.reset();
@@ -253,6 +291,7 @@ void AutoModeController::turnOn(Time, const CommandBus &bus, room::Room &room, c
     batchStartedAt_.reset();
     lastChangeAt_.reset();
     triggerImmediately_ = true;
+    retryAfterPreempt_ = false;
 }
 
 void AutoModeController::turnOff(room::Room *room)
@@ -266,6 +305,7 @@ void AutoModeController::turnOff(room::Room *room)
     pendingMashups_.clear();
     waitingAutoMashup_ = false;
     triggerImmediately_ = false;
+    retryAfterPreempt_ = false;
     batchStartedAt_.reset();
     lastChangeAt_.reset();
 }
@@ -311,9 +351,7 @@ void AutoModeController::observeHistory(const CommandBus &bus)
         if (oldIds.contains(entry.id))
             newCommon.push_back(entry.id);
 
-    std::map<Id, std::size_t> oldPos;
-    for (std::size_t i = 0; i < oldCommon.size(); ++i)
-        oldPos[oldCommon[i]] = i;
+    const auto stable = stableOrderEntries(oldCommon, newCommon, pendingAffectedIds_);
 
     for (const auto &entry : currentQueue)
     {
@@ -330,12 +368,8 @@ void AutoModeController::observeHistory(const CommandBus &bus)
         {
             if (!entry.fixed)
                 aiMoved_.erase(entry.id);
-            else if (const auto prev = oldPos.find(entry.id); prev != oldPos.end())
-            {
-                const auto nowIdx = std::size_t(std::ranges::find(newCommon, entry.id) - newCommon.begin());
-                if (nowIdx != prev->second)
-                    personTouched = true;
-            }
+            else if (oldIds.contains(entry.id) && !stable.contains(entry.id))
+                personTouched = true;
         }
         if (personTouched)
         {
@@ -350,10 +384,14 @@ void AutoModeController::observeHistory(const CommandBus &bus)
 
     lastObservedEdit_ = currentEdit;
     lastObservedQueue_ = currentQueue;
+    pendingAffectedIds_.clear();
 }
 
-void AutoModeController::onProjectChanged(Time now, const CommandBus &bus, const SongAnalyses &analyses)
+void AutoModeController::onProjectChanged(Time now, const CommandBus &bus, const SongAnalyses &analyses,
+                                          const std::vector<Id> &affectedIds)
 {
+    if (bus.lastEdit() != lastObservedEdit_)
+        pendingAffectedIds_.insert(affectedIds.begin(), affectedIds.end());
     if (!state_.on)
         return;
     std::size_t pending = 0;
@@ -367,15 +405,29 @@ void AutoModeController::onProjectChanged(Time now, const CommandBus &bus, const
     }
 }
 
-void AutoModeController::syncAfterManualEdit(const CommandBus &bus, const SongAnalyses &analyses)
+void AutoModeController::absorbManualRequest(const CommandBus &bus, const SongAnalyses &analyses,
+                                             const std::vector<Id> &addedSongs, const std::vector<Id> &removedSongs)
 {
     observeHistory(bus);
-    std::size_t pending = 0;
-    const auto key = triggerOf(bus.snapshot(), analyses, pending);
-    lastTriggered_ = key;
-    pendingKey_ = key;
-    batchStartedAt_.reset();
-    lastChangeAt_.reset();
+    if (!lastTriggered_)
+        return;
+    const auto project = bus.snapshot();
+    std::erase_if(lastTriggered_->entries,
+                  [&](const auto &item) { return std::ranges::find(removedSongs, item.first) != removedSongs.end(); });
+    for (const auto &added : addedSongs)
+    {
+        const auto entry = std::ranges::find(project.queue, added, &QueueEntry::id);
+        if (entry == project.queue.end() || isMashupEntry(project, *entry))
+            continue;
+        const bool isPending =
+            !entry->mediaId || analyses.read(*entry->mediaId, std::nullopt).state == SongAnalyses::State::Pending;
+        const auto existing = std::ranges::find(lastTriggered_->entries, added, &std::pair<Id, int>::first);
+        if (existing != lastTriggered_->entries.end())
+            existing->second = isPending ? 0 : 1;
+        else
+            lastTriggered_->entries.emplace_back(added, isPending ? 0 : 1);
+    }
+    std::ranges::sort(lastTriggered_->entries);
 }
 
 AutoModeController::TriggerKey AutoModeController::triggerOf(const ProjectSnapshot &project,
@@ -432,6 +484,7 @@ mcp::RoomTools::Restrictions AutoModeController::buildRestrictions(const Project
 {
     mcp::RoomTools::Restrictions r;
     r.automatic = true;
+    r.lockOrder = project.queueShuffle;
     r.maxMashups = kMaxMashupsPerRound;
 
     const auto &queue = project.queue;
@@ -508,15 +561,26 @@ std::string AutoModeController::buildPrompt(const ProjectSnapshot &project, cons
                                             const ActiveRound &active) const
 {
     std::string text =
-        "[Modo automático do deejAi] Analise toda a fila que ainda falta tocar usando `get_queue` e `suggest_mashups`. "
-        "Reordene músicas livres com `move_in_queue` apenas quando melhorar a fluidez entre vizinhas (andamento, tom "
-        "e energia), escolha transições com `set_transition` onde fizer diferença e peça até " +
-        std::to_string(kMaxMashupsPerRound) +
-        " mashups entre músicas vizinhas com `make_mashup` quando combinarem bem. "
-        "Não tente mexer na música que toca, em passagens prestes a tocar, em mashups prontos nem no que a pessoa "
-        "fixou ou escolheu à mão. Responda em português do Brasil, em 1 ou 2 frases curtas, dizendo o que mudou.";
+        project.queueShuffle
+            ? "[Modo automático do deejAi] O aleatório está ligado: mantenha a ordem atual da fila (não use "
+              "`move_in_queue`). Analise a fila com `get_queue` e `suggest_mashups`, escolha transições com "
+              "`set_transition` onde fizer diferença e peça até " +
+                  std::to_string(kMaxMashupsPerRound) +
+                  " mashups entre músicas vizinhas com `make_mashup` quando combinarem bem. "
+                  "Não tente mexer na música que toca, em passagens prestes a tocar, em mashups prontos nem no que a "
+                  "pessoa escolheu à mão. Responda em português do Brasil, em 1 ou 2 frases curtas, dizendo o que "
+                  "mudou."
+            : "[Modo automático do deejAi] Analise toda a fila que ainda falta tocar usando `get_queue` e "
+              "`suggest_mashups`. Reordene músicas livres com `move_in_queue` apenas quando melhorar a fluidez entre "
+              "vizinhas (andamento, tom e energia), escolha transições com `set_transition` onde fizer diferença e "
+              "peça até " +
+                  std::to_string(kMaxMashupsPerRound) +
+                  " mashups entre músicas vizinhas com `make_mashup` quando combinarem bem. "
+                  "Não tente mexer na música que toca, em passagens prestes a tocar, em mashups prontos nem no que a "
+                  "pessoa fixou ou escolheu à mão. Responda em português do Brasil, em 1 ou 2 frases curtas, dizendo o "
+                  "que mudou.";
 
-    // Provide fluency order guidance from mix::orderQueue when analyses are available.
+    // Provide fluency order guidance from mix::orderQueue when analyses are available and shuffle is off.
     const auto &queue = project.queue;
     std::size_t keep = 0;
     const auto held = room.held();
@@ -525,7 +589,7 @@ std::string AutoModeController::buildPrompt(const ProjectSnapshot &project, cons
             keep = i + 1;
         else
             break;
-    if (keep < queue.size())
+    if (!project.queueShuffle && keep < queue.size())
     {
         auto copy = queue;
         for (auto &entry : copy)
@@ -632,7 +696,7 @@ std::optional<AutoModeController::Plan> AutoModeController::maybeStart(Time now,
         lastChangeAt_ = now;
     }
 
-    const bool isDirty = triggerImmediately_ || !lastTriggered_ || key != *lastTriggered_;
+    const bool isDirty = triggerImmediately_ || retryAfterPreempt_ || !lastTriggered_ || key != *lastTriggered_;
     if (!isDirty)
     {
         if (roundStarts_.size() < kMaxRoundsInWindow)
@@ -680,14 +744,17 @@ std::optional<AutoModeController::Plan> AutoModeController::maybeStart(Time now,
         return std::nullopt;
     }
 
+    ActiveRound active{.origin = project,
+                       .previousLastTriggered = lastTriggered_,
+                       .wasImmediate = triggerImmediately_ || retryAfterPreempt_};
     state_.waiting.reset();
     roundStarts_.push_back(now);
     triggerImmediately_ = false;
+    retryAfterPreempt_ = false;
     lastTriggered_ = key;
     batchStartedAt_.reset();
     lastChangeAt_.reset();
 
-    ActiveRound active{.origin = project};
     active.restrictions = buildRestrictions(project, held, active);
     auto prompt = buildPrompt(project, room, active);
     auto restrictions = active.restrictions;
@@ -695,17 +762,26 @@ std::optional<AutoModeController::Plan> AutoModeController::maybeStart(Time now,
     return Plan{std::move(prompt), std::move(restrictions)};
 }
 
-bool AutoModeController::validateDraft(const Draft &draft, const std::vector<std::pair<Id, Id>> &mashups,
-                                       const room::Room &room) const
+AutoModeController::DraftCheck AutoModeController::validateDraft(
+    const Draft &draft, const std::vector<mcp::RoomTools::PendingMashup> &mashups, const room::Room &room) const
 {
+    const auto reject = [](std::string note) {
+        return DraftCheck{.result = DraftCheck::Result::Reject, .note = std::move(note)};
+    };
     if (!active_)
-        return false;
+        return reject("A fila continuou como estava.");
     const auto &commands = draft.commands();
-    // 1. Only MoveInQueueCommand and SetChosenTransitionCommand are permitted.
+    // 1. Only MoveInQueueCommand and SetChosenTransitionCommand are permitted (and no moves when shuffle is on).
     for (const auto &command : commands)
-        if (!std::holds_alternative<MoveInQueueCommand>(command) &&
-            !std::holds_alternative<SetChosenTransitionCommand>(command))
-            return false;
+    {
+        if (std::holds_alternative<MoveInQueueCommand>(command))
+        {
+            if (active_->restrictions.lockOrder)
+                return reject("Com o aleatório ligado, a fila continuou como estava.");
+        }
+        else if (!std::holds_alternative<SetChosenTransitionCommand>(command))
+            return reject("A fila continuou como estava para respeitar as regras do modo automático.");
+    }
 
     const auto after = draft.snapshot();
     // 2. Person-fixed songs keep their exact non-bridge slot index (bridge mashups do not count).
@@ -714,43 +790,57 @@ bool AutoModeController::validateDraft(const Draft &draft, const std::vector<std
     {
         const auto found = std::ranges::find(afterNonBridge, song);
         if (found == afterNonBridge.end() || static_cast<std::size_t>(found - afterNonBridge.begin()) != expectedIndex)
-            return false;
+            return reject("A fila continuou como estava para respeitar os lugares que você escolheu.");
     }
 
     // 3. Locked pairs remain adjacent and person-chosen transitions remain unchanged.
     for (const auto &[to, from] : active_->restrictions.lockedPairs)
         if (!areNeighbors(after.queue, from, to))
-            return false;
+            return reject("A fila continuou como estava para não mexer nas passagens protegidas.");
     for (const auto &[song, expectedChoice] : active_->personTransitions)
     {
         const auto *paired = room::pairedChoice(after.queue, song);
         if (!paired || paired->chosenTransition != expectedChoice)
-            return false;
+            return reject("A fila continuou como estava para respeitar as transições que você escolheu.");
     }
 
     // 4. Refuse a result that only repeats edits the person previously undid.
     const auto diff = diffOf(active_->origin, after, commands);
     if (mashups.empty() && onlyRepeatsUndone(diff))
-        return false;
+        return reject("A fila continuou como estava para não repetir o que você desfez.");
 
     // 5. Fluency anti-churn: if loose order changed without being justified by a newly adjacent mashup pair in this
-    // round, require strictly better fluency cost.
+    // round, require strictly better fluency cost. Mashups whose songs are already neighbors in `origin` still run.
     const auto beforeNonBridge = nonBridgeIds(active_->origin, active_->origin.queue);
     if (afterNonBridge != beforeNonBridge)
     {
-        const bool enablesMashup = std::ranges::any_of(mashups, [&](const auto &pair) {
-            return areNeighbors(after.queue, pair.first, pair.second) &&
-                   !areNeighbors(active_->origin.queue, pair.first, pair.second);
+        const bool enablesMashup = std::ranges::any_of(mashups, [&](const auto &m) {
+            return areNeighbors(after.queue, m.voice, m.base) && !areNeighbors(active_->origin.queue, m.voice, m.base);
         });
         if (!enablesMashup)
         {
             const auto beforeCost = fluencyCost(active_->origin.queue, room);
             const auto afterCost = fluencyCost(after.queue, room);
             if (beforeCost && afterCost && !(*afterCost + kFluencyMargin < *beforeCost))
-                return false;
+            {
+                DraftCheck partial{.result = DraftCheck::Result::MashupsOnly};
+                for (const auto &m : mashups)
+                    if (areNeighbors(active_->origin.queue, m.voice, m.base) &&
+                        !active_->restrictions.lockedTransitions.contains(m.base))
+                    {
+                        partial.keptMashups.emplace_back(m.voice, m.base);
+                        partial.keptMashupTexts.push_back(m.text);
+                    }
+                if (!partial.keptMashups.empty())
+                {
+                    partial.note = "Mantive a ordem da fila como estava e pedi os mashups abaixo.";
+                    return partial;
+                }
+                return reject("A fila continuou como estava porque a nova ordem não deixava a sequência mais fluida.");
+            }
         }
     }
-    return true;
+    return {};
 }
 
 void AutoModeController::roundEnded(Time now, bool applied, const std::optional<Id> &edit,
@@ -802,6 +892,7 @@ void AutoModeController::roundEnded(Time now, bool applied, const std::optional<
 
     lastObservedEdit_ = bus.lastEdit();
     lastObservedQueue_ = after.queue;
+    pendingAffectedIds_.clear();
 
     if (state_.on && !mashups.empty())
     {
@@ -812,9 +903,17 @@ void AutoModeController::roundEnded(Time now, bool applied, const std::optional<
     }
 }
 
-void AutoModeController::roundPreempted()
+void AutoModeController::roundPreempted(Time now)
 {
-    active_.reset();
+    if (const auto active = std::exchange(active_, std::nullopt))
+    {
+        lastTriggered_ = active->previousLastTriggered;
+        retryAfterPreempt_ = active->wasImmediate;
+        triggerImmediately_ = false;
+        if (!batchStartedAt_)
+            batchStartedAt_ = now;
+        lastChangeAt_ = now;
+    }
 }
 
 void AutoModeController::pumpMashups(const CommandBus &bus, room::Room &room)
@@ -823,7 +922,8 @@ void AutoModeController::pumpMashups(const CommandBus &bus, room::Room &room)
         return;
 
     const auto roomState = room.state();
-    if (roomState.mashup && roomState.mashup->step != room::Mashup::Step::Choosing)
+    // Wait while any mashup work, the mashup picker, or the transition editor is open so the person is not interrupted.
+    if (roomState.mashup || roomState.editor)
         return;
 
     if (waitingAutoMashup_)

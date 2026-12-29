@@ -72,6 +72,8 @@ struct Chat::Impl
         bool isKnown = false;
         // The agent also knows that the changes are not in the project.
         bool isKnownGone = false;
+        // Queue entries added or removed by this manual request, to absorb without hiding person edits.
+        std::vector<Id> manualAdded{}, manualRemoved{};
     };
     struct Project
     {
@@ -257,11 +259,17 @@ struct Chat::Impl
     }
 
     // Drops what is going on, and also what was said.
-    void forgetTalk()
+    void forgetTalk(bool keepAutoMode = false)
     {
         if (project)
+        {
+            const bool wasAuto = lastIs(TurnState::Working) && entries.back().turn.automatic;
             drop();
-        autoMode.turnOff(project ? &project->services.room : nullptr);
+            if (keepAutoMode && wasAuto)
+                autoMode.roundPreempted(clock());
+        }
+        if (!keepAutoMode)
+            autoMode.turnOff(project ? &project->services.room : nullptr);
         restWaits.reset();
         entries.clear();
         closeSession();
@@ -269,10 +277,13 @@ struct Chat::Impl
 
     void switchTo(Agent agent)
     {
-        forgetTalk();
+        forgetTalk(/*keepAutoMode=*/true);
         // It was about the plan of the other one.
         warning.reset();
         preferences.agent = agent;
+        if (autoMode.isOn())
+            if (const auto problem = autoModeAgentProblem(/*allowChecking=*/true))
+                autoMode.failOff(*problem, project ? &project->services.room : nullptr);
     }
 
     // The song that is heard, or that plays first.
@@ -386,12 +397,37 @@ struct Chat::Impl
         {
             const auto *draft = project->request->draft();
             const auto mashups = project->services.tools.pendingMashups();
-            if (!draft || !autoMode.validateDraft(*draft, mashups, project->services.room))
+            const auto check =
+                draft ? autoMode.validateDraft(*draft, mashups, project->services.room)
+                      : AutoModeController::DraftCheck{.result = AutoModeController::DraftCheck::Result::Reject,
+                                                       .note = "A fila continuou como estava."};
+            if (check.result != AutoModeController::DraftCheck::Result::Accept)
             {
                 drop();
-                become(TurnState::Done);
-                autoMode.roundEnded(clock(), false, std::nullopt, {}, {}, project->bus, project->services.room);
+                auto &turn = become(TurnState::Done);
+                turn.answer = check.note;
+                if (check.result == AutoModeController::DraftCheck::Result::MashupsOnly)
+                {
+                    for (const auto &text : check.keptMashupTexts)
+                        turn.changes.push_back({.what = text});
+                    autoMode.roundEnded(clock(), false, std::nullopt, check.keptMashups, turn.changes, project->bus,
+                                        project->services.room);
+                }
+                else
+                    autoMode.roundEnded(clock(), false, std::nullopt, {}, {}, project->bus, project->services.room);
                 return;
+            }
+        }
+        else if (const auto *draft = project->request->draft())
+        {
+            entry.manualAdded.clear();
+            entry.manualRemoved.clear();
+            for (const auto &command : draft->commands())
+            {
+                if (const auto *added = std::get_if<AddToQueueCommand>(&command))
+                    entry.manualAdded.push_back(added->id);
+                else if (const auto *removed = std::get_if<RemoveFromQueueCommand>(&command))
+                    entry.manualRemoved.push_back(removed->entryId);
             }
         }
         const auto answer = project->request->rehearse();
@@ -507,7 +543,8 @@ struct Chat::Impl
                                     entries.back().turn.changes, project->bus, project->services.room);
             }
             else
-                autoMode.syncAfterManualEdit(project->bus, project->services.tools.analyses());
+                autoMode.absorbManualRequest(project->bus, project->services.tools.analyses(),
+                                             entries.back().manualAdded, entries.back().manualRemoved);
             if (ending.couldNot)
                 tellFailure(ending);
             return;
@@ -529,8 +566,9 @@ struct Chat::Impl
         }
     }
 
-    // Why automatic mode cannot run right now due to agent/session unavailability.
-    std::optional<Problem> autoModeAgentProblem() const
+    // Why automatic mode cannot run right now due to agent/session unavailability. With `allowChecking`, a pending
+    // verification is treated as a temporary wait rather than a fatal error.
+    std::optional<Problem> autoModeAgentProblem(bool allowChecking = false) const
     {
         if (!project)
             return Problem{.text = "Abra um projeto para usar o modo automático."};
@@ -540,7 +578,9 @@ struct Chat::Impl
         if (status.problem)
             return status.problem;
         if (!status.ready)
-            return Problem{.text = "Espere o deejAi verificar o " + nameOf(status.agent) + "."};
+            return allowChecking
+                       ? std::nullopt
+                       : std::optional(Problem{.text = "Espere o deejAi verificar o " + nameOf(status.agent) + "."});
         if (status.modelProblem)
             return status.modelProblem;
         if (session.isTooLong)
@@ -554,11 +594,14 @@ struct Chat::Impl
     {
         if (!project || !autoMode.isOn())
             return;
-        if (const auto problem = autoModeAgentProblem())
+        if (const auto problem = autoModeAgentProblem(/*allowChecking=*/true))
         {
             autoMode.failOff(*problem, &project->services.room);
             return;
         }
+        // Agent verification in progress: keep auto mode on and wait for it to finish.
+        if (!statusOf(*preferences.agent).ready)
+            return;
         const bool chatBusy = lastIs(TurnState::Working) || lastIs(TurnState::Proposed) || restWaits.has_value();
         auto plan = autoMode.maybeStart(clock(), project->bus, project->services.room,
                                         project->services.tools.analyses(), project->transport, chatBusy);
@@ -708,7 +751,11 @@ Chat::Chat(Clock clock, Preferences preferences, SavePreferences save)
     impl_->preferences = std::move(preferences);
     impl_->save = std::move(save);
 }
-Chat::~Chat() = default;
+Chat::~Chat()
+{
+    if (impl_ && impl_->project && impl_->project->busObserver != 0)
+        impl_->project->bus.removeObserver(std::exchange(impl_->project->busObserver, 0));
+}
 
 void Chat::attach(AiRequest::Services services, CommandBus &bus, const Transport &transport, agent::McpTarget tools)
 {
@@ -720,10 +767,10 @@ void Chat::attach(AiRequest::Services services, CommandBus &bus, const Transport
                                                   [impl](const AiRequest::Ending &ending) { impl->ended(ending); }});
     impl->project->request->conversationClosed();
     impl->autoMode.attach(bus, impl->project->services.tools.analyses());
-    impl->project->busObserver = bus.addObserver([impl](const ChangeEvent &) {
+    impl->project->busObserver = bus.addObserver([impl](const ChangeEvent &event) {
         if (impl->project)
-            impl->autoMode.onProjectChanged(impl->clock(), impl->project->bus,
-                                            impl->project->services.tools.analyses());
+            impl->autoMode.onProjectChanged(impl->clock(), impl->project->bus, impl->project->services.tools.analyses(),
+                                            event.affectedIds);
     });
     // What is already known did not change with the project.
     if (impl->agents.isChecking())
@@ -861,7 +908,7 @@ void Chat::checkAgents()
 }
 void Chat::newConversation()
 {
-    impl_->forgetTalk();
+    impl_->forgetTalk(/*keepAutoMode=*/true);
 }
 void Chat::setAskFirst(bool on)
 {
@@ -905,7 +952,7 @@ std::optional<CommandError> Chat::send(const std::vector<Piece> &request)
     {
         impl_->drop();
         impl_->become(TurnState::Stopped);
-        impl_->autoMode.roundPreempted();
+        impl_->autoMode.roundPreempted(impl_->clock());
     }
     // The person may have undone something since the last tick().
     impl_->followHistory();
