@@ -139,7 +139,7 @@ struct StubRoom final : room::Control
     {
         return std::nullopt;
     }
-    std::optional<CommandError> next(room::SongChange) override
+    std::optional<CommandError> next(room::SongChange, const std::optional<room::ImmediateTransition> &) override
     {
         return std::nullopt;
     }
@@ -147,7 +147,8 @@ struct StubRoom final : room::Control
     {
         return std::nullopt;
     }
-    std::optional<CommandError> playSong(const Id &, room::SongChange) override
+    std::optional<CommandError> playSong(const Id &, room::SongChange,
+                                         const std::optional<room::ImmediateTransition> &) override
     {
         return std::nullopt;
     }

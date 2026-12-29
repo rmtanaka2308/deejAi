@@ -394,9 +394,9 @@ O C++ monta a mixagem da Sala e manda o estado pronto para desenhar ([ADR 0010](
 | `action.kind` | O que faz | Campos |
 | --- | --- | --- |
 | `play`, `pause` | Toca e pausa | |
-| `next` | Passa para a próxima música. Com o som pausado, ele volta | `change`: `cut` ou `transition`. Sem ele, `transition` |
+| `next` | Passa para a próxima música. Com o som pausado, ele volta | `change`: `cut` ou `transition` (sem ele, `transition`); opcionais `type` (`cut`, `fade`, `crossfade` ou `bassSwap`) e `beats` (exige `type`, e `change` não pode contradizer `type`) |
 | `previous` | Volta ao começo de uma música, tocando ou em pausa: durante uma troca, a que está saindo; depois dos primeiros 3 s, a que toca; antes disso, a anterior. Na primeira, o começo dela. Não entra no desfazer | |
-| `playSong` | Toca uma música da fila agora. Ela vai para a frente, e as que estavam antes ficam logo depois | `songId` e `change` |
+| `playSong` | Toca uma música da fila agora. Ela vai para a frente, e as que estavam antes ficam logo depois | `songId` e `change`; opcionais `type` (`cut`, `fade`, `crossfade` ou `bassSwap`) e `beats` (exige `type`, e `change` não pode contradizer `type`) |
 | `addSongs`, `addFolder` | Abre a escolha de músicas ou de uma pasta | |
 | `addDragged` | Recebe os arquivos que a pessoa está arrastando. A página não vê o caminho deles, então envia este pedido quando o arraste entra nela | |
 | `moveSong` | Muda uma música de lugar na fila | `songId` e `afterId`, a música que fica logo antes dela. Sem `afterId`, ela vira a próxima |

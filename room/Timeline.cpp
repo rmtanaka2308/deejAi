@@ -634,7 +634,9 @@ std::optional<NextChange> arrange(Timeline &timeline, std::size_t settled, const
         if (changes)
         {
             std::optional<mix::TransitionWish> wish;
-            if (const auto chosen = guide.choice && !exit ? guide.choice(from, to) : std::nullopt)
+            if (exit)
+                wish = guide.exitWish;
+            else if (const auto chosen = guide.choice ? guide.choice(from, to) : std::nullopt)
                 wish = {chosen->type, chosen->beats};
             auto entering = fromItsStart(to);
             // What somebody drew on the song belongs to its own speed.

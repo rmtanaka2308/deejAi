@@ -138,3 +138,10 @@ foreach(case IN ITEMS requeueEnd requeueAfter requeueQueue requeueSaved)
     add_test(NAME session.room.${case} COMMAND room_requeue_tests "[${case}]")
     set_tests_properties(session.room.${case} PROPERTIES TIMEOUT 120)
 endforeach()
+
+# Choosing the transition on an immediate song change (#465). Renders through PlaybackEngine from RoomTools calls.
+add_executable(room_immediate_tests RoomImmediateTests.cpp)
+target_link_libraries(room_immediate_tests PRIVATE mcp room mix storage deejai_media audio deejai_tracktion
+    Catch2::Catch2WithMain)
+add_test(NAME session.room.immediate COMMAND room_immediate_tests "[immediate_render]")
+set_tests_properties(session.room.immediate PROPERTIES TIMEOUT 180)

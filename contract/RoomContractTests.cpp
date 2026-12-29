@@ -60,17 +60,27 @@ struct FakeRoom final : room::Control
     {
         return called("pause");
     }
-    std::optional<CommandError> next(room::SongChange change) override
+    std::optional<CommandError> next(room::SongChange change,
+                                     const std::optional<room::ImmediateTransition> &transition) override
     {
-        return called(change == room::SongChange::Cut ? "next cut" : "next");
+        std::string call = change == room::SongChange::Cut ? "next cut" : "next";
+        if (transition)
+            call += " type=" + std::to_string(int(transition->type)) +
+                    (transition->beats ? " beats=" + std::to_string(int(*transition->beats)) : "");
+        return called(call);
     }
     std::optional<CommandError> previous() override
     {
         return called("previous");
     }
-    std::optional<CommandError> playSong(const Id &song, room::SongChange change) override
+    std::optional<CommandError> playSong(const Id &song, room::SongChange change,
+                                         const std::optional<room::ImmediateTransition> &transition) override
     {
-        return called("playSong " + song + (change == room::SongChange::Cut ? " cut" : ""));
+        std::string call = "playSong " + song + (change == room::SongChange::Cut ? " cut" : "");
+        if (transition)
+            call += " type=" + std::to_string(int(transition->type)) +
+                    (transition->beats ? " beats=" + std::to_string(int(*transition->beats)) : "");
+        return called(call);
     }
     std::optional<CommandError> move(const Id &song, const std::optional<Id> &after) override
     {
@@ -708,9 +718,14 @@ TEST_CASE("Each request reaches the Sala once and brings the new state, or the r
         {R"({"kind":"next"})", "next"},
         {R"({"kind":"next","change":"transition"})", "next"},
         {R"({"kind":"next","change":"cut"})", "next cut"},
+        {R"({"kind":"next","type":"crossfade"})", "next type=2"},
+        {R"({"kind":"next","type":"bassSwap","beats":16})", "next type=3 beats=16"},
+        {R"({"kind":"next","change":"cut","type":"cut"})", "next cut type=0"},
         {R"({"kind":"previous"})", "previous"},
         {R"({"kind":"playSong","songId":"a","change":"transition"})", "playSong a"},
         {R"({"kind":"playSong","songId":"a","change":"cut"})", "playSong a cut"},
+        {R"({"kind":"playSong","songId":"a","change":"transition","type":"fade","beats":2})",
+         "playSong a type=1 beats=2"},
         {R"({"kind":"moveSong","songId":"a","afterId":"b"})", "move a after b"},
         {R"({"kind":"moveSong","songId":"a"})", "move a"},
         {R"({"kind":"requeueSong","songId":"a","afterId":"b"})", "requeue a after b"},
@@ -739,6 +754,20 @@ TEST_CASE("Each request reaches the Sala once and brings the new state, or the r
     CHECK(incomplete["error"]["path"].str() == "action.songId");
     CHECK(room.calls.empty());
     CHECK(session.bus.revision() == 0);
+
+    // beats without type, and change contradicting type, are refused without calling the Room.
+    for (const auto &[bad, message] :
+         {std::pair{R"({"kind":"next","beats":8})", "Informe o tipo da transição (type) junto com beats."},
+          std::pair{R"({"kind":"next","change":"cut","type":"fade"})",
+                    "change pede corte seco (cut), mas type pede transição."},
+          std::pair{R"({"kind":"next","change":"transition","type":"cut"})",
+                    "change pede transição, mas type pede corte seco (cut)."},
+          std::pair{R"({"kind":"playSong","songId":"a","change":"transition","beats":8})",
+                    "Informe o tipo da transição (type) junto com beats."},
+          std::pair{R"({"kind":"playSong","songId":"a","change":"cut","type":"crossfade"})",
+                    "change pede corte seco (cut), mas type pede transição."}})
+        refused(session.ask(request(bad)), "InvalidValue", message);
+    CHECK(room.calls.empty());
 }
 
 TEST_CASE("Songs that the person chooses, finds in a folder or drops go to the queue when they finish", "[room]")
