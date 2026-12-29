@@ -107,7 +107,7 @@ class FakeSeparator final : public StemSeparator
         song.interleaved = {song.interleaved.begin() + asked.startSample * song.channels,
                             song.interleaved.begin() + asked.endSample * song.channels};
         askedFrames += asked.length();
-        for (std::size_t i = 0; i < kStemCount; ++i)
+        for (std::size_t i = 0; i < media::kStemCount; ++i)
         {
             auto stem = song.interleaved;
             for (auto &sample : stem)
@@ -117,7 +117,7 @@ class FakeSeparator final : public StemSeparator
             if (i == 3)
                 stem.resize(stem.size() - static_cast<std::size_t>(missingFrames * song.channels));
             writePcmWavFile(request.outputs[i], sampleRate, song.channels, stem, true);
-            for (const double progress : {(static_cast<double>(i) + 1) / kStemCount, 0.1, std::nan("")})
+            for (const double progress : {(static_cast<double>(i) + 1) / media::kStemCount, 0.1, std::nan("")})
                 request.onProgress(progress);
             if (i != 1)
                 continue;
@@ -135,7 +135,7 @@ class FakeSeparator final : public StemSeparator
     // Set before the separation starts.
     std::string version = "1";
     int sampleRate = 44100;
-    std::array<float, kStemCount> volumes{0.4f, 0.3f, 0.2f, 0.1f};
+    std::array<float, media::kStemCount> volumes{0.4f, 0.3f, 0.2f, 0.1f};
     int missingFrames = 0;
     std::optional<float> brokenSample;
     std::optional<SeparationErrorCode> refusal;
@@ -265,7 +265,7 @@ class Session
 // Reads the stems with the library that plays them in the app, and checks that each one is the song, or the part of it
 // that they have, at the volume that the separator gave it, sample by sample.
 void checkStems(const CachedStems &stems, const std::vector<float> &song, int rate, int channels,
-                const std::array<float, kStemCount> &volumes, double tolerance)
+                const std::array<float, media::kStemCount> &volumes, double tolerance)
 {
     const auto all = static_cast<std::int64_t>(song.size()) / channels;
     CHECK(stems.sampleRate == rate);
@@ -274,10 +274,10 @@ void checkStems(const CachedStems &stems, const std::vector<float> &song, int ra
     const auto part = stems.part.value_or(SampleRange{0, all});
     const auto frames = static_cast<int>(part.length());
     const double gain = std::pow(10, stems.gainDb / 20);
-    for (std::size_t i = 0; i < kStemCount; ++i)
+    for (std::size_t i = 0; i < media::kStemCount; ++i)
     {
-        INFO(kStemNames[i]);
-        CHECK(stems.files[i].filename() == std::string(kStemNames[i]) + ".flac");
+        INFO(media::kStemNames[i]);
+        CHECK(stems.files[i].filename() == std::string(media::kStemNames[i]) + ".flac");
         juce::FlacAudioFormat format;
         const std::unique_ptr<juce::AudioFormatReader> reader(
             format.createReaderFor(juce::File(juce::String::fromUTF8(detail::pathToUtf8(stems.files[i]).c_str()))
