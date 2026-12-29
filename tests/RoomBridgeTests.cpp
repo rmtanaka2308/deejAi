@@ -242,5 +242,24 @@ TEST_CASE("The editor reports whether a mashup fits or why it is blocked", "[bri
     REQUIRE(editor->mashup);
     REQUIRE(editor->mashup->blocked);
     CHECK_FALSE(editor->mashup->blocked->empty());
+
+    // A common (non-bridge) mashup right before a song cannot be paired into another mashup (#557).
+    Desk common;
+    common.add("Cais");
+    common.add("Maré");
+    common.add("Lume");
+    common.add("Farol");
+    common.make("Maré", "Farol");
+    const std::string made = "Voz de Maré com a base de Farol";
+    common.add("Brisa");
+    common.learnNew(made);
+    REQUIRE(common.names() == Names{"Cais", "Maré", "Lume", "Farol", made, "Brisa"});
+    REQUIRE_FALSE(rowOf(common, common.id(made)).bridge);
+    REQUIRE(textOf(common.room->editTransition(common.id("Brisa"))) == "accepted");
+    const auto afterMashup = common.room->state().editor;
+    REQUIRE(afterMashup);
+    REQUIRE(afterMashup->mashup);
+    REQUIRE(afterMashup->mashup->blocked);
+    CHECK(afterMashup->mashup->blocked->find("já é um mashup") != std::string::npos);
 }
 } // namespace
