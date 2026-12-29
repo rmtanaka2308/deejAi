@@ -31,6 +31,9 @@ export type Song = {
 /** The one going on, as part of `Playback`. Its beats are not on the screen, so they may be missing. */
 export type CurrentTransition = Omit<Transition, 'beats'> & Partial<Pick<Transition, 'beats'>>
 
+/** Present on a mashup while it joins its two neighboring songs in the queue, or plays between them. */
+export type Bridge = { voice: string, base: string }
+
 /** The id is of the place in the queue, so the same file can be there twice. */
 export type QueuedSong = Song & {
   /** Read, analysed and prepared: it can play as soon as its turn comes. */
@@ -52,6 +55,8 @@ export type QueuedSong = Song & {
   playBlocked?: string
   /** The id that it had among the ones that played, when it went back to the queue. Nothing on the screen shows it. */
   replacesId?: string
+  /** Present while this song is a mashup joining the song right before it to the one right after it. */
+  bridge?: Bridge
 }
 
 export type PlayedSong = Song & {
@@ -77,6 +82,8 @@ export type Playback = {
   change?: number
   /** Present from the start to the end of a transition. `song` is on its way out and `to` on its way in. */
   mix?: { to: Song, transition: CurrentTransition, elapsed: number, total: number }
+  /** Present when the song playing now is a mashup joining the song before it to the next one. */
+  bridge?: Bridge
 }
 
 export type Notice = {
@@ -176,6 +183,8 @@ export type RoomState = {
     transition: Transition
     choices: Record<TransitionType, TransitionChoice>
     suggestion?: Suggestion
+    /** Whether a mashup can join these two songs, or already does. */
+    mashup?: { voiceId: string, bridgeId?: string, reason?: string, blocked?: string }
     /** The automatic order waits for the edit. It belongs to this computer, like the volume. */
     orderWaits?: boolean
   }

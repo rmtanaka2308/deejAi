@@ -2351,6 +2351,16 @@
       "required": [],
       "additionalProperties": false
     },
+    "RoomBridge": {
+      "type": "object",
+      "description": "Present on a mashup while it joins its two neighboring songs in the queue, or plays between them.",
+      "properties": {
+        "voice": { "type": "string", "description": "Name of the song that gives the voice." },
+        "base": { "type": "string", "description": "Name of the song that gives the base." }
+      },
+      "required": ["voice", "base"],
+      "additionalProperties": false
+    },
     "RoomQueuedSong": {
       "type": "object",
       "description": "A song that is still to come.",
@@ -2366,7 +2376,8 @@
         "reading": { "$ref": "#/$defs/RoomSongReading", "description": "Present while its file is being read." },
         "transition": { "$ref": "#/$defs/RoomShownTransition", "description": "How the song before it leads into it. Absent while the app has not placed the two in the mix." },
         "transitionBlocked": { "type": "string", "description": "Why there will be no `transition` to choose, in Portuguese for the person. Absent when there is one, and while the app still prepares it." },
-        "replacesId": { "type": "string", "description": "Id that the song had in `played`, when it went back to the queue as this one. Absent in the others." }
+        "replacesId": { "type": "string", "description": "Id that the song had in `played`, when it went back to the queue as this one. Absent in the others." },
+        "bridge": { "$ref": "#/$defs/RoomBridge", "description": "Present when this song is a mashup joining the song right before it to the one right after it. Absent otherwise." }
       },
       "required": ["id", "name", "ready"],
       "additionalProperties": false
@@ -2439,7 +2450,8 @@
         "endSample": { "$ref": "#/$defs/Index", "description": "Where the song stops being heard, in samples of the project, not included. It can be before the end of the file." },
         "changeSample": { "$ref": "#/$defs/Index", "description": "Where the change to the next song starts, in samples of the project. The same as endSample when there is no next song." },
         "mix": { "$ref": "#/$defs/RoomMix", "description": "The change to the next song. Only while it happens." },
-        "sound": { "$ref": "#/$defs/RoomSound", "description": "What is heard of the song." }
+        "sound": { "$ref": "#/$defs/RoomSound", "description": "What is heard of the song." },
+        "bridge": { "$ref": "#/$defs/RoomBridge", "description": "Present when the song playing now is a mashup joining the song before it to the next one." }
       },
       "required": ["state", "song", "startSample", "endSample", "changeSample", "sound"],
       "additionalProperties": false
@@ -2656,6 +2668,18 @@
       "required": ["id", "transition", "reason"],
       "additionalProperties": false
     },
+    "RoomEditorMashup": {
+      "type": "object",
+      "description": "Whether a mashup can join the two songs of the editor, or already does.",
+      "properties": {
+        "voiceId": { "type": "string", "description": "Id of the song that gives the voice, for `makeMashup`." },
+        "bridgeId": { "type": "string", "description": "Id of the mashup that already joins these two songs. Absent when there is none." },
+        "reason": { "type": "string", "description": "Why the two songs fit in a mashup, in Portuguese for the person. Absent when blocked or when one already joins them." },
+        "blocked": { "type": "string", "description": "Why a mashup cannot join these two songs now, in Portuguese for the person. Absent when it can, or when one already joins them." }
+      },
+      "required": ["voiceId"],
+      "additionalProperties": false
+    },
     "RoomTransitionEditor": {
       "type": "object",
       "description": "The transition between two songs in a row while the person changes it.",
@@ -2666,6 +2690,7 @@
         "transition": { "$ref": "#/$defs/RoomShownTransition", "description": "What plays if nobody changes anything." },
         "choices": { "$ref": "#/$defs/RoomTransitionChoices", "description": "What fits between the two songs now." },
         "suggestion": { "$ref": "#/$defs/RoomTransitionSuggestion", "description": "What the app would choose between these two songs, when the current transition was chosen and differs from it. Absent otherwise, when dismissed, or when suggestions are off." },
+        "mashup": { "$ref": "#/$defs/RoomEditorMashup", "description": "Whether a mashup can join these two songs, or already does. Absent when the Sala makes no mashups." },
         "orderWaits": { "type": "boolean", "description": "Whether the automatic order of the queue waits for this edit. The person chooses it for this computer." }
       },
       "required": ["id", "songId", "from", "transition", "choices", "orderWaits"],
