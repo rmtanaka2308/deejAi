@@ -1,8 +1,9 @@
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { endAgent } from './agentProcess.ts'
-import { buildClaudeSessionEnv } from './claudeAdapter.ts'
+import { applyClaudeIsolationEnv } from './claudeAdapter.ts'
 import { createClaudeControl } from './claudeControl.ts'
+import { resolveAccountEnv } from './isolation.ts'
 import { entriesOf, knownEfforts, MODEL_TIMEOUT_MS, readModel } from './models.ts'
 import { resolveAgentCommand } from './program.ts'
 import { createSessionFolder } from './sessionFolder.ts'
@@ -46,7 +47,9 @@ function readClaudeModels(response: unknown): AgentModel[] {
 }
 
 export async function listClaudeModels(options: AgentCommandOptions = {}): Promise<AgentModel[]> {
-  const env = buildClaudeSessionEnv(options.env)
+  const resolved = resolveAccountEnv('claude', options)
+  if ('error' in resolved) return []
+  const env = applyClaudeIsolationEnv(resolved.env)
   const program = resolveAgentCommand('claude', options, env)
   if ('error' in program) return []
   const folder = createSessionFolder()

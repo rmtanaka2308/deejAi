@@ -145,40 +145,76 @@ for (const agent of ['claude', 'codex'] as const) {
   })
 }
 
-test('contas (claude): troca entre contas e volta ao padrao sem vazar variavel entre sessoes', async () => {
-  await withTempRoot(async root => {
-    const startupDir = makeAccountFolder(root, 'startup', true)
-    const accountA = makeAccountFolder(root, 'account-a', true)
-    const accountB = makeAccountFolder(root, 'account-b', true)
-    const reportPath = join(root, 'report.json')
-    const mcp = await startFakeMcpServer()
-
-    try {
-      await withEnv({ CLAUDE_CONFIG_DIR: startupDir, FAKE_AGENT_REPORT: reportPath }, async () => {
-        for (const [configDir, expected] of [
-          [accountA, accountA],
-          [accountB, accountB],
-          [undefined, startupDir],
-        ] as const) {
-          const session = await startAgentSession({
-            agent: 'claude',
-            mcp: { url: mcp.url, token: mcp.token },
-            onEvent: () => {},
-            ...fakeOptions('claude', configDir ? { configDir } : {}),
-          })
-          await session.stop()
-          const report = JSON.parse(readFileSync(reportPath, 'utf8')) as {
-            envSnapshot: { CLAUDE_CONFIG_DIR: string | null }
-          }
-          assert.equal(report.envSnapshot.CLAUDE_CONFIG_DIR, expected)
-          assert.equal(process.env.CLAUDE_CONFIG_DIR, startupDir, 'nao deve alterar process.env')
-        }
-      })
-    } finally {
-      await mcp.close()
-    }
+for (const agent of ['claude', 'codex'] as const) {
+  test(`contas (${agent}): iniciar sessao com pasta inexistente recusa com account_folder_missing sem vazar o caminho`, async () => {
+    await withTempRoot(async root => {
+      const missingDir = join(root, 'sessao-pasta-inexistente')
+      const mcp = await startFakeMcpServer()
+      const events: Array<{ type: string; error?: { code?: string; message?: string; hint?: string } }> = []
+      try {
+        await assert.rejects(
+          () =>
+            startAgentSession({
+              agent,
+              mcp: { url: mcp.url, token: mcp.token },
+              onEvent: event => events.push(event as typeof events[number]),
+              ...fakeOptions(agent, { configDir: missingDir }),
+            }),
+          (err: unknown) => {
+            const agentError = (err as { agentError?: { code?: string; message?: string; hint?: string } }).agentError
+            assert.equal(agentError?.code, 'account_folder_missing')
+            assert.ok(!agentError?.message?.includes(missingDir))
+            assert.ok(!agentError?.hint?.includes(missingDir))
+            return true
+          },
+        )
+        assert.equal(existsSync(missingDir), false, 'nao deve criar a pasta ausente')
+        assert.equal(events.at(-1)?.type, 'error')
+        assert.equal(events.at(-1)?.error?.code, 'account_folder_missing')
+      } finally {
+        await mcp.close()
+      }
+    })
   })
-})
+}
+
+for (const agent of ['claude', 'codex'] as const) {
+  test(`contas (${agent}): troca entre contas e volta ao padrao sem vazar variavel entre sessoes`, async () => {
+    await withTempRoot(async root => {
+      const envVar = envVarFor(agent)
+      const startupDir = makeAccountFolder(root, 'startup', true)
+      const accountA = makeAccountFolder(root, 'account-a', true)
+      const accountB = makeAccountFolder(root, 'account-b', true)
+      const reportPath = join(root, 'report.json')
+      const mcp = await startFakeMcpServer()
+
+      try {
+        await withEnv({ [envVar]: startupDir, FAKE_AGENT_REPORT: reportPath }, async () => {
+          for (const [configDir, expected] of [
+            [accountA, accountA],
+            [accountB, accountB],
+            [undefined, startupDir],
+          ] as const) {
+            const session = await startAgentSession({
+              agent,
+              mcp: { url: mcp.url, token: mcp.token },
+              onEvent: () => {},
+              ...fakeOptions(agent, configDir ? { configDir } : {}),
+            })
+            await session.stop()
+            const report = JSON.parse(readFileSync(reportPath, 'utf8')) as {
+              envSnapshot: Record<string, string | null>
+            }
+            assert.equal(report.envSnapshot[envVar], expected)
+            assert.equal(process.env[envVar], startupDir, 'nao deve alterar process.env')
+          }
+        })
+      } finally {
+        await mcp.close()
+      }
+    })
+  })
+}
 
 test('contas: processo da ponte aceita configDir em op status e nao altera pasta de login', async () => {
   await withTempRoot(async root => {
@@ -199,7 +235,10 @@ test('contas: processo da ponte aceita configDir em op status e nao altera pasta
       windowsHide: true,
     })
 
-    const rl = createInterface({ input: child.stdout })
+    assert.ok(child.stdout && child.stdin)
+    const stdout = child.stdout
+    const stdin = child.stdin
+    const rl = createInterface({ input: stdout })
     const lines: Array<Record<string, unknown>> = []
     let notify: (() => void) | null = null
     rl.on('line', line => {
@@ -233,7 +272,7 @@ test('contas: processo da ponte aceita configDir em op status e nao altera pasta
         commandArgsPrefix: [fakeClaudeScript],
       }
 
-      child.stdin.write(`${JSON.stringify({
+      stdin.write(`${JSON.stringify({
         id: '1',
         op: 'status',
         agent: 'claude',
@@ -244,7 +283,7 @@ test('contas: processo da ponte aceita configDir em op status e nao altera pasta
       assert.equal(connectedStatus.available, true)
       assert.equal(connectedStatus.loggedIn, true)
 
-      child.stdin.write(`${JSON.stringify({
+      stdin.write(`${JSON.stringify({
         id: '2',
         op: 'status',
         agent: 'claude',
@@ -262,7 +301,7 @@ test('contas: processo da ponte aceita configDir em op status e nao altera pasta
       assert.ok(!JSON.stringify(missingReply).includes(missingDir))
       assert.ok(!JSON.stringify(connectedReply).includes(sentinel))
 
-      child.stdin.write(`${JSON.stringify({ id: '3', op: 'shutdown' })}\n`)
+      stdin.write(`${JSON.stringify({ id: '3', op: 'shutdown' })}\n`)
       await waitFor(msg => msg.id === '3')
     } finally {
       rl.close()

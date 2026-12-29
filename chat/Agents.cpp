@@ -32,6 +32,8 @@ std::optional<Problem::Code> causeOf(Code code)
         return Problem::Code::WindowsShellMissing;
     case Code::NotLoggedIn:
         return Problem::Code::NotLoggedIn;
+    case Code::AccountFolderMissing:
+        break;
     case Code::AccountBlocked:
         return Problem::Code::AccountBlocked;
     case Code::UsageLimitReached:

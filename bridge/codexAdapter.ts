@@ -16,8 +16,8 @@ import {
 import { AGENT_BASE_INSTRUCTIONS, AGENT_BEHAVIOR_INSTRUCTIONS } from './instructions.ts'
 import {
   assertLoopbackMcpTarget,
-  buildChildEnv,
   isSpawnEinval,
+  resolveAccountEnv,
 } from './isolation.ts'
 import { createMcpClient } from './mcpClient.ts'
 import { checkChoice, entriesOf, knownEfforts, MODEL_TIMEOUT_MS, readModel } from './models.ts'
@@ -245,7 +245,9 @@ export async function checkCodexStatus(options?: AgentCommandOptions): Promise<A
     }
   }
 
-  const childEnv = buildChildEnv(options.env)
+  const resolved = resolveAccountEnv('codex', options)
+  if ('error' in resolved) return { agent: 'codex', available: false, loggedIn: false, error: resolved.error }
+  const childEnv = resolved.env
   const program = resolveAgentCommand('codex', options, childEnv)
   if ('error' in program) return { agent: 'codex', available: false, loggedIn: false, error: program.error }
   const folder = createSessionFolder()
@@ -357,7 +359,9 @@ export async function checkCodexStatus(options?: AgentCommandOptions): Promise<A
 // https://learn.chatgpt.com/docs/app-server#list-models-modellist
 export async function listCodexModels(options: AgentCommandOptions = {}): Promise<AgentModel[]> {
   if (!options.allowUnverifiedCodex) return []
-  const env = buildChildEnv(options.env)
+  const resolved = resolveAccountEnv('codex', options)
+  if ('error' in resolved) return []
+  const env = resolved.env
   const program = resolveAgentCommand('codex', options, env)
   if ('error' in program) return []
   const folder = createSessionFolder()
@@ -406,7 +410,12 @@ export async function startCodexSession(options: BridgeSessionOptions): Promise<
   }
 
   const mcp = createMcpClient(assertLoopbackMcpTarget(options.mcp))
-  const childEnv = buildChildEnv(options.env)
+  const resolved = resolveAccountEnv('codex', options)
+  if ('error' in resolved) {
+    options.onEvent({ type: 'error', error: resolved.error })
+    throw new AgentFailure(resolved.error)
+  }
+  const childEnv = resolved.env
   const program = resolveAgentCommand('codex', options, childEnv)
   if ('error' in program) {
     options.onEvent({ type: 'error', error: program.error })
