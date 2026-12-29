@@ -45,3 +45,4 @@ O que fica melhor, o que fica pior e o que observar.
 | [0014](0014-musica-recolocada-na-fila.md) | Como guardar uma música que voltou para a fila | Aceita | 2026-12-26 |
 | [0015](0015-stems-com-demucs.md) | Separação em stems com Demucs | Aceita | 2026-12-27 |
 | [0016](0016-musica-com-partes-separadas.md) | Como uma música da Sala toca com as partes separadas | Aceita | 2026-12-27 |
+| [0017](0017-transicao-por-partes.md) | Como guardar a transição por partes | Proposta | 2026-12-29 |
