@@ -617,6 +617,105 @@ TEST_CASE("A loud passage interrupted by silence loses to continuous music", "[m
     CHECK(pairs.front().voice.startSample == a.beats.beats[64]);
 }
 
+constexpr test::Chord kC{0, 4, 7}, kG{7, 11, 2}, kAm{9, 0, 4}, kF{5, 9, 0}, kCSharp{1, 5, 8}, kSilent{-1, -1, -1};
+
+TEST_CASE("Of two pairs that only differ in the chords, the one whose notes agree comes first and says why",
+          "[mashups]")
+{
+    auto voice = test::music("voice", 120, "8B"), alike = test::music("alike", 120, "8B"),
+         apart = test::music("apart", 120, "8B");
+    test::setChords(voice, {kC, kG, kAm, kF});
+    test::setChords(alike, {kC, kG, kAm, kF});
+    // The same chords, but never at the same time.
+    test::setChords(apart, {kG, kF, kG, kG});
+    const MashupSong songs[]{{id(1), &voice}, {id(2), &apart}, {id(3), &alike}};
+    const auto pairs = suggestMashups(songs);
+    REQUIRE(pairs.size() == 6);
+    CHECK(pairs[0].voice.mediaId == id(1));
+    CHECK(pairs[0].backing.mediaId == id(3));
+    CHECK_THAT(pairs[0].reason.chords.value(), WithinAbs(1, 1e-6));
+    CHECK(pairs[0].reason.text == "Mesmo ritmo e tom. As notas dos dois trechos também combinam.");
+    CHECK_FALSE(chordsClash(pairs[0].reason));
+
+    const auto worse = std::get<MashupSuggestion>(matchMashup(songs[0], songs[1]));
+    CHECK(worse.reason.chords.value() < 0.5);
+    CHECK(worse.score < pairs[0].score);
+}
+
+TEST_CASE("Keys that fit do not hide notes that clash", "[mashups]")
+{
+    auto a = test::music("a", 120, "8B"), b = test::music("b", 120, "8B");
+    test::setChords(a, {kC});
+    test::setChords(b, {kCSharp});
+    const auto pair = std::get<MashupSuggestion>(matchMashup({id(1), &a}, {id(2), &b}));
+    // No note in common: (0 - 9/12) / (3 - 9/12).
+    CHECK_THAT(pair.reason.chords.value(), WithinAbs(-1.0 / 3, 1e-6));
+    CHECK(chordsClash(pair.reason));
+    CHECK(pair.reason.text == "Mesmo ritmo e tom, mas as notas dos dois trechos podem se chocar.");
+}
+
+TEST_CASE("The chords are compared with the voice already shifted, and at half tempo too", "[mashups]")
+{
+    // The voice goes up one semitone, from C to C#.
+    auto low = test::music("low", 120, "8B"), high = test::music("high", 120, "3B");
+    test::setChords(low, {kC});
+    test::setChords(high, {kCSharp});
+    const auto shifted = std::get<MashupSuggestion>(matchMashup({id(1), &low}, {id(2), &high}));
+    REQUIRE(shifted.reason.voiceSemitones == 1);
+    CHECK_THAT(shifted.reason.chords.value(), WithinAbs(1, 1e-6));
+    CHECK(shifted.reason.text == "O tom combina se a voz subir um pouco. As notas dos dois trechos também combinam.");
+    const auto back = std::get<MashupSuggestion>(matchMashup({id(2), &high}, {id(1), &low}));
+    REQUIRE(back.reason.voiceSemitones == -1);
+    CHECK_THAT(back.reason.chords.value(), WithinAbs(1, 1e-6));
+
+    // One bar of the slow song has two of the fast one. Each chord lasts as long in both.
+    auto slow = test::music("slow", 70, "8B"), fast = test::music("fast", 140, "8B", test::Beat::Steady, 192);
+    test::setChords(slow, {kC, kG});
+    test::setChords(fast, {kC, kC, kG, kG});
+    for (const bool sungSlow : {true, false})
+    {
+        CAPTURE(sungSlow);
+        const MashupSong one{id(3), &slow}, other{id(4), &fast};
+        const auto pair = std::get<MashupSuggestion>(sungSlow ? matchMashup(one, other) : matchMashup(other, one));
+        CHECK_THAT(pair.reason.chords.value(), WithinAbs(1, 1e-6));
+    }
+}
+
+TEST_CASE("Without clear notes in most of the excerpt, the chords change neither the order nor the words", "[mashups]")
+{
+    const auto plain = test::music("a", 120, "8B");
+    auto a = plain, b = test::music("b", 120, "8B");
+    test::setChords(a, {kC});
+    test::setChords(b, {kCSharp, kSilent, kSilent, kSilent});
+    const auto pair = std::get<MashupSuggestion>(matchMashup({id(1), &a}, {id(2), &b}));
+    CHECK_FALSE(pair.reason.chords);
+    CHECK_FALSE(chordsClash(pair.reason));
+    CHECK(pair == std::get<MashupSuggestion>(matchMashup({id(1), &plain}, {id(2), &b})));
+    CHECK(pair.reason.text == "Mesmo ritmo e tom.");
+}
+
+TEST_CASE("A bridge tells about the notes of its own excerpts, not of the loudest ones", "[mashups]")
+{
+    auto a = test::music("a", 120, "8B", test::Beat::Steady, 240), b = test::music("b", 120, "8B");
+    test::setChords(a, {kC});
+    test::setChords(b, {kC});
+    // The end of the first song, where the bridge takes the voice from, has other notes. Its loudest part is before.
+    for (auto &bar : a.harmony)
+        if (bar.startSample > a.durationSamples / 2)
+        {
+            bar.chroma = {};
+            for (const int note : kCSharp)
+                bar.chroma[static_cast<std::size_t>(note)] = 1.0 / 3;
+        }
+    setLevel(a, 0, 40, -10);
+    const MashupSong first{id(1), &a}, second{id(2), &b};
+    const auto loudest = std::get<MashupSuggestion>(matchMashup(first, second));
+    const auto bridge = std::get<MashupSuggestion>(matchBridge(first, second, kAnyVoice));
+    CHECK_FALSE(chordsClash(loudest.reason));
+    CHECK(chordsClash(bridge.reason));
+    CHECK(bridge.score < loudest.score);
+}
+
 TEST_CASE("Preselecting mashups for 200 four-minute songs takes less than 100 ms", "[mashupPerformance]")
 {
     std::vector<AudioAnalysis> analyses;
@@ -627,6 +726,7 @@ TEST_CASE("Preselecting mashups for 200 four-minute songs takes less than 100 ms
         // Even the most crowded list must fit: all 200 * 199 directions qualify.
         const int bpm = 120 + static_cast<int>(i % 7);
         analyses.push_back(test::music(id(i), bpm, i % 2 ? "8B" : "3B", test::Beat::Steady, bpm * 4));
+        test::setChords(analyses.back(), {kC, kG, kAm, kF});
         songs.push_back({id(i), &analyses.back()});
     }
     // Check the full workload before timing it. An empty result would be fast for the wrong reason.

@@ -38,6 +38,10 @@ struct MashupReason
     int voiceSemitones = 0;
     bool sameKey = false; // Before shifting. Compatible keys can differ.
     std::string text;
+    // How alike the notes of the two excerpts are, bar by bar and with the voice already shifted: 1 when they are the
+    // same, about 0 when they have nothing to do with each other, and less when they avoid each other. Absent when
+    // hardly any bar has clear notes.
+    std::optional<double> chords{};
 
     bool operator==(const MashupReason &) const = default;
 };
@@ -50,6 +54,9 @@ struct MashupSuggestion
 
     bool operator==(const MashupSuggestion &) const = default;
 };
+
+// The keys fit, but the notes that sound together in these excerpts mostly do not (#137). The person may still like it.
+bool chordsClash(const MashupReason &reason);
 
 // Pure preselection (RF-40). Both directions compete independently. Each round
 // takes the highest scores first, deferring repeated songs to the next round.

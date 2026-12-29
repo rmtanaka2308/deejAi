@@ -3,11 +3,14 @@
 // Music made of nothing but beats, for the tests.
 #include "AudioAnalysis.h"
 
+#include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <random>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace deejai::mix::test
 {
@@ -52,6 +55,21 @@ inline media::AudioAnalysis music(const std::string &name, double bpm, std::stri
             song.keyEnergy.key = each;
     song.grid = media::buildBeatGrid(song.beats, song.keyEnergy.energy, song.durationSamples, rate);
     return song;
+}
+
+// Three notes for each bar, by pitch class, which repeat until the end of the song. A bar without notes is {-1}.
+using Chord = std::array<int, 3>;
+inline void setChords(media::AudioAnalysis &song, const std::vector<Chord> &chords)
+{
+    song.harmony.clear();
+    for (std::size_t bar = 0; bar < song.beats.downbeats.size(); ++bar)
+    {
+        media::BarHarmony harmony{song.beats.downbeats[bar], {}, {}};
+        for (const int note : chords[bar % chords.size()])
+            if (note >= 0)
+                harmony.chroma[static_cast<std::size_t>(note)] = 1.0 / 3;
+        song.harmony.push_back(harmony);
+    }
 }
 
 inline double between(std::mt19937 &random, double low, double high)

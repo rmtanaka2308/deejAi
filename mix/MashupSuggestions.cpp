@@ -12,6 +12,7 @@
 #include "Transition.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <functional>
@@ -42,10 +43,24 @@ constexpr double kVoiceBelowSongDb = 20;
 constexpr double kMaxRestSeconds = 4, kMaxFirstRestSeconds = 1;
 constexpr double kMinSungShare = 0.25;
 
+// Of the likeness of the notes, to be tuned by listening. Two chords of three notes that share all of them give 1, two
+// of them 0.56, one of them 0.11, and none -0.33.
+constexpr double kAlikeChords = 0.5, kClashingChords = 0;
+// What notes that are the same add to the score, and what opposite ones take. A semitone of shift costs 20.
+constexpr double kChordPoints = 10;
+
 struct Excerpt
 {
     std::int64_t start = 0, end = 0;
     double level = -std::numeric_limits<double>::infinity();
+};
+
+// The notes of one bar, ready to be compared with many others: the sum of the products of two is their likeness.
+struct Bar
+{
+    std::int64_t start = 0, end = 0;
+    bool hasNotes = false;
+    std::array<float, 12> notes{};
 };
 
 struct PreparedSong
@@ -55,6 +70,7 @@ struct PreparedSong
     // Indexed by beat count. One backing bar can take two, four or eight voice beats.
     std::vector<Excerpt> excerpts;
     std::vector<int> backingChoices;
+    std::vector<Bar> bars{};
 };
 
 // Average in dB to give quiet passages more weight. A full pause rules out
@@ -193,6 +209,67 @@ void chooseExcerpts(PreparedSong &song, const media::AudioAnalysis &analysis)
     });
 }
 
+std::vector<Bar> barsOf(const media::AudioAnalysis &analysis)
+{
+    const auto &harmony = analysis.harmony;
+    std::vector<Bar> bars(harmony.size());
+    for (std::size_t i = 0; i < bars.size(); ++i)
+    {
+        auto &bar = bars[i];
+        bar.start = harmony[i].startSample;
+        bar.end = i + 1 < bars.size() ? harmony[i + 1].startSample : analysis.durationSamples;
+        // The chroma is of power, where the loudest note, often the bass, hides the others.
+        std::array<double, 12> level{};
+        std::ranges::transform(harmony[i].chroma, level.begin(), [](double power) { return std::sqrt(power); });
+        const double mean = std::accumulate(level.begin(), level.end(), 0.0) / 12;
+        double square = 0;
+        for (auto &note : level)
+        {
+            note -= mean;
+            square += note * note;
+        }
+        // All twelve notes alike, as in silence, say nothing.
+        bar.hasNotes = square > 1e-6;
+        if (bar.hasNotes)
+            std::ranges::transform(level, bar.notes.begin(),
+                                   [&](double note) { return static_cast<float>(note / std::sqrt(square)); });
+    }
+    return bars;
+}
+
+// As in MashupReason::chords. The two excerpts sound together from the first sample to the last.
+std::optional<double> compareChords(const PreparedSong &voice, const Excerpt &sung, const PreparedSong &backing,
+                                    const Excerpt &played, int shift)
+{
+    const double pace = static_cast<double>(sung.end - sung.start) / static_cast<double>(played.end - played.start);
+    auto base = std::ranges::upper_bound(backing.bars, played.start, {}, &Bar::end);
+    auto over = std::ranges::upper_bound(voice.bars, sung.start, {}, &Bar::end);
+    double sum = 0;
+    int places = 0, compared = 0;
+    for (; base != backing.bars.end() && base->start < played.end; ++base)
+        // In each half of the bar, because at half or double tempo a bar of one song has two of the other.
+        for (const double part : {0.25, 0.75})
+        {
+            const auto at = base->start + std::llround(part * static_cast<double>(base->end - base->start));
+            if (at < played.start || at >= played.end)
+                continue;
+            ++places;
+            const auto sungAt = sung.start + std::llround(pace * static_cast<double>(at - played.start));
+            while (over != voice.bars.end() && over->end <= sungAt)
+                ++over;
+            if (over == voice.bars.end() || over->start > sungAt || !over->hasNotes || !base->hasNotes)
+                continue;
+            ++compared;
+            float likeness = 0;
+            for (int note = 0; note < 12; ++note)
+                likeness += over->notes[note] * base->notes[(note + shift + 12) % 12];
+            sum += likeness;
+        }
+    if (!compared || compared * 2 < places)
+        return std::nullopt;
+    return sum / compared;
+}
+
 // Two imports have different media IDs even when they decoded to the same WAV.
 bool isSameSong(const Id &id, const std::string &audioSha256, const Id &otherId, const std::string &otherSha256)
 {
@@ -212,6 +289,7 @@ std::variant<PreparedSong, MashupObstacle> prepare(const MashupSong &input)
         return MashupObstacle::NoKey;
     PreparedSong song{input.mediaId, std::move(traits), {}, {}};
     chooseExcerpts(song, analysis);
+    song.bars = barsOf(analysis);
     // At half tempo the voice may need only half of its last bar.
     if (std::ranges::none_of(song.excerpts, [](const Excerpt &excerpt) { return excerpt.end != 0; }))
         return MashupObstacle::TooShort;
@@ -274,6 +352,19 @@ std::string_view explanation(double speed, int shift, bool sameKey)
     return sameKey ? "Mesmo ritmo e tom." : "Mesmo ritmo e tons que combinam.";
 }
 
+std::string explanation(double speed, int shift, bool sameKey, std::optional<double> chords)
+{
+    std::string text(explanation(speed, shift, sameKey));
+    if (chords && *chords >= kAlikeChords)
+        return text + " As notas dos dois trechos também combinam.";
+    if (chords && *chords < kClashingChords)
+    {
+        text.pop_back(); // the full stop
+        return text + ", mas as notas dos dois trechos podem se chocar.";
+    }
+    return text;
+}
+
 double scoreOf(double speed, int shift, double differenceDb)
 {
     // Speed and pitch are actual edits. Whole-song energy is only a weak clue before separation.
@@ -288,7 +379,19 @@ struct Pair
     int voiceBeats, backingBeats;
     double speed;
     int shift;
-    double score;
+    // Of the loudest excerpts.
+    std::optional<double> chords;
+    // Without the chords.
+    double fit;
+
+    double score() const
+    {
+        return scoreWith(chords);
+    }
+    double scoreWith(std::optional<double> likeness) const
+    {
+        return fit + kChordPoints * likeness.value_or(0);
+    }
 };
 
 // How many beats the voice sings over these ones of the base. Absent when no excerpt of the voice is that long.
@@ -312,8 +415,14 @@ std::variant<Pair, MashupObstacle> match(const std::vector<PreparedSong> &songs,
         return MashupObstacle::KeysClash;
     for (const int beats : songs[b].backingChoices)
         if (const auto needed = voiceBeats(songs[v], songs[b], speed, beats))
-            return Pair{
-                v, b, *needed, beats, speed, *shift, scoreOf(speed, *shift, voice.energyDbfs - backing.energyDbfs)};
+            return Pair{v,
+                        b,
+                        *needed,
+                        beats,
+                        speed,
+                        *shift,
+                        compareChords(songs[v], songs[v].excerpts[*needed], songs[b], songs[b].excerpts[beats], *shift),
+                        scoreOf(speed, *shift, voice.energyDbfs - backing.energyDbfs)};
     return MashupObstacle::LengthsDiffer;
 }
 
@@ -330,23 +439,28 @@ std::vector<Pair> match(const std::vector<PreparedSong> &songs)
 }
 
 MashupSuggestion suggestion(const std::vector<PreparedSong> &songs, const Pair &pair, const Excerpt &sung,
-                            const Excerpt &played)
+                            const Excerpt &played, std::optional<double> chords)
 {
     const auto &voice = songs[pair.voice], &backing = songs[pair.backing];
     const bool same = voice.traits.key == backing.traits.key;
     return {{voice.id, sung.start, sung.end},
             {backing.id, played.start, played.end},
-            {pair.speed, pair.shift, same, std::string(explanation(pair.speed, pair.shift, same))},
-            pair.score};
+            {pair.speed, pair.shift, same, explanation(pair.speed, pair.shift, same, chords), chords},
+            pair.scoreWith(chords)};
 }
 
 // With the loudest excerpts.
 MashupSuggestion suggestion(const std::vector<PreparedSong> &songs, const Pair &pair)
 {
     return suggestion(songs, pair, songs[pair.voice].excerpts[pair.voiceBeats],
-                      songs[pair.backing].excerpts[pair.backingBeats]);
+                      songs[pair.backing].excerpts[pair.backingBeats], pair.chords);
 }
 } // namespace
+
+bool chordsClash(const MashupReason &reason)
+{
+    return reason.chords && *reason.chords < kClashingChords;
+}
 
 std::vector<MashupSuggestion> suggestMashups(std::span<const MashupSong> input, std::size_t limit)
 {
@@ -440,7 +554,8 @@ std::variant<MashupSuggestion, MashupRefusal> matchBridge(const MashupSong &voic
             if (!wrong || !(*wrong < lowest))
                 continue;
             lowest = *wrong;
-            best = suggestion(songs, pair, *sung, bases.front());
+            best = suggestion(songs, pair, *sung, bases.front(),
+                              compareChords(songs[0], *sung, songs[1], bases.front(), pair.shift));
             if (lowest <= 0)
                 return *best;
         }
