@@ -3527,6 +3527,20 @@ OrderHold Room::holdOrder()
     impl_->calculation.reset();
     return OrderHold(impl_->orderHeld);
 }
+void Room::acceptCurrentOrder()
+{
+    for (const auto &entry : impl_->project().queue)
+    {
+        auto &song = impl_->memory[entry.id];
+        song.seen = true;
+        song.arranged = true;
+    }
+    impl_->calculation.reset();
+}
+std::shared_ptr<const media::AudioAnalysis> Room::analysisOf(const Id &mediaId) const
+{
+    return impl_->changes.analysisOf(mediaId);
+}
 
 void Room::retryNotice(const Id &notice)
 {

@@ -53,6 +53,10 @@ struct FakeChat final : chat::Control
     {
         called(on ? "ask first" : "apply at once");
     }
+    std::optional<CommandError> setAutoMode(bool on) override
+    {
+        return called(on ? "auto mode on" : "auto mode off");
+    }
     std::optional<CommandError> send(const std::vector<chat::Piece> &request) override
     {
         std::string call = "send";

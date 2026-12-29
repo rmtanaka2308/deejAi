@@ -1,6 +1,7 @@
 #include "Chat.h"
 
 #include "Agents.h"
+#include "AutoMode.h"
 #include "ModelChoices.h"
 #include "Preview.h"
 
@@ -26,6 +27,7 @@ constexpr auto kSystem = System::Linux;
 using Time = std::chrono::steady_clock::time_point;
 
 constexpr auto kLabel = "Pedido à IA";
+constexpr auto kAutoLabel = "Modo automático";
 constexpr auto kIsOver = "Este pedido já terminou.";
 constexpr auto kOtherEdit = "Você mudou outra coisa depois. Use Desfazer no alto da tela.";
 constexpr auto kNothingToSee = "O app já voltou essa mudança, então não há o que desfazer aqui.";
@@ -70,6 +72,8 @@ struct Chat::Impl
         bool isKnown = false;
         // The agent also knows that the changes are not in the project.
         bool isKnownGone = false;
+        // Queue entries added or removed by this manual request, to absorb without hiding person edits.
+        std::vector<Id> manualAdded{}, manualRemoved{};
     };
     struct Project
     {
@@ -78,6 +82,7 @@ struct Chat::Impl
         const Transport &transport;
         agent::McpTarget tools;
         std::unique_ptr<AiRequest> request{};
+        ObserverToken busObserver = 0;
     };
     // The conversation of the open project with the chosen agent.
     struct Session
@@ -134,6 +139,7 @@ struct Chat::Impl
     std::optional<Skipped> skipped{};
     // The request is being dropped by this class, which already knows how it ends.
     bool isDropping = false;
+    AutoModeController autoMode{};
 
     Entry *find(const Id &turn)
     {
@@ -158,7 +164,7 @@ struct Chat::Impl
     {
         if (!project)
             return "Abra um projeto para conversar.";
-        if (lastIs(TurnState::Working))
+        if (lastIs(TurnState::Working) && !entries.back().turn.automatic)
             return "Espere a IA terminar ou pare o pedido.";
         if (lastIs(TurnState::Proposed))
             return "Aceite ou recuse a proposta antes de pedir outra coisa.";
@@ -253,10 +259,17 @@ struct Chat::Impl
     }
 
     // Drops what is going on, and also what was said.
-    void forgetTalk()
+    void forgetTalk(bool keepAutoMode = false)
     {
         if (project)
+        {
+            const bool wasAuto = lastIs(TurnState::Working) && entries.back().turn.automatic;
             drop();
+            if (keepAutoMode && wasAuto)
+                autoMode.roundPreempted(clock());
+        }
+        if (!keepAutoMode)
+            autoMode.turnOff(project ? &project->services.room : nullptr);
         restWaits.reset();
         entries.clear();
         closeSession();
@@ -264,10 +277,13 @@ struct Chat::Impl
 
     void switchTo(Agent agent)
     {
-        forgetTalk();
+        forgetTalk(/*keepAutoMode=*/true);
         // It was about the plan of the other one.
         warning.reset();
         preferences.agent = agent;
+        if (autoMode.isOn())
+            if (const auto problem = autoModeAgentProblem(/*allowChecking=*/true))
+                autoMode.failOff(*problem, project ? &project->services.room : nullptr);
     }
 
     // The song that is heard, or that plays first.
@@ -289,6 +305,7 @@ struct Chat::Impl
         auto &turn = entry.turn;
         turn = {.id = std::move(turn.id),
                 .request = std::move(turn.request),
+                .automatic = turn.automatic,
                 .state = state,
                 .answer = std::move(turn.answer)};
         entry.rest.reset();
@@ -376,6 +393,43 @@ struct Chat::Impl
     void proposed()
     {
         auto &entry = entries.back();
+        if (entry.turn.automatic)
+        {
+            const auto *draft = project->request->draft();
+            const auto mashups = project->services.tools.pendingMashups();
+            const auto check =
+                draft ? autoMode.validateDraft(*draft, mashups, project->services.room)
+                      : AutoModeController::DraftCheck{.result = AutoModeController::DraftCheck::Result::Reject,
+                                                       .note = "A fila continuou como estava."};
+            if (check.result != AutoModeController::DraftCheck::Result::Accept)
+            {
+                drop();
+                auto &turn = become(TurnState::Done);
+                turn.answer = check.note;
+                if (check.result == AutoModeController::DraftCheck::Result::MashupsOnly)
+                {
+                    for (const auto &text : check.keptMashupTexts)
+                        turn.changes.push_back({.what = text});
+                    autoMode.roundEnded(clock(), false, std::nullopt, check.keptMashups, turn.changes, project->bus,
+                                        project->services.room);
+                }
+                else
+                    autoMode.roundEnded(clock(), false, std::nullopt, {}, {}, project->bus, project->services.room);
+                return;
+            }
+        }
+        else if (const auto *draft = project->request->draft())
+        {
+            entry.manualAdded.clear();
+            entry.manualRemoved.clear();
+            for (const auto &command : draft->commands())
+            {
+                if (const auto *added = std::get_if<AddToQueueCommand>(&command))
+                    entry.manualAdded.push_back(added->id);
+                else if (const auto *removed = std::get_if<RemoveFromQueueCommand>(&command))
+                    entry.manualRemoved.push_back(removed->entryId);
+            }
+        }
         const auto answer = project->request->rehearse();
         entry.preview = previewFor(answer);
         if (const auto *draft = project->request->draft())
@@ -467,26 +521,111 @@ struct Chat::Impl
         using How = AiRequest::Ending::How;
         if (isDropping)
             return;
+        const bool isAuto = !entries.empty() && entries.back().turn.automatic;
         switch (ending.how)
         {
         case How::Applied:
         case How::NothingChanged:
             // Nothing entered and nothing happened, so there is nothing to lose by trying again.
             if (ending.how == How::NothingChanged && ending.error && ending.happened.empty())
-                return fail(*ending.error);
+            {
+                fail(*ending.error);
+                if (isAuto && entries.back().turn.problem)
+                    autoMode.failOff(*entries.back().turn.problem, &project->services.room);
+                return;
+            }
             finish(ending.how == How::Applied);
+            if (isAuto)
+            {
+                for (const auto &action : ending.happened)
+                    entries.back().turn.changes.push_back({.what = action});
+                autoMode.roundEnded(clock(), ending.how == How::Applied, entries.back().edit, ending.mashups,
+                                    entries.back().turn.changes, project->bus, project->services.room);
+            }
+            else
+                autoMode.absorbManualRequest(project->bus, project->services.tools.analyses(),
+                                             entries.back().manualAdded, entries.back().manualRemoved);
             if (ending.couldNot)
                 tellFailure(ending);
             return;
         case How::Conflict:
-            return conflict(ending.answer);
+            conflict(ending.answer);
+            if (isAuto)
+                autoMode.roundEnded(clock(), false, std::nullopt, {}, {}, project->bus, project->services.room);
+            return;
         case How::Failed:
             if (const auto &error = ending.agentError)
-                return agentFailed(*error);
-            return fail(ending.error.value_or(didNotEnter()));
+                agentFailed(*error);
+            else
+                fail(ending.error.value_or(didNotEnter()));
+            if (isAuto && entries.back().turn.problem)
+                autoMode.failOff(*entries.back().turn.problem, &project->services.room);
+            return;
         case How::Stopped:
             become(TurnState::Stopped);
         }
+    }
+
+    // Why automatic mode cannot run right now due to agent/session unavailability. With `allowChecking`, a pending
+    // verification is treated as a temporary wait rather than a fatal error.
+    std::optional<Problem> autoModeAgentProblem(bool allowChecking = false) const
+    {
+        if (!project)
+            return Problem{.text = "Abra um projeto para usar o modo automático."};
+        if (!preferences.agent)
+            return Problem{.text = "Conecte o Claude Code ou o Codex no chat para usar o modo automático."};
+        const auto status = statusOf(*preferences.agent);
+        if (status.problem)
+            return status.problem;
+        if (!status.ready)
+            return allowChecking
+                       ? std::nullopt
+                       : std::optional(Problem{.text = "Espere o deejAi verificar o " + nameOf(status.agent) + "."});
+        if (status.modelProblem)
+            return status.modelProblem;
+        if (session.isTooLong)
+            return Problem{.text = "Comece uma conversa nova para continuar.", .actions = {Action::NewConversation}};
+        if (const auto failure = project->request->stopFailure())
+            return Problem{.text = failure->message};
+        return std::nullopt;
+    }
+
+    void tryStartAutoMode()
+    {
+        if (!project || !autoMode.isOn())
+            return;
+        if (const auto problem = autoModeAgentProblem(/*allowChecking=*/true))
+        {
+            autoMode.failOff(*problem, &project->services.room);
+            return;
+        }
+        // Agent verification in progress: keep auto mode on and wait for it to finish.
+        if (!statusOf(*preferences.agent).ready)
+            return;
+        const bool chatBusy = lastIs(TurnState::Working) || lastIs(TurnState::Proposed) || restWaits.has_value();
+        auto plan = autoMode.maybeStart(clock(), project->bus, project->services.room,
+                                        project->services.tools.analyses(), project->transport, chatBusy);
+        if (!plan)
+            return;
+        Impl::Entry entry{
+            .turn = {.id = generateId(), .request = {Words{kAutoLabel}}, .automatic = true},
+            .askFirst = false,
+        };
+        entries.push_back(std::move(entry));
+        if (auto error =
+                project->request->start(kAutoLabel, std::move(plan->prompt), requestOf(statusOf(*preferences.agent)),
+                                        std::move(plan->restrictions)))
+        {
+            entries.pop_back();
+            autoMode.failOff(Problem{.text = error->message}, &project->services.room);
+            return;
+        }
+        followRequest();
+        if (project->request->phase() == AiRequest::Phase::Waiting && session.phase == Session::Phase::Closed)
+            openSession();
+        if (const auto count = entries.size(); count > 1)
+            if (auto &before = entries[count - 2]; before.turn.state == TurnState::Conflict)
+                become(before, TurnState::Declined);
     }
 
     void agentFailed(const agent::Error &error)
@@ -612,7 +751,11 @@ Chat::Chat(Clock clock, Preferences preferences, SavePreferences save)
     impl_->preferences = std::move(preferences);
     impl_->save = std::move(save);
 }
-Chat::~Chat() = default;
+Chat::~Chat()
+{
+    if (impl_ && impl_->project && impl_->project->busObserver != 0)
+        impl_->project->bus.removeObserver(std::exchange(impl_->project->busObserver, 0));
+}
 
 void Chat::attach(AiRequest::Services services, CommandBus &bus, const Transport &transport, agent::McpTarget tools)
 {
@@ -623,6 +766,12 @@ void Chat::attach(AiRequest::Services services, CommandBus &bus, const Transport
         std::move(services), AiRequest::Callbacks{[impl] { impl->proposed(); },
                                                   [impl](const AiRequest::Ending &ending) { impl->ended(ending); }});
     impl->project->request->conversationClosed();
+    impl->autoMode.attach(bus, impl->project->services.tools.analyses());
+    impl->project->busObserver = bus.addObserver([impl](const ChangeEvent &event) {
+        if (impl->project)
+            impl->autoMode.onProjectChanged(impl->clock(), impl->project->bus, impl->project->services.tools.analyses(),
+                                            event.affectedIds);
+    });
     // What is already known did not change with the project.
     if (impl->agents.isChecking())
         checkAgents();
@@ -651,6 +800,9 @@ void Chat::detach()
                 entry.turn.undoBlocked = "Este pedido foi em outro projeto.";
         }
     impl_->skipped.reset();
+    if (impl_->project->busObserver != 0)
+        impl_->project->bus.removeObserver(std::exchange(impl_->project->busObserver, 0));
+    impl_->autoMode.detach();
     impl_->closeSession();
     impl_->project.reset();
 }
@@ -701,12 +853,15 @@ void Chat::tick()
     if (impl_->lastIs(TurnState::Proposed) && !impl_->expire())
         impl_->review();
     impl_->followHistory();
+    impl_->autoMode.pumpMashups(impl_->project->bus, impl_->project->services.room);
+    impl_->tryStartAutoMode();
 }
 
 State Chat::state() const
 {
     State state{.agent = impl_->preferences.agent,
                 .askFirst = impl_->preferences.askFirst,
+                .autoMode = impl_->autoMode.state(),
                 .blocked = impl_->blocked(),
                 .warning = impl_->warning,
                 .system = kSystem};
@@ -753,12 +908,36 @@ void Chat::checkAgents()
 }
 void Chat::newConversation()
 {
-    impl_->forgetTalk();
+    impl_->forgetTalk(/*keepAutoMode=*/true);
 }
 void Chat::setAskFirst(bool on)
 {
     if (std::exchange(impl_->preferences.askFirst, on) != on)
         impl_->keep();
+}
+std::optional<CommandError> Chat::setAutoMode(bool on)
+{
+    if (!on)
+    {
+        if (impl_->project && impl_->lastIs(TurnState::Working) && impl_->entries.back().turn.automatic)
+        {
+            impl_->drop();
+            impl_->become(TurnState::Stopped);
+        }
+        impl_->autoMode.turnOff(impl_->project ? &impl_->project->services.room : nullptr);
+        return {};
+    }
+    if (const auto problem = impl_->autoModeAgentProblem())
+    {
+        impl_->autoMode.failOff(*problem, impl_->project ? &impl_->project->services.room : nullptr);
+        return notNow(problem->text);
+    }
+    if (impl_->autoMode.isOn())
+        return {};
+    impl_->autoMode.turnOn(impl_->clock(), impl_->project->bus, impl_->project->services.room,
+                           impl_->project->services.tools.analyses());
+    impl_->tryStartAutoMode();
+    return {};
 }
 
 std::optional<CommandError> Chat::send(const std::vector<Piece> &request)
@@ -768,6 +947,13 @@ std::optional<CommandError> Chat::send(const std::vector<Piece> &request)
     auto text = promptOf(request);
     if (text.find_first_not_of(" \t\r\n") == std::string::npos)
         return CommandError{ErrorCode::InvalidValue, "Escreva o que você quer pedir."};
+    // A manual request from the person preempts any in-flight automatic round.
+    if (impl_->lastIs(TurnState::Working) && impl_->entries.back().turn.automatic)
+    {
+        impl_->drop();
+        impl_->become(TurnState::Stopped);
+        impl_->autoMode.roundPreempted(impl_->clock());
+    }
     // The person may have undone something since the last tick().
     impl_->followHistory();
     impl_->telling.clear();

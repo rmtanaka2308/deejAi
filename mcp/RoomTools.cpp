@@ -160,6 +160,8 @@ struct RoomTools::Impl
         Mashup mashup = Mashup::None;
         // The two songs of the one that it makes, as the tools name them.
         Object names{};
+        // For automatic mode: queued neighbor mashup pair (voiceId, baseId).
+        std::optional<std::pair<Id, Id>> mashupPair{};
     };
     // One thing for `undo` to take back. Playing a song is both an edit and an action. The draft has no step for a song
     // that already was in its place.
@@ -171,9 +173,36 @@ struct RoomTools::Impl
 
     Services services;
     Id request{};
+    Restrictions restrictions{};
     std::vector<Action> actions{};
     std::size_t turns = 0;
     std::vector<Step> done{}, undone{};
+
+    bool isLockedPairMember(const Id &song) const
+    {
+        if (restrictions.lockedPairs.contains(song))
+            return true;
+        return std::ranges::any_of(restrictions.lockedPairs, [&](const auto &pair) { return pair.second == song; });
+    }
+    bool splitsLockedPair(const Draft &draft, const std::optional<Id> &after) const
+    {
+        const auto queue = draft.queue();
+        const auto held = services.room.held();
+        std::optional<Id> heard;
+        bool alreadyPlayed = false;
+        for (std::size_t i = 0; i < held.started && i < held.songs.size(); ++i)
+        {
+            const auto &id = held.songs[i].id;
+            if (std::ranges::find(queue, id, &QueueEntry::id) == queue.end())
+                continue;
+            heard = id;
+            alreadyPlayed = alreadyPlayed || after == id;
+        }
+        const auto before = after && !alreadyPlayed ? after : heard;
+        if (!before)
+            return false;
+        return std::ranges::any_of(restrictions.lockedPairs, [&](const auto &pair) { return pair.second == *before; });
+    }
 
     void forget()
     {
@@ -316,6 +345,9 @@ struct RoomTools::Impl
     ToolResult setTransition(Draft &draft, const Json &arguments)
     {
         const auto song = idIn(arguments, "songId");
+        if (restrictions.automatic &&
+            (restrictions.lockedTransitions.contains(song) || restrictions.lockedPairs.contains(song)))
+            return refusal("Esta transição está protegida e não pode ser mudada no modo automático.");
         const auto type =
             std::ranges::find(kTypes, arguments["type"].str(), &std::pair<TransitionType, std::string>::second)->first;
         const auto chosen = services.room.chooseTransition(
@@ -459,17 +491,65 @@ struct RoomTools::Impl
     {
         if (const auto *why = whyNoModel())
             return refusal(why);
-        const bool replaces = std::ranges::find(actions, Action::Mashup::Cancel, &Action::mashup) != actions.end();
-        auto planned = services.room.planMashup(draft.queue(), voice, base, replaces);
+        const auto queue = draft.queue();
+        if (restrictions.automatic)
+        {
+            const auto first = std::ranges::find(queue, voice, &QueueEntry::id);
+            if (first == queue.end() || std::next(first) == queue.end() || std::next(first)->id != base)
+                return refusal("No modo automático, o mashup só pode ligar duas músicas vizinhas na fila.");
+            if (restrictions.lockedTransitions.contains(base))
+                return refusal("A transição entre estas músicas foi escolhida pela pessoa.");
+            // Never spend an automatic mashup on a pair whose mashup is already in the queue (#555, #556).
+            const auto &project = draft.origin();
+            const auto hashOf = [&](const Id &mediaId) {
+                const auto *media = findMedia(project, mediaId);
+                return !media || media->hash.empty() ? mediaId : media->hash;
+            };
+            if (first->mediaId && std::next(first)->mediaId)
+            {
+                const auto voiceHash = hashOf(*first->mediaId), baseHash = hashOf(*std::next(first)->mediaId);
+                for (const auto &entry : queue)
+                {
+                    if (!entry.mediaId)
+                        continue;
+                    const auto *media = findMedia(project, *entry.mediaId);
+                    if (media && media->mashup && hashOf(media->mashup->voice.mediaId) == voiceHash &&
+                        hashOf(media->mashup->base.mediaId) == baseHash)
+                        return refusal("Estas duas músicas já têm um mashup na fila.");
+                }
+            }
+            std::size_t count = 0;
+            for (const auto &action : actions)
+            {
+                if (action.mashup != Action::Mashup::Make || !action.mashupPair)
+                    continue;
+                ++count;
+                const auto &[otherVoice, otherBase] = *action.mashupPair;
+                if (otherVoice == voice || otherBase == base || otherVoice == base || otherBase == voice)
+                    return refusal("Uma destas músicas já está em outro mashup desta rodada.");
+            }
+            if (count >= restrictions.maxMashups)
+                return refusal("Esta rodada já atingiu o limite de mashups.");
+        }
+        const bool replaces = restrictions.automatic ||
+                              std::ranges::find(actions, Action::Mashup::Cancel, &Action::mashup) != actions.end();
+        auto planned = services.room.planMashup(queue, voice, base, replaces);
         if (const auto *error = std::get_if<CommandError>(&planned))
             return refusal(error->message);
         auto &mashup = std::get<room::Room::PlannedMashup>(planned);
-        // This one takes the place of the one that the same request asked for before.
-        forget(Action::Mashup::Make);
+        if (!restrictions.automatic)
+            // This one takes the place of the one that the same request asked for before.
+            forget(Action::Mashup::Make);
+        auto run = restrictions.automatic
+                       ? std::function<std::optional<CommandError>(bool)>([](bool) { return std::nullopt; })
+                       : std::function<std::optional<CommandError>(bool)>(
+                             [start = std::move(mashup.start)](bool) { return start(); });
         auto &action = wait("Fazer um mashup com a voz de “" + mashup.voice + "” e a base de “" + mashup.base + "”",
-                            [start = std::move(mashup.start)](bool) { return start(); });
+                            std::move(run));
         action.mashup = Action::Mashup::Make;
         action.names = {{"voice", mashup.voice}, {"base", mashup.base}};
+        if (restrictions.automatic)
+            action.mashupPair = {voice, base};
         auto about = action.names;
         about["reason"] = mashup.reason;
         return waiting(std::move(about));
@@ -483,6 +563,8 @@ struct RoomTools::Impl
             about["happens"] = "now, before it started";
             return answer(about);
         }
+        if (restrictions.automatic)
+            return refusal("No modo automático, a IA não pode cancelar um mashup em andamento.");
         const auto last = services.room.lastMashup();
         if (!last || !std::holds_alternative<room::Mashup>(last->now))
             return refusal(kNoMashup);
@@ -588,6 +670,8 @@ std::vector<Tool> RoomTools::tools()
                                      "goes to the end, or to a drawn place while shuffle is on.")}},
                   {}),
         [impl](Draft &draft, const Json &arguments) {
+            if (impl->restrictions.automatic)
+                return refusal("No modo automático, a IA não pode adicionar músicas à fila.");
             const auto song = optionalIdIn(arguments, "songId"), mediaId = optionalIdIn(arguments, "mediaId");
             if (song.has_value() == mediaId.has_value())
                 return refusal(kSongOrMedia);
@@ -601,21 +685,31 @@ std::vector<Tool> RoomTools::tools()
                 edit = impl->services.room.drawPlace(project, std::move(edit));
             return impl->edit(draft, song ? "Colocar na fila de novo" : "Colocar na fila", edit);
         }));
-    tools.push_back(impl->tool("move_in_queue",
-                               "Moves a song in the queue. Fails when the song already started or is about to." + queue,
-                               inputOf("RoomMoveSong"), [impl](Draft &draft, const Json &arguments) {
-                                   const auto song = idIn(arguments, "songId");
-                                   return impl->edit(draft, "Mudar a ordem da fila",
-                                                     room::moveSong(draft.snapshot().queue, impl->services.room.held(),
-                                                                    song, optionalIdIn(arguments, "afterId")),
-                                                     song);
-                               }));
+    tools.push_back(impl->tool(
+        "move_in_queue", "Moves a song in the queue. Fails when the song already started or is about to." + queue,
+        inputOf("RoomMoveSong"), [impl](Draft &draft, const Json &arguments) {
+            const auto song = idIn(arguments, "songId");
+            const auto after = optionalIdIn(arguments, "afterId");
+            if (impl->restrictions.automatic)
+            {
+                if (impl->restrictions.lockOrder)
+                    return refusal("Com o aleatório ligado, o modo automático não muda a ordem da fila.");
+                if (impl->restrictions.lockedSongs.contains(song) || impl->isLockedPairMember(song))
+                    return refusal("Esta música está em um lugar protegido e não pode ser movida no modo automático.");
+                if (impl->splitsLockedPair(draft, after))
+                    return refusal("Não dá para inserir uma música no meio de uma passagem ou mashup protegido.");
+            }
+            return impl->edit(draft, "Mudar a ordem da fila",
+                              room::moveSong(draft.snapshot().queue, impl->services.room.held(), song, after), song);
+        }));
     tools.push_back(impl->tool(
         "remove_from_queue",
         "Takes a song out of the queue. The project keeps its file. Fails when the song already started or is about "
         "to." +
             queue,
         inputOf("RoomRemoveSong"), [impl](Draft &draft, const Json &arguments) {
+            if (impl->restrictions.automatic)
+                return refusal("No modo automático, a IA não pode remover músicas da fila.");
             const auto song = idIn(arguments, "songId");
             return impl->edit(draft, "Tirar da fila",
                               room::removeSong(draft.snapshot().queue, impl->services.room.held(), song), song);
@@ -627,8 +721,11 @@ std::vector<Tool> RoomTools::tools()
         "goes "
         "back to choosing the order by itself, after the request ends. Without a change, it draws nothing." +
             queue,
-        inputOf("RoomSetShuffle"),
-        [impl](Draft &draft, const Json &arguments) { return impl->setShuffle(draft, arguments["on"].boolean()); }));
+        inputOf("RoomSetShuffle"), [impl](Draft &draft, const Json &arguments) {
+            if (impl->restrictions.automatic)
+                return refusal("No modo automático, a IA não pode mudar o modo aleatório.");
+            return impl->setShuffle(draft, arguments["on"].boolean());
+        }));
     tools.push_back(
         impl->tool("set_transition",
                    "Changes how the song right before this one in the queue gives way to it. The two then "
@@ -648,11 +745,15 @@ std::vector<Tool> RoomTools::tools()
 
     tools.push_back(
         impl->tool("play", "Plays the queue." + waits + stays, inputOf("RoomPlay"), [impl](Draft &, const Json &) {
+            if (impl->restrictions.automatic)
+                return refusal("No modo automático, a IA não pode controlar a reprodução.");
             impl->wait("Tocar", [impl](bool) { return impl->services.room.play(); });
             return impl->waiting();
         }));
     tools.push_back(
         impl->tool("pause", "Pauses the queue." + waits + stays, inputOf("RoomPause"), [impl](Draft &, const Json &) {
+            if (impl->restrictions.automatic)
+                return refusal("No modo automático, a IA não pode controlar a reprodução.");
             impl->wait("Pausar", [impl](bool) { return impl->services.room.pause(); });
             return impl->waiting();
         }));
@@ -661,6 +762,8 @@ std::vector<Tool> RoomTools::tools()
                                "played before. Without `change`, `transition`." +
                                    waits + stays,
                                inputOf("RoomNext"), [impl](Draft &, const Json &arguments) {
+                                   if (impl->restrictions.automatic)
+                                       return refusal("No modo automático, a IA não pode controlar a reprodução.");
                                    impl->wait("Ir para a próxima", [impl, change = changeIn(arguments)](bool) {
                                        return impl->services.room.next(change);
                                    });
@@ -672,6 +775,8 @@ std::vector<Tool> RoomTools::tools()
                                "before it." +
                                    waits + stays,
                                inputOf("RoomPrevious"), [impl](Draft &, const Json &) {
+                                   if (impl->restrictions.automatic)
+                                       return refusal("No modo automático, a IA não pode controlar a reprodução.");
                                    impl->wait("Voltar ao começo",
                                               [impl](bool) { return impl->services.room.previous(); });
                                    return impl->waiting();
@@ -682,6 +787,8 @@ std::vector<Tool> RoomTools::tools()
                                    waits +
                                    " `undo` takes back all of it: the song does not play, and returns to its place.",
                                inputOf("RoomPlaySong"), [impl](Draft &draft, const Json &arguments) {
+                                   if (impl->restrictions.automatic)
+                                       return refusal("No modo automático, a IA não pode controlar a reprodução.");
                                    return impl->playSong(draft, idIn(arguments, "songId"), changeIn(arguments));
                                }));
 
@@ -699,15 +806,16 @@ std::vector<Tool> RoomTools::tools()
     tools.push_back(impl->tool(
         "make_mashup",
         "Makes a new song with the voice of one song of the queue over the base of another, out of a passage of 20 to "
-        "30 s of each. Only when the person asks for one, never on your own nor because they asked which songs fit: "
-        "it may keep their computer busy for two minutes. Answers at once with the `reason` why the two fit, or with "
-        "why they do not, to tell the person. It starts when the request ends and goes on after it, so never wait for "
-        "it: `mashup` of `get_queue` says how it goes. When the base is right after the voice in the queue, the new "
-        "song goes between the two and joins them: the voice goes on over the base of the next song, which then goes "
-        "on from there. Neither of the two can be a mashup. It stays out if the first one plays past that point "
-        "meanwhile. Any other mashup enters at the end of the queue. It is an undo step of its own. One at a time. "
-        "Until the request ends, call it again to change the songs, or `cancel_mashup` to give up; `undo` does not "
-        "take it back.",
+        "30 s of each. Only when the person asks for one, or between neighboring songs during automatic mode, never on "
+        "your own in manual chat nor just because the person asked which songs fit: it may keep their computer busy "
+        "for two minutes. Answers at once with the `reason` why the two fit, or with why they do not, to tell the "
+        "person. It starts when the request ends and goes on after it, so never wait for it: `mashup` of `get_queue` "
+        "says how it goes. When the base is right after the voice in the queue, the new song goes between the two and "
+        "joins them: the voice goes on over the base of the next song, which then goes on from there. Neither of the "
+        "two can be a mashup. It stays out if the first one plays past that point meanwhile. Any other mashup enters "
+        "at the end of the queue. It is an undo step of its own. One at a time in manual chat, or up to a few neighbor "
+        "pairs in automatic mode. Until the request ends, call it again to change the songs, or `cancel_mashup` to "
+        "give up; `undo` does not take it back.",
         inputOf("RoomMakeMashup"), [impl](Draft &draft, const Json &arguments) {
             return impl->makeMashup(draft, idIn(arguments, "voiceId"), idIn(arguments, "baseId"));
         }));
@@ -720,9 +828,10 @@ std::vector<Tool> RoomTools::tools()
     return tools;
 }
 
-void RoomTools::begin(const Id &request)
+void RoomTools::begin(const Id &request, Restrictions restrictions)
 {
     impl_->request = request;
+    impl_->restrictions = std::move(restrictions);
     impl_->forget();
 }
 
@@ -733,12 +842,19 @@ RoomTools::Ending RoomTools::end(DraftSession::Outcome outcome)
         return {};
     const auto actions = std::exchange(impl_->actions, {});
     impl_->forget();
+    impl_->restrictions = {};
     if (outcome == Outcome::Gone)
         return {};
     Ending ending;
     const auto before = impl_->services.drafts.lastEdit();
     for (const auto &action : actions)
     {
+        if (action.mashupPair)
+        {
+            ending.mashups.push_back(*action.mashupPair);
+            ending.happened.push_back(action.text);
+            continue;
+        }
         ending.error = action.run(outcome == Outcome::Applied || ending.madeStep);
         // Also when it fails, because the song may have moved before the sound could not start.
         ending.madeStep = impl_->services.drafts.lastEdit() != before;
@@ -767,5 +883,19 @@ std::vector<Id> RoomTools::played() const
         if (action.song)
             songs.push_back(*action.song);
     return songs;
+}
+
+std::vector<RoomTools::PendingMashup> RoomTools::pendingMashups() const
+{
+    std::vector<PendingMashup> pairs;
+    for (const auto &action : impl_->actions)
+        if (action.mashupPair)
+            pairs.push_back({action.mashupPair->first, action.mashupPair->second, action.text});
+    return pairs;
+}
+
+const SongAnalyses &RoomTools::analyses() const
+{
+    return impl_->services.analyses;
 }
 } // namespace deejai::mcp

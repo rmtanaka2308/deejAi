@@ -7,9 +7,12 @@
 #include "StemModelStatus.h"
 
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 // What the AI can do in the Sala (RF-10, RF-30): the same as the person, by the same rules (room/QueueEdits.h).
@@ -40,8 +43,24 @@ class RoomTools
     // For Server::Options. They answer with JSON, and with words for the person when `isError`.
     std::vector<Tool> tools();
 
+    // Guards enforced in code during an automatic DJ round (RF-10, #556).
+    struct Restrictions
+    {
+        bool automatic = false;
+        // True while shuffle is enabled: automatic mode keeps the queue order and only adjusts transitions/mashups.
+        bool lockOrder = false;
+        // Entries whose place cannot be moved (person-fixed, imminent 30 s transition, ready bridge mashups).
+        std::set<Id> lockedSongs{};
+        // Protected adjacent pairs `to -> from`: neither may move and nothing may be inserted between them.
+        std::map<Id, Id> lockedPairs{};
+        // Entries whose transition was chosen by the person and cannot be overwritten or replaced by a mashup.
+        std::set<Id> lockedTransitions{};
+        // Maximum neighbor mashups allowed in one automatic round.
+        std::size_t maxMashups = 3;
+    };
+
     // From now on the tools act on this request of the DraftSession. What another one left to do is forgotten.
-    void begin(const Id &request);
+    void begin(const Id &request, Restrictions restrictions = {});
     struct Ending
     {
         // In the words of pending(): what happened, in order, and what could not, for the reason in `error`.
@@ -50,6 +69,8 @@ class RoomTools
         std::optional<CommandError> error{};
         // Playing a song made an undo step of its own, because the edits of the request had made none.
         bool madeStep = false;
+        // Neighbor mashups queued during an automatic round, ordered from earliest-playing to latest-playing.
+        std::vector<std::pair<Id, Id>> mashups{};
     };
     // For the answer of DraftSession::apply. After Applied and NothingChanged, does what the AI asked to happen at
     // once, in the order in which it asked. The first one that cannot happen ends it. After Conflict and Refused the
@@ -61,6 +82,14 @@ class RoomTools
     std::vector<std::string> pending() const;
     // The songs of the queue that it plays, for DraftSession::apply().
     std::vector<Id> played() const;
+    struct PendingMashup
+    {
+        Id voice, base;
+        std::string text;
+    };
+    // Neighbor mashup pairs requested during the open automatic round, with their descriptions for the person.
+    std::vector<PendingMashup> pendingMashups() const;
+    const SongAnalyses &analyses() const;
 
   private:
     struct Impl;

@@ -71,6 +71,7 @@ class Chat final : public Control
                                             std::optional<Effort> effort) override;
     void checkAgents() override;
     void setAskFirst(bool on) override;
+    std::optional<CommandError> setAutoMode(bool on) override;
     std::optional<CommandError> send(const std::vector<Piece> &request) override;
     std::optional<CommandError> sendAgain(const Id &turn) override;
     std::optional<CommandError> applyRest(const Id &turn) override;
