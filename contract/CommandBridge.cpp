@@ -1053,6 +1053,8 @@ Json encodeTurn(const chat::Turn &turn)
                   {"state", turnState(turn.state)},
                   {"answer", turn.answer},
                   {"changes", std::move(changes)}};
+    if (turn.automatic)
+        result.emplace("automatic", true);
     addText(result, "activity", turn.activity);
     addText(result, "proposalId", turn.proposal);
     // Each of these belongs to one state, even if the chat did not clean it.
@@ -1137,6 +1139,16 @@ Json chatObject(const BridgeServices &services)
                   {"agents", std::move(agents)},
                   {"askFirst", state.askFirst},
                   {"turns", std::move(turns)}};
+    const auto &mode = state.autoMode;
+    if (mode.on || mode.problem)
+    {
+        Object automatic{{"on", mode.on}};
+        if (mode.waiting)
+            automatic.emplace("waiting", *mode.waiting);
+        if (mode.problem)
+            automatic.emplace("problem", encodeProblem(*mode.problem));
+        result.emplace("autoMode", std::move(automatic));
+    }
     if (state.system)
         result.emplace("system", systemName(*state.system));
     if (state.agent)
@@ -1185,6 +1197,8 @@ std::optional<CommandError> actOnChat(chat::Control &chat, const Json &action)
     if (kind == "chooseModel")
         return chat.chooseModel(agent(), action.has("model") ? std::optional(action["model"].str()) : std::nullopt,
                                 action.has("effort") ? std::optional(effortOf(action["effort"].str())) : std::nullopt);
+    if (kind == "setAutoMode")
+        return chat.setAutoMode(action["on"].boolean());
     if (kind == "send")
     {
         std::vector<chat::Piece> request;

@@ -999,6 +999,13 @@ export type ChatSetAskFirst = {
   on: boolean
 }
 
+/** Lets the connected AI adjust the queue, transitions and mashups automatically, or stops it. */
+export type ChatSetAutoMode = {
+  kind: "setAutoMode"
+  /** True to start automatic mode, false to stop it. */
+  on: boolean
+}
+
 /** In pixels of the page. */
 export type ChatSize = number
 
@@ -1074,7 +1081,7 @@ export type ChatNewConversation = {
 }
 
 /** What the person can do in the chat with the AI. */
-export type ChatOperation = ChatChooseAgent | ChatChooseModel | ChatCheckAgents | ChatSetAskFirst | ChatSetLayout | ChatSend | ChatSendAgain | ChatApplyRest | ChatStop | ChatAccept | ChatDecline | ChatUndo | ChatNewConversation
+export type ChatOperation = ChatChooseAgent | ChatChooseModel | ChatCheckAgents | ChatSetAskFirst | ChatSetAutoMode | ChatSetLayout | ChatSend | ChatSendAgain | ChatApplyRest | ChatStop | ChatAccept | ChatDecline | ChatUndo | ChatNewConversation
 
 /** Does something in the chat and answers with its new state. */
 export type ChatRequest = {
@@ -2107,8 +2114,10 @@ export type ChatStartedSong = {
 export type ChatTurn = {
   /** Id of the request. */
   id: string
-  /** What the person wrote. */
+  /** What the person wrote, or a label for an automatic round. */
   request: Array<ChatPiece>
+  /** True for a round started by automatic mode. Absent for a manual request. */
+  automatic?: boolean
   /** Where it is. */
   state: ChatTurnState
   /** What the AI wrote so far. It is plain text, never HTML. Between two states, it grows with ChatText. */
@@ -2137,6 +2146,16 @@ export type ChatTurn = {
   problem?: ChatProblem
 }
 
+/** Automatic mode in the Sala. Working when the last turn is automatic and working. */
+export type ChatAutoMode = {
+  /** Whether automatic mode is on. */
+  on: boolean
+  /** Why the mode is waiting while on. It resumes by itself. */
+  waiting?: string
+  /** Why it could not start or stopped by itself. */
+  problem?: ChatProblem
+}
+
 /** Everything that the chat with the AI shows. */
 export type ChatStatus = {
   /** Grows with each change of this state, also with each ChatText. It has nothing to do with the revision of the project. */
@@ -2147,8 +2166,10 @@ export type ChatStatus = {
   agents: Array<ChatAgent>
   /** Who gets the requests. Absent until the person chooses. */
   agent?: ChatAgentKind
-  /** Whether each request waits for the person before it changes the project. */
+  /** Whether each manual request waits for the person before it changes the project. */
   askFirst: boolean
+  /** Absent when off without a problem, including at startup. */
+  autoMode?: ChatAutoMode
   /** The last one that the page asked to keep. It is only for a page that opens, and changes no `revision`. Absent when the app cannot keep it. */
   layout?: ChatLayout
   /** Why nothing can be sent now, in Portuguese. Absent when it can. */

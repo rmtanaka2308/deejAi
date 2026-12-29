@@ -1416,6 +1416,16 @@
       "required": ["kind", "on"],
       "additionalProperties": false
     },
+    "ChatSetAutoMode": {
+      "type": "object",
+      "description": "Lets the connected AI adjust the queue, transitions and mashups automatically, or stops it.",
+      "properties": {
+        "kind": { "const": "setAutoMode" },
+        "on": { "type": "boolean", "description": "True to start automatic mode, false to stop it." }
+      },
+      "required": ["kind", "on"],
+      "additionalProperties": false
+    },
     "ChatSize": { "type": "integer", "minimum": 1, "maximum": 10000, "description": "In pixels of the page." },
     "ChatLayout": {
       "type": "object",
@@ -1528,6 +1538,7 @@
         { "$ref": "#/$defs/ChatChooseModel" },
         { "$ref": "#/$defs/ChatCheckAgents" },
         { "$ref": "#/$defs/ChatSetAskFirst" },
+        { "$ref": "#/$defs/ChatSetAutoMode" },
         { "$ref": "#/$defs/ChatSetLayout" },
         { "$ref": "#/$defs/ChatSend" },
         { "$ref": "#/$defs/ChatSendAgain" },
@@ -2865,9 +2876,10 @@
         "id": { "type": "string", "description": "Id of the request." },
         "request": {
           "type": "array",
-          "description": "What the person wrote.",
+          "description": "What the person wrote, or a label for an automatic round.",
           "items": { "$ref": "#/$defs/ChatPiece" }
         },
+        "automatic": { "type": "boolean", "description": "True for a round started by automatic mode. Absent for a manual request." },
         "state": { "$ref": "#/$defs/ChatTurnState", "description": "Where it is." },
         "answer": { "type": "string", "description": "What the AI wrote so far. It is plain text, never HTML. Between two states, it grows with ChatText." },
         "activity": { "type": "string", "description": "What the AI is doing now, in Portuguese. Only while `working`." },
@@ -2893,6 +2905,17 @@
       "required": ["id", "request", "state", "answer", "changes"],
       "additionalProperties": false
     },
+    "ChatAutoMode": {
+      "type": "object",
+      "description": "Automatic mode in the Sala. Working when the last turn is automatic and working.",
+      "properties": {
+        "on": { "type": "boolean", "description": "Whether automatic mode is on." },
+        "waiting": { "type": "string", "description": "Why the mode is waiting while on. It resumes by itself." },
+        "problem": { "$ref": "#/$defs/ChatProblem", "description": "Why it could not start or stopped by itself." }
+      },
+      "required": ["on"],
+      "additionalProperties": false
+    },
     "ChatStatus": {
       "type": "object",
       "description": "Everything that the chat with the AI shows.",
@@ -2905,7 +2928,8 @@
           "items": { "$ref": "#/$defs/ChatAgent" }
         },
         "agent": { "$ref": "#/$defs/ChatAgentKind", "description": "Who gets the requests. Absent until the person chooses." },
-        "askFirst": { "type": "boolean", "description": "Whether each request waits for the person before it changes the project." },
+        "askFirst": { "type": "boolean", "description": "Whether each manual request waits for the person before it changes the project." },
+        "autoMode": { "$ref": "#/$defs/ChatAutoMode", "description": "Absent when off without a problem, including at startup." },
         "layout": { "$ref": "#/$defs/ChatLayout", "description": "The last one that the page asked to keep. It is only for a page that opens, and changes no `revision`. Absent when the app cannot keep it." },
         "blocked": { "type": "string", "description": "Why nothing can be sent now, in Portuguese. Absent when it can." },
         "warning": { "$ref": "#/$defs/ChatWarning", "description": "Present while the limit of the plan is close to its end." },

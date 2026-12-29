@@ -7,6 +7,7 @@ import { SettingsButton } from '../chat/setup'
 import type { ChatAct, ChatState } from '../chat/state'
 import { agentNames, chatAnnouncement, pending, problemText } from '../chat/texts'
 import type { ChatAgentKind, ChatLayout, ChatProblemAction } from '../contract.generated'
+import { Automatic } from '../room/AutoMode'
 import type { RoomState } from '../room/state'
 import { Button } from './Button'
 import { ChatEdge } from './ChatEdge'
@@ -73,12 +74,27 @@ function Dock({ chat, options, act, open, setOpen, setup, children, ref: dock }:
   const now = useRef(setup)
   now.current = setup
   const connect = useCallback(() => now.current.connect(), [])
+  const connectFromRoom = useCallback((button: HTMLButtonElement) => now.current.connect(button), [])
+  const [listed, setListed] = useState<ChatAgentKind>()
+  const { agent, agents, autoMode, failed } = chat
+  const choose = useCallback((action: ChatProblemAction) => {
+    const other = action === 'switchAgent' && agents.find(one => one.agent !== agent && one.ready)
+    setOpen(true)
+    setListed(other ? other.agent : agent)
+  }, [agents, agent, setOpen])
+  const last = chat.turns.at(-1)
+  const working = !!last?.automatic && last.state === 'working'
+  const retrying = working && last.retrying ? problemText(last.retrying) : undefined
+  const connected = agents.some(one => one.agent === agent && one.ready)
+  const automatic = useMemo(() => ({ mode: autoMode, working, retrying, connected, failed, act, connect: connectFromRoom, choose }),
+    [autoMode, working, retrying, connected, failed, act, connectFromRoom, choose])
   const beside = open && !chat.failed && layout.place === 'side' && fitsBeside(area)
   // It has no data-slot, because the reset of theme.css would reach the Sala.
   return <div ref={dock} className={'flex h-dvh ' + (beside ? 'flex-row' : 'flex-col')}>
-    {children}
+    <Automatic value={automatic}>{children}</Automatic>
     {chat.failed ? <NotOpened why={chat.failed} />
       : <Chat chat={chat} options={options} act={act} day={new Date().toDateString()} open={open} setOpen={setOpen}
+        listed={listed} setListed={setListed} onChoose={choose}
         beside={beside} area={area} layout={layout} keep={keep} verifying={setup.unsure} connect={connect} openGuide={setup.openGuide} giveUp={setup.giveUp} />}
   </div>
 }
@@ -106,16 +122,15 @@ function NotOpened({ why }: { why: string }) {
 }
 
 /** The Sala draws many times per second, and the chat only when something in it changes. */
-const Chat = memo(function Chat({ chat, options, act, day, open, setOpen, beside, area, layout, keep, verifying, connect, openGuide, giveUp }: {
+const Chat = memo(function Chat({ chat, options, act, day, open, setOpen, listed, setListed, onChoose, beside, area, layout, keep, verifying, connect, openGuide, giveUp }: {
   chat: ChatState, options: Option[], act: ChatAct, day: string, open: boolean, setOpen: (open: boolean) => void
+  listed?: ChatAgentKind, setListed: (agent?: ChatAgentKind) => void, onChoose: (action: ChatProblemAction) => void
   beside: boolean, area: Area, layout: ChatLayout, keep: (layout: ChatLayout) => void
   /** The app does not know yet whether the AI is ready. `connect` waits for that, and then helps with what is missing. */
   verifying: boolean, connect: () => void, openGuide: (agent: ChatAgentKind) => void, giveUp: () => void
 }) {
   const { agents, agent, askFirst, blocked, refusal, warning, turns } = chat
   const [settings, setSettings] = useState(false)
-  /** Whose models are in sight, while the list is open. */
-  const [listed, setListed] = useState<ChatAgentKind>()
   /** The person tried to send while it was not possible, and then the reason is written. */
   const [tried, setTried] = useState<string>()
   const opener = useRef<HTMLButtonElement>(null), panel = useRef<HTMLDivElement>(null)
@@ -137,11 +152,6 @@ const Chat = memo(function Chat({ chat, options, act, day, open, setOpen, beside
     if (next) enter()
     else opener.current!.focus()
   }
-  /** The buttons of a problem that are about who answers. */
-  const onChoose = useCallback((action: ChatProblemAction) => {
-    const other = action === 'switchAgent' && agents.find(one => one.agent !== agent && one.ready)
-    setListed(other ? other.agent : agent)
-  }, [agents, agent])
   function onKeyDown(event: KeyboardEvent) {
     if (event.key !== 'Escape' || event.defaultPrevented || !open) return
     event.preventDefault()

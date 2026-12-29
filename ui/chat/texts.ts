@@ -49,14 +49,14 @@ type Told = { text: string, resetsAt?: string, hint?: string }
 const whole = ({ text, resetsAt, hint }: Told) => [text, resetText(resetsAt), hint].filter(Boolean).join(' ')
 
 /** What became of a request. Missing when the rest of it says everything, as an answer that changed nothing. */
-export function outcome({ state, changes, question, activity, retrying, problem, movedOn, started }: ChatTurn): string | undefined {
+export function outcome({ state, changes, question, activity, retrying, problem, movedOn, started, automatic }: ChatTurn): string | undefined {
   const stayed = changes.length ? 'Isto ficou:' : 'Nada mudou.'
   switch (state) {
     case 'working': return retrying ? whole(retrying) : activity ?? 'Pensando…'
     case 'proposed': return question
     case 'done': return changes.length ? 'Mudança feita' : undefined
-    case 'undone': return 'Pedido desfeito'
-    case 'stopped': return 'Pedido parado. ' + stayed
+    case 'undone': return automatic ? 'Rodada desfeita' : 'Pedido desfeito'
+    case 'stopped': return (automatic ? 'Rodada interrompida. ' : 'Pedido parado. ') + stayed
     case 'declined': return 'Proposta recusada. ' + stayed
     case 'expired': return movedOn ? 'O prazo da proposta acabou. A música avançou e nada foi aplicado.'
       : 'O prazo acabou. A proposta só vale por um tempo porque a música pode avançar. Nada foi aplicado.'
@@ -68,20 +68,22 @@ export function outcome({ state, changes, question, activity, retrying, problem,
 
 /** What the bar says about the last request while the chat is closed. */
 export function pending({ turns }: ChatState) {
-  switch (turns.at(-1)?.state) {
+  const last = turns.at(-1)
+  switch (last?.state) {
     case 'working': return 'Pensando…'
     case 'proposed': return '1 proposta'
-    case 'conflict': case 'failed': return 'O pedido não entrou'
+    case 'conflict': case 'failed': return last.automatic ? 'Rodada sem alterações' : 'O pedido não entrou'
   }
 }
 
 const changeText = ({ what, before, after }: ChatChange) =>
   before && after ? `${what}: de ${before} para ${after}.` : after ? `${what}: ${after}.` : what + '.'
 
-function conflictText({ started, changes, problem }: ChatTurn) {
+function conflictText({ started, changes, problem, automatic }: ChatTurn) {
   const { started: title, rest, nothing, applyRest, sendAgain } = conflictTexts
   return [`Nada foi aplicado. ${title}: ${started!.map(({ name }) => name).join(', ')}.`,
-    ...problem?.actions.includes('applyRest') ? [rest + ':', ...changes.map(changeText), applyRest] : [nothing], sendAgain].join(' ')
+    ...!automatic && problem?.actions.includes('applyRest') ? [rest + ':', ...changes.map(changeText), applyRest] : [nothing],
+    ...automatic ? [] : [sendAgain]].join(' ')
 }
 
 /** Everything about a request that a reader hears at once, when it gets there. The pieces of an answer say nothing. */
@@ -108,7 +110,7 @@ export function chatAnnouncement(before: ChatState, { refusal, warning, turns, a
   const chosen = agents.find(a => a.agent === agent), last = before.agents.find(a => a.agent === agent)
   return [
     refusal !== before.refusal && refusal,
-    turn && turnText(turn),
+    turn && (turn.automatic ? 'Rodada automática. ' : '') + turnText(turn),
     last10 && `${left === 1 ? 'Falta' : 'Faltam'} ${timeSpoken(left)} para responder.`,
     warning && !before.warning && whole(warning),
     chosen?.ready && !last?.ready && agentNames[chosen.agent] + ' conectado.',

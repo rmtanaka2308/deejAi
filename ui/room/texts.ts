@@ -36,8 +36,8 @@ export function mashupTip(mashup: NonNullable<NonNullable<RoomState['editor']>['
   return mashup.reason && !mashup.bridgeId ? `${base} ${mashup.reason}` : base
 }
 
-export const suggestionsOff = 'Sugestões desligadas. A fila continua em ordem automática.'
-export const suggestionsOffInShuffle = 'Sugestões desligadas.'
+export const suggestionsOff = 'Sugestões desligadas.'
+export const suggestionsOffWithOrder = suggestionsOff + ' A fila continua em ordem automática.'
 
 /** The same words of the engine (room/Room.cpp), for when the editor of that song is already gone. */
 export const editorChanged = 'A fila mudou enquanto você escolhia. Abra a transição de novo.'

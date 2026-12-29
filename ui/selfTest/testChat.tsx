@@ -81,6 +81,76 @@ export function openChat(chat: ChatState, room: RoomState = scenes.playing.state
 type Screen = ReturnType<typeof openChat>
 const same = (one: unknown, other: unknown) => JSON.stringify(one) === JSON.stringify(other)
 
+async function testAutomatic(expect: Expect) {
+  const screen = openChat(first.chat, scenes.playing.state, '360px')
+  try {
+    const room = screen.place.querySelector<HTMLElement>('.room')!
+    const toggle = button(room, 'Modo automático')!
+    expect(toggle?.ariaPressed === 'false' && /IA conectada.*cota/i.test(room.innerText),
+      'automatic mode starts off and explains the cost before use', room.innerText)
+    focusOn(toggle)
+    toggle.click()
+    expect(same(screen.asked(), [{ kind: 'setAutoMode', on: true }]), 'the Sala turns the mode on', room.innerText)
+    const autoMode = { on: true }
+    screen.show({ autoMode }, { suggestionsOn: false })
+    expect(toggle.ariaPressed === 'true' && /ligado/i.test(room.innerText) && !/ordem automática/i.test(room.innerText),
+      'only the AI orders, also without suggestions', room.innerText)
+    const round = { ...working.chat.turns[0], automatic: true }
+    screen.show({ turns: [round] }, { shuffle: true })
+    expect(!screen.isOpen && /trabalhando/i.test(screen.said) && /aleatório/i.test(room.innerText),
+      'the closed chat announces work and the Sala keeps shuffle visible', screen.said)
+    toggle.click()
+    expect(same(screen.asked(), [{ kind: 'setAutoMode', on: false }]), 'the person can stop during work', room.innerText)
+    const waiting = 'Limite de rodadas atingido.'
+    screen.show({ turns: [], autoMode: { on: true, waiting } })
+    expect(/esperando/i.test(room.innerText) && room.innerText.includes(waiting) && toggle === document.activeElement,
+      'waiting keeps focus and gives a reason', room.innerText)
+    const problem = chatScenes.limit.chat.turns[0].problem!
+    screen.show({ autoMode: { on: false, problem } })
+    expect(!screen.isOpen && /parado/i.test(room.innerText) && room.innerText.includes(problem.text)
+      && room.scrollWidth <= room.clientWidth && !!button(room, 'Trocar de agente'),
+      'a narrow Sala gives the quota problem and a way out', room.innerText)
+    flushSync(() => button(room, 'Trocar de agente')!.click())
+    const models = () => document.querySelector('[role="dialog"][aria-label="Modelo e esforço"]')
+    await soon(() => !!models()?.contains(document.activeElement))
+    expect(!!models()?.contains(document.activeElement), 'switching from the Sala focuses the model list', screen.chat.innerText)
+    screen.key('Escape')
+    await soon(() => !models() && document.activeElement === screen.chat.querySelector('[data-slot="chat-model"]'))
+    expect(screen.isOpen && document.activeElement === screen.chat.querySelector('[data-slot="chat-model"]'),
+      'closing the list returns focus to the model button', document.activeElement?.outerHTML.slice(0, 100))
+    screen.use('Assistente IA')
+    const change = { ...done.chat.turns[0], automatic: true }
+    screen.show({ turns: [change], autoMode })
+    await screen.open()
+    expect(/Rodada automática/.test(screen.chat.innerText) && !screen.chat.querySelector('[aria-label="Seu pedido"]')
+      && screen.chat.querySelector('[aria-label="Mudanças"]')?.textContent?.includes('Pulso') === true,
+      'automatic changes are attributed to the AI', screen.chat.innerText)
+    screen.use('Desfazer rodada')
+    expect(same(screen.asked(), [{ kind: 'undo', turnId: change.id }]), 'undo targets that round', screen.chat.innerText)
+    screen.show({ turns: [round] })
+    screen.field.focus()
+    screen.type('Troque a próxima')
+    screen.use('Enviar')
+    expect(screen.asked()[0]?.kind === 'send', 'a manual request can interrupt the round', screen.chat.innerText)
+  } finally { screen.close() }
+
+  const disconnected = openChat({ ...chatScenes.install.chat,
+    autoMode: { on: false, problem: { text: 'Conecte uma IA.', actions: [] } } }, scenes.empty.state)
+  try {
+    const connect = button(disconnected.place, 'Conectar IA')!
+    expect(!disconnected.isOpen && !!connect, 'an empty Sala also offers to connect', disconnected.place.innerText)
+    focusOn(connect)
+    flushSync(() => connect.click())
+    await soon(() => !!document.querySelector('[role="dialog"]')?.contains(document.activeElement))
+    expect(!!document.querySelector('[role="dialog"]')?.contains(document.activeElement),
+      'the setup guide takes focus', document.activeElement?.outerHTML.slice(0, 100))
+    disconnected.key('Escape')
+    await soon(() => !document.querySelector('[role="dialog"]') && document.activeElement === connect)
+    expect(!document.querySelector('[role="dialog"]') && document.activeElement === connect,
+      'Esc returns to the connection button in the Sala', document.activeElement?.outerHTML.slice(0, 100))
+  } finally { disconnected.close() }
+}
+
 async function testAsking(expect: Expect) {
   const screen = openChat(first.chat)
   expect(!screen.isOpen && !screen.chat.querySelector('textarea')?.checkVisibility(), 'the chat starts closed', screen.chat.innerText)
@@ -475,5 +545,6 @@ async function testNarrow(expect: Expect) {
 }
 
 export const testChat = {
+  automatic: testAutomatic,
   asking: testAsking, answers: testAnswers, deadline: testDeadline, formatting: testFormatting, mentions: testMentions, notOpened: testNotOpened, narrow: testNarrow,
 }

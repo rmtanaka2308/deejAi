@@ -1,6 +1,7 @@
 import { Ban, createLucideIcon, FolderPlus, Layers, Play, Trash2 } from 'lucide-react'
 import { Fragment, memo, useId } from 'react'
 import { Action } from './Action'
+import { AutoMode } from './AutoMode'
 import { BridgeLink, type BridgeEntry } from './BridgeLink'
 import { ChangeButton } from './ChangeButton'
 import { Editor } from './Editor'
@@ -10,7 +11,7 @@ import { Notices } from './Notices'
 import { Card, Played } from './Played'
 import { Ring } from './Ring'
 import { nextSongOf, visibleQueue } from './rules'
-import { clock, longTransition, shortTransition, suggestionsOff, suggestionsOffInShuffle, transitions } from './texts'
+import { clock, longTransition, shortTransition, suggestionsOff, suggestionsOffWithOrder, transitions } from './texts'
 import type { QueuedSong, RoomAction, RoomState } from './state'
 import { Suggestion } from './Suggestion'
 import { useKeptFocus } from './useKeptFocus'
@@ -128,6 +129,7 @@ export const Queue = memo(function Queue({
       <h2 className="title" tabIndex={-1}>Fila · {visible.length}</h2>
       <span className="soft">{[shuffle ? 'Aleatório' : automaticOrder && 'Ordem automática',
         counting && ready < visible.length && `${ready} de ${visible.length} prontas`].filter(Boolean).join(' · ')}</span>
+      <AutoMode shuffle={shuffle} />
       <div className="row push">
         {suggestionsOn !== undefined && <button type="button"
           onClick={() => act({ type: 'setSuggestions', on: !suggestionsOn })}>
@@ -141,7 +143,7 @@ export const Queue = memo(function Queue({
     </div>
     <Notices notices={notices} canUndo={canUndo} act={act} />
     <MashupProgress act={act} />
-    {suggestionsOn === false && <p>{shuffle ? suggestionsOffInShuffle : suggestionsOff}</p>}
+    {suggestionsOn === false && <p>{automaticOrder && !shuffle ? suggestionsOffWithOrder : suggestionsOff}</p>}
     {suggestion && <Suggestion id={suggestion.id} keys={keys} act={answer}>
       <small>{' · '}Sugestão para a próxima</small>
       <h3 className="title">{[suggestion.song.name, suggestion.song.artist].filter(Boolean).join(' · ')}</h3>

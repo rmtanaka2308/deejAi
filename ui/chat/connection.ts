@@ -70,6 +70,8 @@ export function createChat(transport: Transport) {
     else if (response?.error.path === 'action') refusal = response.error.message
     else refusal = errorMessage(response?.error.code ?? 'InternalError')
     if (response?.ok) receive(response.chat)
+    // A refused start can still set the problem and its recovery actions in the engine.
+    else if (action.kind === 'setAutoMode') await read()
     draw()
     return !!response?.ok
   }
