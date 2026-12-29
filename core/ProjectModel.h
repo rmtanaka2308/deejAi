@@ -32,7 +32,7 @@ inline constexpr double kMaxClipSpeed = 3.0 / 2.0;
 inline constexpr int kMaxVoiceSemitones = 2;
 inline constexpr int kMinClipPitchSemitones = -kMaxVoiceSemitones;
 inline constexpr int kMaxClipPitchSemitones = kMaxVoiceSemitones;
-// The four separated parts used by stems (media/StemSeparator.h).
+// The four separated parts of a song, in the order of media::Stem.
 inline constexpr std::size_t kStemCount = 4;
 inline constexpr std::array<std::string_view, kStemCount> kStemNames{"vocals", "drums", "bass", "other"};
 inline constexpr std::size_t kMaxStemLevelPointsPerStem = 1024;
