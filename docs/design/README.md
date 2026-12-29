@@ -1,6 +1,6 @@
 # Design
 
-Em avaliação pelo dono do projeto, o [protótipo das contas da IA](contas.html) e a [especificação da troca de conta](contas.md) cobrem a parte 2 da #574.
+O [protótipo das contas da IA](contas.html) e a [especificação da troca de conta](contas.md), da #574, foram aprovados pelo dono do projeto em 29/12/2026.
 
 O dono do projeto escolheu em 19/12/2026 a proposta C, "etapas": uma barra guia a pessoa por importar, arranjar, mixar e exportar, a linha do tempo ocupa a largura toda e a conversa com a IA fica no rodapé.
 
