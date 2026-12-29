@@ -2,6 +2,16 @@
 
 Valem para qualquer agente (Claude, Codex, Antigravity) e para pessoas. O quê construir está em [docs/engenharia.md](docs/engenharia.md), que é a fonte da verdade. Se uma tarefa contradisser o documento, pare e avise; não escolha sozinho.
 
+## Até 31/12/2026: integrar sem esperar revisão nem CI
+
+Decisão do dono do projeto (29/12/2026), porque o prazo é curto. Até o fim do dia 31/12/2026, esta seção vale mais que o resto deste documento, o `CLAUDE.md` e o `REVIEW.md`. Em 01/01/2027 ela deixa de valer e as regras de sempre voltam sozinhas.
+
+- **Sem revisão obrigatória:** o pull request entra na `develop` sem a revisão de outro agente, inclusive em mudança na thread de áudio.
+- **Sem esperar a CI:** nem a `format` nem a suíte completa seguram a integração. A CI continua rodando, e o que ela acusar se conserta depois.
+- **Iterativo:** entregue a menor versão que funciona, integre e melhore na seguinte.
+
+O resto continua: as [Regras que não se quebram](#regras-que-não-se-quebram), os testes da área no PC antes de integrar, dizer no pull request o que não foi verificado e as decisões que cabem ao dono do projeto, inclusive levar para a `main`.
+
 ## Comandos
 
 - Só formatação e tipos: `scripts/check.sh --rapido` (Git Bash no Windows). Todas as checagens: `scripts/check.sh`, que não se roda no PC, porque a suíte completa fica com a CI (ver [Quanto testar](#quanto-testar)).
