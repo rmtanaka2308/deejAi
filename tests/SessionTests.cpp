@@ -314,6 +314,9 @@ struct Session
         media::detail::Sha256 hash;
         hash.update(wav.getData(), wav.getSize());
         analysis.audioSha256 = hash.hexDigest();
+        // The cache refuses an analysis without a harmony for each bar.
+        for (const auto start : analysis.beats.downbeats)
+            analysis.harmony.push_back({start, {}, {}});
         media::detail::saveAnalysis(directory / "cache" / "analise", analysis, {});
     }
     // Everything that uses the open project.
