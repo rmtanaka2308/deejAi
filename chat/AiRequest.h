@@ -10,6 +10,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace deejai::chat
@@ -69,6 +70,8 @@ class AiRequest
         // What happened at once, in order, and what could not and ended it, in the words of RoomTools::pending().
         std::vector<std::string> happened{};
         std::optional<std::string> couldNot{};
+        // Neighbor mashups queued during an automatic round, ordered from earliest-playing to latest-playing.
+        std::vector<std::pair<Id, Id>> mashups{};
     };
     // Both may call this object again, but not destroy it.
     struct Callbacks
@@ -86,7 +89,8 @@ class AiRequest
 
     // `label` names the undo step, and `choice` is for this request only. An error means that nothing happened, as when
     // there already is a request or a stopFailure().
-    std::optional<CommandError> start(std::string label, std::string text, agent::ModelChoice choice = {});
+    std::optional<CommandError> start(std::string label, std::string text, agent::ModelChoice choice = {},
+                                      mcp::RoomTools::Restrictions restrictions = {});
     // Only while Proposed.
     std::optional<CommandError> accept();
     // Drops the request, unless it already entered the project. False without one.

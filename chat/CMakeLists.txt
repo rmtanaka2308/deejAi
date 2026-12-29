@@ -1,6 +1,6 @@
-add_library(chat STATIC Agents.cpp AiRequest.cpp Chat.cpp ModelChoices.cpp Preview.cpp)
+add_library(chat STATIC Agents.cpp AiRequest.cpp AutoMode.cpp Chat.cpp ModelChoices.cpp Preview.cpp)
 target_include_directories(chat PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
-target_link_libraries(chat PUBLIC bridge_host core mcp room)
+target_link_libraries(chat PUBLIC bridge_host core mcp mix room)
 
 if(BUILD_TESTING)
     add_executable(chat_tests tests/AiRequestTests.cpp tests/AutoModeTests.cpp tests/ChatAgentsTests.cpp

@@ -49,6 +49,7 @@ struct AiRequest::Impl
     Phase phase = Phase::Idle;
     std::string label, text;
     agent::ModelChoice choice{};
+    mcp::RoomTools::Restrictions restrictions{};
     // Of the draft, from when it opens.
     std::optional<Id> id{};
     room::OrderHold hold{};
@@ -118,7 +119,7 @@ struct AiRequest::Impl
         if (!id)
             return notOpened();
         phase = Phase::Working;
-        services.tools.begin(*id);
+        services.tools.begin(*id, restrictions);
         toolsAreOpen = true;
         services.openTools();
         turn = std::make_shared<Token>();
@@ -166,7 +167,8 @@ struct AiRequest::Impl
         Ending ending{.answer = answer,
                       .error = std::move(now.error),
                       .happened = std::move(now.happened),
-                      .couldNot = std::move(now.couldNot)};
+                      .couldNot = std::move(now.couldNot),
+                      .mashups = std::move(now.mashups)};
         switch (answer.outcome)
         {
         case Outcome::Applied:
@@ -198,7 +200,8 @@ AiRequest::~AiRequest()
     impl_->drop();
 }
 
-std::optional<CommandError> AiRequest::start(std::string label, std::string text, agent::ModelChoice choice)
+std::optional<CommandError> AiRequest::start(std::string label, std::string text, agent::ModelChoice choice,
+                                             mcp::RoomTools::Restrictions restrictions)
 {
     if (impl_->phase != Phase::Idle || impl_->services.drafts.canOpen() == DraftSession::Opening::Taken)
         return alreadyAsked();
@@ -208,6 +211,7 @@ std::optional<CommandError> AiRequest::start(std::string label, std::string text
     impl_->label = std::move(label);
     impl_->text = std::move(text);
     impl_->choice = std::move(choice);
+    impl_->restrictions = std::move(restrictions);
     impl_->hold = impl_->services.room.holdOrder();
     auto error = impl_->open();
     if (error)

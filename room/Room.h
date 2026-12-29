@@ -221,6 +221,10 @@ class Room final : public Control
 
     // For a request to the AI, from when it is sent until it ends or the person answers.
     OrderHold holdOrder();
+    // Marks the current queue order as already arranged so releasing an OrderHold does not reshuffle it.
+    void acceptCurrentOrder();
+    // Full analysis of a media item from the Room's rhythm source, or null until ready.
+    std::shared_ptr<const media::AudioAnalysis> analysisOf(const Id &mediaId) const;
 
     // For BridgeServices::reviewHistory: while the music plays, what was already heard does not change. The songs whose
     // reading came after the step stay read, and a step that would change nothing on the screen is skipped.
