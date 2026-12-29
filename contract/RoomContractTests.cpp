@@ -446,6 +446,28 @@ TEST_CASE("The page knows the transition of each song and all that the open edit
     CHECK_FALSE(read().has("editor"));
 }
 
+TEST_CASE("The editor validates waveform metadata and windows with and without bars", "[room][editor]")
+{
+    FakeRoom room;
+    Session session(&room);
+    room.current.queue = {{{"s2", "Brisa", {}, 232, {}}, true}};
+    room::TransitionEditor editor{"e1", "s2", "Maré", {TransitionType::BassSwap, 16, 8}, {}};
+    editor.choices[TransitionType::Cut] = {};
+    editor.choices[TransitionType::Fade].blocked = "As velocidades são parecidas.";
+    editor.choices[TransitionType::BassSwap] = {
+        {{16, 8, room::TransitionEditor::Window{1000, 385000, 1.0, 0, 384000, 0.99, 8.0, 4}}}, 16, {}, {}};
+    editor.choices[TransitionType::Crossfade] = {
+        {{6, 3, room::TransitionEditor::Window{240000, 384000, 1.0, 0, 144000, 1.0, 3.0, std::nullopt}}}, 6, {}, {}};
+    editor.waveforms = room::TransitionEditor::Waveforms{48000, {"m1", 0, 480000, 1.0}, {"m2", 0, 480000, 1.0}};
+    room.current.editor = editor;
+
+    const auto now = parse(encodeRoom(session.services));
+    validate(now, definitions()["RoomStatus"]);
+    CHECK(now["editor"]["waveforms"]["sampleRate"].number() == 48000);
+    CHECK(now["editor"]["choices"]["bassSwap"]["durations"].array().at(0)["window"]["bars"].number() == 4);
+    CHECK_FALSE(now["editor"]["choices"]["crossfade"]["durations"].array().at(0)["window"].has("bars"));
+}
+
 TEST_CASE("The page knows the suggestion inside the open editor, when there is one", "[room][editor][suggestions]")
 {
     FakeRoom room;

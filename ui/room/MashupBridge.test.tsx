@@ -140,34 +140,42 @@ it('shows and edits the transition from the playing song to the next in "A segui
 // Criterion 5: editor offers Mashup when the pair fits, blocks it with reason when not, and shows it active for a bridge.
 it('offers Mashup in the transition editor when the pair fits, blocks it with reason when not, and handles an active bridge', () => {
   const { editor } = editing.state
-  const radios = (state: RoomState) => show(state).buttons.filter(({ props }) => props.role === 'radio')
+  const mashupOption = (state: RoomState) => {
+    const html = show(state).html.split('class="panel editor')[1]?.split('</section>')[0] ?? ''
+    const match = /<option([^>]*value="mashup"[^>]*)>([\s\S]*?)<\/option>/.exec(html)
+    return match && {
+      disabled: /\bdisabled\b/.test(match[1]),
+      selected: /\bselected\b/.test(match[1]),
+      label: match[2].trim(),
+      html,
+    }
+  }
 
   const fits: RoomState = {
     ...editing.state,
     editor: { ...editor, mashup: { voiceId: 'mare', reason: 'Mesmo ritmo e tom.' } },
   }
-  const fitChoice = radios(fits).find(({ name }) => name === 'Mashup')
-  expect(fitChoice).toBeDefined()
-  expect(fitChoice!.props['aria-disabled']).toBeFalsy()
-  expect(fitChoice!.props['data-tip']).toContain('Mesmo ritmo e tom.')
+  const fitChoice = mashupOption(fits)
+  expect(fitChoice).not.toBeNull()
+  expect(fitChoice!.disabled).toBe(false)
 
   const blocked: RoomState = {
     ...editing.state,
     editor: { ...editor, mashup: { voiceId: 'mare', blocked: 'Os tons não combinam.' } },
   }
-  const blockedChoice = radios(blocked).find(({ name }) => name === 'Mashup')
-  expect(blockedChoice).toBeDefined()
-  expect(blockedChoice!.props['aria-disabled']).toBe(true)
-  expect(blockedChoice!.props['data-tip']).toContain('Os tons não combinam.')
+  const blockedChoice = mashupOption(blocked)
+  expect(blockedChoice).not.toBeNull()
+  expect(blockedChoice!.disabled).toBe(true)
+  expect(blockedChoice!.html).toContain('Os tons não combinam.')
 
   const active: RoomState = {
     ...editing.state,
     editor: { ...editor, mashup: { voiceId: 'mare', bridgeId: 'm0' } },
   }
-  const activeChoice = radios(active).find(({ name }) => name === 'Mashup')
-  expect(activeChoice).toBeDefined()
-  expect(activeChoice!.props['aria-checked']).toBe(true)
-  expect(show(active).click('Aplicar')).toEqual([{ type: 'cancelTransition' }])
+  const activeChoice = mashupOption(active)
+  expect(activeChoice).not.toBeNull()
+  expect(activeChoice!.selected).toBe(true)
+  expect(show(active).button('Salvar transição').props.disabled).toBe(true)
 
   // Applying Mashup calls makeMashup; with an active bridge, applying a common transition calls applyTransition.
   expect(applyDraft(fits.editor!, 'mashup')).toEqual({ type: 'makeMashup', voiceId: 'mare', baseId: 'brisa' })

@@ -87,7 +87,7 @@ declare module 'node:fs' {
   export function existsSync(path: string): boolean
   export const constants: { readonly X_OK: number }
   export function accessSync(path: string, mode?: number): void
-  export function statSync(path: string): { isFile(): boolean }
+  export function statSync(path: string): { isFile(): boolean; isDirectory(): boolean }
   export function chmodSync(path: string, mode: number): void
   export function realpathSync(path: string): string
   export function lstatSync(path: string): { isDirectory(): boolean; readonly uid: number }

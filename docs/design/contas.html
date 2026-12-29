@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="pt-BR">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>deejAi · Contas da IA</title>
+<link rel="stylesheet" href="../../ui/room/room.css">
+<link rel="stylesheet" href="configuracoes.css">
+<link rel="stylesheet" href="contas.css">
+<body class="room">
+<nav class="demo row" aria-label="Demonstração">
+  <strong>Protótipo</strong>
+  <select id="example" aria-label="Cena">
+    <option value="list">Contas da IA</option>
+    <option value="add">Adicionar conta</option>
+    <option value="chat">Cota no chat</option>
+    <option value="auto">Cota no modo automático</option>
+    <option value="alone">Chat sem outra conta</option>
+    <option value="paused">Modo automático sem outra conta</option>
+    <option value="issues">Problemas de conexão</option>
+  </select>
+</nav>
+<div hidden>
+  <select id="scene"><option>side</option></select>
+  <select id="agent"><option>claude</option></select>
+  <select id="system"><option>windows</option></select>
+  <dialog id="window"></dialog>
+  <div id="picker"></div>
+</div>
+<div id="app"></div>
+<div role="status" class="spoken" id="live"></div>
+<dialog id="accounts" aria-labelledby="caption"></dialog>
+<script src="configuracoes.js"></script>
+<script src="contas.js"></script>
+</body>
+</html>

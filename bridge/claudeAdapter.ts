@@ -21,6 +21,7 @@ import {
   assertLoopbackMcpTarget,
   buildChildEnv,
   isSpawnEinval,
+  resolveAccountEnv,
   SESSION_TOKEN_VAR,
 } from './isolation.ts'
 import { isOutdated, MIN_VERSIONS, resolveAgentCommand, VERSION_CHECK_TIMEOUT_MS } from './program.ts'
@@ -53,12 +54,16 @@ const ISOLATION_CHECK_TIMEOUT_MS = 60_000
 const UNREMOVABLE_TOOLS = ['EndConversation']
 
 // The isolation values win over the person's environment, whatever the letter case on Windows.
-export function buildClaudeSessionEnv(overrides?: Record<string, string | undefined>) {
-  const env = buildChildEnv(overrides)
+export function applyClaudeIsolationEnv(base: Record<string, string | undefined>) {
+  const env = { ...base }
   for (const key of Object.keys(env)) {
     if (key.toUpperCase() in ISOLATION_ENV) delete env[key]
   }
   return { ...env, ...ISOLATION_ENV }
+}
+
+export function buildClaudeSessionEnv(overrides?: Record<string, string | undefined>) {
+  return applyClaudeIsolationEnv(buildChildEnv(overrides))
 }
 
 // An unknown format is refused, because it says nothing about what the agent can reach.
@@ -231,7 +236,9 @@ async function prepareClaude(
 }
 
 export async function checkClaudeStatus(options?: AgentCommandOptions): Promise<AgentStatus> {
-  const childEnv = buildChildEnv(options?.env)
+  const resolved = resolveAccountEnv('claude', options)
+  if ('error' in resolved) return { agent: 'claude', available: false, loggedIn: false, error: resolved.error }
+  const childEnv = resolved.env
   const program = await prepareClaude(options, childEnv)
   if ('error' in program) return { agent: 'claude', available: false, loggedIn: false, error: program.error }
   const args = [...(options?.commandArgsPrefix ?? []), 'auth', 'status', '--json']
@@ -251,7 +258,12 @@ export async function checkClaudeStatus(options?: AgentCommandOptions): Promise<
 
 export async function startClaudeSession(options: BridgeSessionOptions): Promise<AgentSession> {
   const { serverName } = assertLoopbackMcpTarget(options.mcp)
-  const childEnv = buildClaudeSessionEnv(options.env)
+  const resolved = resolveAccountEnv('claude', options)
+  if ('error' in resolved) {
+    options.onEvent({ type: 'error', error: resolved.error })
+    throw new AgentFailure(resolved.error)
+  }
+  const childEnv = applyClaudeIsolationEnv(resolved.env)
   const program = await prepareClaude(options, childEnv)
   if ('error' in program) {
     options.onEvent({ type: 'error', error: program.error })

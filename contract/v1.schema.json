@@ -2694,12 +2694,56 @@
       "required": ["id", "song", "transition", "reason"],
       "additionalProperties": false
     },
+    "RoomEditorSongWaveform": {
+      "type": "object",
+      "description": "Where the audio of one song in the transition editor lives, for reading its waveform with `readSpectrum`.",
+      "properties": {
+        "mediaId": { "type": "string", "description": "Id of the media, as `readSpectrum` takes it." },
+        "minSample": { "$ref": "#/$defs/Index", "description": "First playable sample of the original file, in samples." },
+        "maxSample": { "$ref": "#/$defs/Index", "description": "Exclusive last playable sample of the original file, in samples." },
+        "speed": { "type": "number", "minimum": 0, "description": "Current playback speed relative to the original file." }
+      },
+      "required": ["mediaId", "minSample", "maxSample", "speed"],
+      "additionalProperties": false
+    },
+    "RoomEditorWaveforms": {
+      "type": "object",
+      "description": "Media and playable sample bounds of the two songs in the transition editor.",
+      "properties": {
+        "sampleRate": { "type": "number", "minimum": 1, "description": "Project sample rate, in samples per second." },
+        "outgoing": { "$ref": "#/$defs/RoomEditorSongWaveform", "description": "Outgoing song bounds and speed." },
+        "incoming": { "$ref": "#/$defs/RoomEditorSongWaveform", "description": "Incoming song bounds and speed." }
+      },
+      "required": ["sampleRate", "outgoing", "incoming"],
+      "additionalProperties": false
+    },
+    "RoomTransitionWindow": {
+      "type": "object",
+      "description": "Source-sample range and speed of both songs for one candidate duration of the editor.",
+      "properties": {
+        "outgoingStartSample": { "$ref": "#/$defs/Index", "description": "Where the outgoing song begins to change, in samples of its original file." },
+        "outgoingEndSample": { "$ref": "#/$defs/Index", "description": "Exclusive end of the outgoing song passage, in samples of its original file." },
+        "outgoingSpeed": { "type": "number", "minimum": 0, "description": "Playback speed of the outgoing song relative to its original file." },
+        "incomingStartSample": { "$ref": "#/$defs/Index", "description": "Where the incoming song begins, in samples of its original file." },
+        "incomingEndSample": { "$ref": "#/$defs/Index", "description": "Exclusive end of the incoming song passage, in samples of its original file." },
+        "incomingSpeed": { "type": "number", "minimum": 0, "description": "Playback speed of the incoming song relative to its original file." },
+        "durationSeconds": { "type": "number", "minimum": 0, "description": "Exact duration of the passage as heard, in seconds." },
+        "bars": { "type": "integer", "minimum": 1, "description": "Number of 4-beat bars in the passage. Absent when the transition has no aligned bar grid." }
+      },
+      "required": [
+        "outgoingStartSample", "outgoingEndSample", "outgoingSpeed",
+        "incomingStartSample", "incomingEndSample", "incomingSpeed",
+        "durationSeconds"
+      ],
+      "additionalProperties": false
+    },
     "RoomTransitionDuration": {
       "type": "object",
       "description": "A duration that fits between the two songs of the editor.",
       "properties": {
         "beats": { "type": "number", "minimum": 0, "description": "How long both sound together, in beats of the song that leaves. Send it back exactly as it came." },
-        "seconds": { "type": "number", "minimum": 0, "description": "Length of the whole passage in seconds, rounded. It is only for reading." }
+        "seconds": { "type": "number", "minimum": 0, "description": "Length of the whole passage in seconds, rounded. It is only for reading." },
+        "window": { "$ref": "#/$defs/RoomTransitionWindow", "description": "Exact sample bounds and speeds for drawing the two real waveforms." }
       },
       "required": ["beats", "seconds"],
       "additionalProperties": false
@@ -2766,6 +2810,7 @@
         "choices": { "$ref": "#/$defs/RoomTransitionChoices", "description": "What fits between the two songs now." },
         "suggestion": { "$ref": "#/$defs/RoomTransitionSuggestion", "description": "What the app would choose between these two songs, when the current transition was chosen and differs from it. Absent otherwise, when dismissed, or when suggestions are off." },
         "mashup": { "$ref": "#/$defs/RoomEditorMashup", "description": "Whether a mashup can join these two songs, or already does. Absent when the Sala makes no mashups." },
+        "waveforms": { "$ref": "#/$defs/RoomEditorWaveforms", "description": "Media ids and playable sample bounds of the two songs, for reading their waveforms with `readSpectrum`." },
         "orderWaits": { "type": "boolean", "description": "Whether the automatic order of the queue waits for this edit. The person chooses it for this computer." }
       },
       "required": ["id", "songId", "from", "transition", "choices", "orderWaits"],

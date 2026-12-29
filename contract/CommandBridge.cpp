@@ -523,14 +523,35 @@ Json encodeTransition(const room::ShownTransition &transition)
     return Object{
         {"type", transitionTypeName(transition.type)}, {"beats", transition.beats}, {"seconds", transition.seconds}};
 }
+Json encodeSongWaveform(const room::TransitionEditor::SongWaveform &song)
+{
+    return Object{
+        {"mediaId", song.mediaId}, {"minSample", song.minSample}, {"maxSample", song.maxSample}, {"speed", song.speed}};
+}
 Json encodeEditor(const room::TransitionEditor &editor, bool orderWaits)
 {
     Object choices;
     for (const auto &[type, choice] : editor.choices)
     {
         Array durations;
-        for (const auto &[beats, seconds] : choice.durations)
-            durations.push_back(Object{{"beats", beats}, {"seconds", seconds}});
+        for (const auto &[beats, seconds, window] : choice.durations)
+        {
+            Object item{{"beats", beats}, {"seconds", seconds}};
+            if (window)
+            {
+                Object encoded{{"outgoingStartSample", window->outgoingStartSample},
+                               {"outgoingEndSample", window->outgoingEndSample},
+                               {"outgoingSpeed", window->outgoingSpeed},
+                               {"incomingStartSample", window->incomingStartSample},
+                               {"incomingEndSample", window->incomingEndSample},
+                               {"incomingSpeed", window->incomingSpeed},
+                               {"durationSeconds", window->durationSeconds}};
+                if (window->bars)
+                    encoded.emplace("bars", *window->bars);
+                item.emplace("window", std::move(encoded));
+            }
+            durations.push_back(std::move(item));
+        }
         Object offered{{"durations", std::move(durations)}};
         if (choice.usual)
             offered.emplace("usual", *choice.usual);
@@ -561,6 +582,10 @@ Json encodeEditor(const room::TransitionEditor &editor, bool orderWaits)
             choice.emplace("blocked", *mashup->blocked);
         result.emplace("mashup", std::move(choice));
     }
+    if (const auto &waveforms = editor.waveforms)
+        result.emplace("waveforms", Object{{"sampleRate", waveforms->sampleRate},
+                                           {"outgoing", encodeSongWaveform(waveforms->outgoing)},
+                                           {"incoming", encodeSongWaveform(waveforms->incoming)}});
     return result;
 }
 Json encodeSong(const room::Song &song)

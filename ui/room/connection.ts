@@ -377,5 +377,13 @@ export function createRoom(transport: Transport, beforeSeparating?: BeforeSepara
     }
   }
   const levels = (songId: string) => songLevels.levels(status?.playback, sound?.sample, sampleRate, songId)
-  return { subscribe, state: () => state, act: (action: RoomAction) => void act(action), levels }
+  const readSpectrum = async (mediaId: string, range: { startSample: number, endSample: number }) => {
+    try {
+      const response = await client.readSpectrum(mediaId, range)
+      return response.ok ? response.spectrum : undefined
+    } catch {
+      return undefined
+    }
+  }
+  return { subscribe, state: () => state, act: (action: RoomAction) => void act(action), levels, readSpectrum }
 }

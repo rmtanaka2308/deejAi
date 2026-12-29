@@ -29,7 +29,7 @@ export function LiveRoom({ transport = nativeTransport }: { transport?: Transpor
   const state = useSyncExternalStore(room.subscribe, room.state)
   const talk = useSyncExternalStore(chat.subscribe, chat.state)
   return state && <>
-    <ChatDock chat={talk} act={chat.act} room={state}><Room state={state} act={room.act} levels={room.levels} /></ChatDock>
+    <ChatDock chat={talk} act={chat.act} room={state}><Room state={state} act={room.act} levels={room.levels} readSpectrum={room.readSpectrum} /></ChatDock>
     <SaveQuestion open={!!state.project?.asking} onAnswer={answer => room.act({ type: 'answerSaveQuestion', answer })} />
     <RecoveryQuestion project={state.project} act={room.act} />
     <VersionQuestion project={state.project} act={room.act} />

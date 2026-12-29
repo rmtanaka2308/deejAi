@@ -419,6 +419,7 @@ TEST_CASE("Every known problem keeps its code, and an unknown one is not taken f
         {"windows_cmd_unsupported", ErrorCode::WindowsCmdUnsupported},
         {"windows_shell_missing", ErrorCode::WindowsShellMissing},
         {"not_logged_in", ErrorCode::NotLoggedIn},
+        {"account_folder_missing", ErrorCode::AccountFolderMissing},
         {"account_blocked", ErrorCode::AccountBlocked},
         {"usage_limit_reached", ErrorCode::UsageLimitReached},
         {"out_of_credit", ErrorCode::OutOfCredit},
@@ -925,5 +926,83 @@ TEST_CASE("Nothing is called back after the link is gone", "[bridge][link][loss]
     pass(kShortLimitMs + 500);
     CHECK(unanswered.times + answered.times == 0);
     CHECK(app.events.empty());
+}
+
+TEST_CASE("Account folder is forwarded only when set, and omitted for the default account", "[bridge][link][api]")
+{
+    juce::ScopedJuceInitialiser_GUI gui;
+    auto config = scripted();
+    const juce::TemporaryFile logFile;
+    const juce::File log = logFile.getFile();
+    setEnvironment("FAKE_BRIDGE_SCRIPT", "{}");
+    setEnvironment("FAKE_BRIDGE_LOG", log.getFullPathName());
+    struct EnvReset
+    {
+        ~EnvReset()
+        {
+            setEnvironment("FAKE_BRIDGE_LOG", "");
+            setEnvironment("FAKE_BRIDGE_SCRIPT", "");
+        }
+    } envReset;
+
+    auto link = std::make_unique<BridgeAgentLink>(config);
+    int answered = 0;
+    const McpTarget target{"http://127.0.0.1:1/mcp", "tok"};
+    link->status(AgentKind::Claude, "C:\\accounts\\work", [&](const AgentStatus &s) {
+        CHECK(s.loggedIn);
+        ++answered;
+    });
+    link->status(AgentKind::Claude, [&](const AgentStatus &s) {
+        CHECK(s.loggedIn);
+        ++answered;
+    });
+    link->models(AgentKind::Codex, "C:\\accounts\\codex-work", [&](const std::vector<Model> &) { ++answered; });
+    link->models(AgentKind::Codex, [&](const std::vector<Model> &) { ++answered; });
+    link->start(AgentKind::Claude, "C:\\accounts\\work", target, [&](const std::optional<Error> &err) {
+        CHECK(!err.has_value());
+        ++answered;
+    });
+    REQUIRE(waitUntil([&] { return answered == 5; }));
+    link->start(AgentKind::Claude, target, [&](const std::optional<Error> &err) {
+        CHECK(!err.has_value());
+        ++answered;
+    });
+    REQUIRE(waitUntil([&] { return answered == 6; }));
+
+    std::vector<juce::var> sent;
+    for (const auto &line : juce::StringArray::fromLines(log.loadFileAsString()))
+    {
+        const auto entry = juce::JSON::parse(line);
+        const auto op = entry["op"].toString();
+        if (op == "status" || op == "models" || op == "start")
+            sent.push_back(entry);
+    }
+    REQUIRE(sent.size() == 6);
+    std::vector<juce::var> statuses, models, starts;
+    for (const auto &entry : sent)
+    {
+        const auto op = entry["op"].toString();
+        if (op == "status")
+            statuses.push_back(entry);
+        else if (op == "models")
+            models.push_back(entry);
+        else
+            starts.push_back(entry);
+    }
+    REQUIRE(statuses.size() == 2);
+    REQUIRE(models.size() == 2);
+    REQUIRE(starts.size() == 2);
+    auto hasConfigDir = [](const std::vector<juce::var> &items, const juce::String &expected) {
+        return std::any_of(items.begin(), items.end(), [&](const juce::var &item) {
+            return expected.isEmpty() ? !item.hasProperty("options")
+                                      : item["options"]["configDir"].toString() == expected;
+        });
+    };
+    CHECK(hasConfigDir(statuses, "C:\\accounts\\work"));
+    CHECK(hasConfigDir(statuses, ""));
+    CHECK(hasConfigDir(models, "C:\\accounts\\codex-work"));
+    CHECK(hasConfigDir(models, ""));
+    CHECK(starts[0]["options"]["configDir"].toString() == "C:\\accounts\\work");
+    CHECK(!starts[1].hasProperty("options"));
 }
 } // namespace

@@ -1,6 +1,7 @@
-import { existsSync } from 'node:fs'
-import { join } from 'node:path'
-import type { McpServerTarget } from './types.ts'
+import { existsSync, statSync } from 'node:fs'
+import { isAbsolute, join } from 'node:path'
+import { accountFolderMissingError } from './errors.ts'
+import type { AgentCommandOptions, AgentError, AgentKind, McpServerTarget } from './types.ts'
 
 export type ValidatedMcpTarget = {
   url: string
@@ -94,6 +95,38 @@ export function buildChildEnv(
     }
   }
   return env
+}
+
+export function accountConfigEnvVar(agent: AgentKind): 'CLAUDE_CONFIG_DIR' | 'CODEX_HOME' {
+  return agent === 'claude' ? 'CLAUDE_CONFIG_DIR' : 'CODEX_HOME'
+}
+
+// Validates only that the configured folder itself is an existing directory, never reading files inside it.
+export function resolveAccountEnv(
+  agent: AgentKind,
+  options?: AgentCommandOptions,
+  baseEnv: Record<string, string | undefined> = process.env,
+): { env: Record<string, string | undefined> } | { error: AgentError } {
+  const configDir = options?.configDir
+  if (configDir === undefined) {
+    return { env: buildChildEnv(options?.env, baseEnv) }
+  }
+  if (typeof configDir !== 'string' || !configDir.trim() || !isAbsolute(configDir)) {
+    return { error: accountFolderMissingError(agent) }
+  }
+  try {
+    if (!statSync(configDir).isDirectory()) return { error: accountFolderMissingError(agent) }
+  } catch {
+    return { error: accountFolderMissingError(agent) }
+  }
+  const envVar = accountConfigEnvVar(agent)
+  const env = buildChildEnv(options?.env, baseEnv)
+  // Avoid case-variant duplicates on Windows overriding the chosen account folder.
+  for (const key of Object.keys(env)) {
+    if (key.toUpperCase() === envVar) delete env[key]
+  }
+  env[envVar] = configDir
+  return { env }
 }
 
 export function isSpawnEinval(err: unknown): boolean {

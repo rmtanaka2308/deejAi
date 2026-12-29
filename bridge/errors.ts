@@ -23,6 +23,15 @@ export function codexNotReleasedError(): AgentError {
   }
 }
 
+export function accountFolderMissingError(agent: AgentKind): AgentError {
+  const name = agent === 'claude' ? 'Claude Code' : 'Codex'
+  return {
+    code: 'account_folder_missing',
+    message: `A pasta desta conta do ${name} não existe neste computador.`,
+    hint: 'Confira o caminho nas configurações da conta ou crie a pasta antes de verificar de novo.',
+  }
+}
+
 export function windowsCmdShimError(agent: AgentKind): AgentError {
   const name = agent === 'claude' ? 'Claude Code' : 'Codex'
   return {

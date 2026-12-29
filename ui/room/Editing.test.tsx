@@ -3,20 +3,32 @@ import { announcement, applyDraft, changeType, closest, editKey } from './rules'
 import { manySongs, scenes } from './scenes'
 import type { RoomState } from './state'
 import { show } from './testing'
+import { transitions } from './texts'
 
 const { playing, accepted, dismissed, suggestionsOff, editing, editingFade, editingApart } = scenes
 const { editor } = editing.state
 
 // Part 2 of F1-10: suggestions and the transition editor.
 
-/** The choices of the editor, in order: the types, which are pictures, and the durations. */
-function fields({ buttons }: ReturnType<typeof show>) {
-  const choices = buttons.filter(({ props }) => props.role === 'radio')
-  const isDuration = ({ name }: typeof choices[number]) => /segundos?$/.test(name)
-  const types = choices.filter(choice => !isDuration(choice)), durations = choices.filter(isDuration)
-  const chosen = (some: typeof choices) => some.filter(({ props }) => props['aria-checked']).map(({ name }) => name)
-  return { types, typeNames: types.map(({ name }) => name), type: chosen(types),
-    durations: durations.map(({ name }) => name), duration: chosen(durations) }
+/** The two selects of the editor (Tipo and Duração) and their options. */
+function fields({ html }: ReturnType<typeof show>) {
+  const editor = html.split('class="panel editor')[1]?.split('</section>')[0] ?? ''
+  const selects = [...editor.matchAll(/<select[^>]*>([\s\S]*?)<\/select>/g)].map(([, body]) => body)
+  const parse = (body = '') => [...body.matchAll(/<option([^>]*)>([\s\S]*?)<\/option>/g)].map(([, attrs, label]) => ({
+    label: label.trim(),
+    value: /value="([^"]*)"/.exec(attrs)?.[1] ?? '',
+    disabled: /\bdisabled\b/.test(attrs),
+    selected: /\bselected\b/.test(attrs),
+  }))
+  const typeOpts = parse(selects[0]), durationOpts = parse(selects[1]).filter(o => o.value !== '')
+  return {
+    typeOpts,
+    typeNames: typeOpts.map(({ label }) => label.replace(/ \(indisponível\)$/, '')),
+    type: typeOpts.filter(o => o.selected).map(({ label }) => label),
+    durations: durationOpts.map(({ label }) => label),
+    duration: durationOpts.filter(o => o.selected).map(({ label }) => label),
+    durationDisabled: /<select[^>]*disabled/.test(selects[1] ? editor.slice(editor.indexOf(selects[1]) - 120, editor.indexOf(selects[1])) : ''),
+  }
 }
 const withEditor = (change: Partial<NonNullable<RoomState['editor']>>): RoomState =>
   ({ ...editing.state, editor: { ...editor, ...change } })
@@ -29,12 +41,12 @@ it.each([
     'Lume · Caio Luz', 'Transição · graves · 16 s']],
   ['dismissed', ['Sugestão dispensada. Brisa continua em primeiro.']],
   ['suggestionsOff', ['Sugestões desligadas. A fila continua em ordem automática.', 'Ativar sugestões']],
-  ['editing', ['Transição · Maré → Brisa', 'Aplicar', 'Cancelar', 'Troca suave', 'Troca de graves · 16 s',
+  ['editing', ['Transição · Maré → Brisa', 'Salvar transição', 'Fechar', 'Troca suave', '4 compassos · 8 s',
     'Os ritmos combinam. Só os sons mais baixos mudam de uma vez.', 'Aceitar · Tab', 'Dispensar · Esc']],
-  ['editingFade', ['Transição · Maré → Brisa', 'Aplicar', 'Cancelar', 'Subida']],
+  ['editingFade', ['Transição · Maré → Brisa', 'Salvar transição', 'Fechar', 'Subida']],
 ] as const)('shows the approved content of the scene: %s', (scene, contents) => {
   const page = show(scenes[scene].state)
-  // The buttons of the editor are pictures, and their names are only heard.
+  // The buttons of the editor use accessible names where needed (e.g. "Salvar transição").
   for (const content of contents) expect(scene.startsWith('editing') ? page.heard : page.text).toContain(content)
   if (scene !== 'playing' && scene !== 'editing') expect(page.text).not.toContain('Aceitar')
   for (const gone of ['Gostei', 'Avaliar', 'aprendeu', 'Assistente']) expect(page.text).not.toContain(gone)
@@ -101,43 +113,36 @@ it('uses Tab and Esc for the suggestion only while editing and until the first c
 
 it('offers the four transitions in plain words', () => {
   const page = show(editingFade.state)
-  const { types, typeNames } = fields(page)
+  const { typeNames } = fields(page)
   expect(typeNames).toEqual(['Troca suave', 'Troca de graves', 'Subida', 'Corte seco'])
-  // The tip has the name and what it does.
-  expect(types.map(({ props }) => props['data-tip'])).toEqual([
-    'Troca suave: uma música baixa enquanto a outra aumenta.',
-    'Troca de graves: a parte grave de uma música dá lugar à da outra.',
-    'Subida: a música atual some enquanto a próxima vem subindo. O grave da próxima só entra no fim.',
-    'Corte seco: uma música para e a outra começa na hora, sem misturar.',
-  ])
+  expect(page.text).toContain('A música atual some enquanto a próxima vem subindo. O grave da próxima só entra no fim.')
   expect(page.heard).not.toMatch(/fade|crossfade/i)
   const cut = fields(show(withEditor({ transition: { type: 'cut', beats: 0, seconds: 0 }, suggestion: undefined })))
   expect(cut).toMatchObject({ type: ['Corte seco'], durations: [] })
-  const blocked = fields(show(editingApart.state)).types
-  expect(blocked.map(({ props }) => !!props['aria-disabled'])).toEqual([true, true, false, false])
-  for (const { name, props } of blocked.slice(0, 2))
-    expect(props['data-tip']).toBe(name + ' não está disponível. As velocidades são distantes, e as batidas brigariam.')
+  const apart = show(editingApart.state)
+  const blocked = fields(apart).typeOpts
+  expect(blocked.map(({ disabled }) => disabled)).toEqual([true, true, false, false])
+  // The reason is shown outside the <select>, so keyboard and screen-reader users always see it.
+  expect(apart.text).toContain('Troca suave, Troca de graves: As velocidades são distantes, e as batidas brigariam.')
 })
 
-it('draws the types as pictures, and writes only the name of the chosen one', () => {
-  // Without the row of the queue, which writes its transition too.
-  const written = (state: RoomState) => show(state).html.split('</h3>').find(part => part.includes('role="radio"'))
-    ?.split('<ol')[0].replace(/<[^>]+>/g, ' ') ?? ''
-  const names = ['Troca suave', 'Troca de graves', 'Subida', 'Corte seco']
+it('shows the description and name of the chosen transition clearly', () => {
   for (const type of ['crossfade', 'bassSwap', 'fade', 'cut'] as const) {
     const transition = { type, ...editor.choices[type].durations[1] ?? { beats: 0, seconds: 0 } }
     const state = withEditor({ transition, suggestion: undefined })
-    const [name] = fields(show(state)).type
-    expect(names.filter(name => written(state).includes(name))).toEqual([name])
+    const page = show(state)
+    const [name] = fields(page).type
+    expect(page.html).toContain(`Tipo: ${name}.`)
+    expect(page.text).toContain(transitions[type].help)
   }
 })
 
 it('offers only the durations that fit, with the reason of the limit beside them', () => {
   const page = show(editingFade.state)
-  expect(fields(page)).toMatchObject({ durations: ['2 segundos', '3 segundos', '6 segundos'], duration: ['3 segundos'] })
+  expect(fields(page)).toMatchObject({ durations: ['2 s', '3 s', '6 s'], duration: ['3 s'] })
   expect(page.text).toContain('Uma subida mais longa deixaria o som baixo por tempo demais.')
   const smooth = show(editing.state)
-  expect(fields(smooth).durations).toEqual(['4 segundos', '8 segundos', '16 segundos'])
+  expect(fields(smooth).durations).toEqual(['2 compassos · 4 s', '4 compassos · 8 s', '8 compassos · 16 s'])
   expect(smooth.text).toContain('Maré só tem mais 16 segundos para dividir com Brisa.')
   expect(smooth.text).not.toContain('Uma subida mais longa')
 })
@@ -177,10 +182,10 @@ it('moves to the closest duration in seconds when the one in use no longer fits'
     withEditor({ choices: { ...editor.choices, crossfade: { durations, usual: durations[0].beats } } })
   expect(closest(fewer([short, medium]).editor!, { type: 'crossfade', ...long })).toEqual({ type: 'crossfade', ...medium })
   expect(closest(fewer([short, medium]).editor!, { type: 'crossfade', ...medium })).toEqual({ type: 'crossfade', ...medium })
-  // The screen shows the same duration that Apply asks for.
+  // The screen shows the closest duration that fits, and Salvar becomes enabled because it differs from the saved one.
   const page = show(fewer([short, long]))
-  expect(fields(page).duration).toEqual(['4 segundos'])
-  expect(page.click('Aplicar')).toEqual(
+  expect(fields(page).duration).toEqual(['2 compassos · 4 s'])
+  expect(page.click('Salvar transição')).toEqual(
     [{ type: 'applyTransition', songId: 'brisa', transition: { type: 'crossfade', beats: 8 } }])
   // Two lengths can look the same in seconds, and each one can still be chosen.
   const alike = [{ beats: 8, seconds: 3 }, { beats: 16, seconds: 3 }]
@@ -209,21 +214,23 @@ it('applies type and duration as one edit, and cancelling changes nothing', () =
     { type: 'applyTransition', songId: 'brisa', transition: { type: 'crossfade', beats: 8 } })
   expect(applyDraft(editor, { type: 'cut', beats: 0, seconds: 0 })).toEqual(
     { type: 'applyTransition', songId: 'brisa', transition: { type: 'cut', beats: 0 } })
-  // Nothing changed, so there is nothing to undo later.
+  // Nothing changed, so Salvar stays disabled and Fechar closes without editing.
   expect(applyDraft(editor, editor.transition)).toEqual({ type: 'cancelTransition' })
-  expect(show(editing.state).click('Aplicar')).toEqual([{ type: 'cancelTransition' }])
-  expect(show(editing.state).click('Cancelar')).toEqual([{ type: 'cancelTransition' }])
+  const unchanged = show(editing.state)
+  expect(unchanged.button('Salvar transição').props).toMatchObject({ disabled: true, 'aria-disabled': true })
+  expect(unchanged.click('Salvar transição')).toEqual([])
+  expect(unchanged.click('Fechar')).toEqual([{ type: 'cancelTransition' }])
 })
 
 it('explains why a transition about to start can no longer be changed', () => {
   const late = 'A troca para esta música já vai começar.'
   const [first, ...others] = editing.state.queue
   const page = show({ ...editing.state, queue: [{ ...first, blocked: late }, ...others] })
-  expect(page.button('Aplicar').props).toMatchObject({ 'aria-disabled': true })
-  expect(page.explanation('Aplicar')).toBe(late)
-  expect(page.click('Aplicar')).toEqual([])
+  expect(page.button('Salvar transição').props).toMatchObject({ disabled: true, 'aria-disabled': true })
+  expect(page.text).toContain(late)
+  expect(page.click('Salvar transição')).toEqual([])
   expect(page.text).not.toContain('Aceitar')
-  expect(page.click('Cancelar')).toEqual([{ type: 'cancelTransition' }])
+  expect(page.click('Fechar')).toEqual([{ type: 'cancelTransition' }])
 })
 
 it('says which row is being changed, and the same button closes the editor', () => {

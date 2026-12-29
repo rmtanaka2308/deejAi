@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ProjectModel.h"
 #include "SampleRange.h"
 
 #include <array>
@@ -8,7 +9,6 @@
 #include <functional>
 #include <optional>
 #include <string>
-#include <string_view>
 
 namespace deejai::media
 {
@@ -20,9 +20,10 @@ enum class Stem
     Other,
 };
 
-inline constexpr std::size_t kStemCount = 4;
-// In the order of Stem. The files of the cache and its manifest use these names.
-inline constexpr std::array<std::string_view, kStemCount> kStemNames{"vocals", "drums", "bass", "other"};
+// The project stores the same names, so there is only one list. It is in the order of Stem, and the files of the cache
+// and its manifest use it too.
+using deejai::kStemCount;
+using deejai::kStemNames;
 
 // What makes the stems of one separator different from those of another. The cache redoes a song when the model or the
 // version changes. Both are printable ASCII without quotes or backslashes.

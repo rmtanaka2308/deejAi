@@ -20,7 +20,7 @@ constexpr int kTickMs = 50;
 // the answer may already be waiting to be read.
 constexpr int kLongestTickMs = 5 * kTickMs;
 
-constexpr std::array<std::pair<const char *, ErrorCode>, 21> kErrorCodes{{
+constexpr std::array<std::pair<const char *, ErrorCode>, 22> kErrorCodes{{
     {"agent_not_installed", ErrorCode::AgentNotInstalled},
     {"agent_not_released", ErrorCode::AgentNotReleased},
     {"agent_outdated", ErrorCode::AgentOutdated},
@@ -28,6 +28,7 @@ constexpr std::array<std::pair<const char *, ErrorCode>, 21> kErrorCodes{{
     {"windows_cmd_unsupported", ErrorCode::WindowsCmdUnsupported},
     {"windows_shell_missing", ErrorCode::WindowsShellMissing},
     {"not_logged_in", ErrorCode::NotLoggedIn},
+    {"account_folder_missing", ErrorCode::AccountFolderMissing},
     {"account_blocked", ErrorCode::AccountBlocked},
     {"usage_limit_reached", ErrorCode::UsageLimitReached},
     {"out_of_credit", ErrorCode::OutOfCredit},
@@ -203,6 +204,7 @@ struct BridgeAgentLink::Impl final : private juce::Timer
     struct Start
     {
         AgentKind kind;
+        std::string configDir;
         McpTarget target;
         // Empty once another start() took its place.
         Done done;
@@ -235,10 +237,10 @@ struct BridgeAgentLink::Impl final : private juce::Timer
         stopTimer();
     }
 
-    void status(AgentKind kind, StatusDone done)
+    void status(AgentKind kind, const std::string &configDir, StatusDone done)
     {
         openBridge();
-        auto fields = agentFields(kind);
+        auto fields = agentFields(kind, configDir);
         send(Op::status, "status", std::move(fields), config.timeouts.statusMs,
              [kind, done = std::move(done)](const juce::var &line, const std::optional<Error> &error) {
                  AgentStatus status{kind, false, false, error};
@@ -255,10 +257,10 @@ struct BridgeAgentLink::Impl final : private juce::Timer
              });
     }
 
-    void models(AgentKind kind, ModelsDone done)
+    void models(AgentKind kind, const std::string &configDir, ModelsDone done)
     {
         openBridge();
-        send(Op::models, "models", agentFields(kind), config.timeouts.modelsMs,
+        send(Op::models, "models", agentFields(kind, configDir), config.timeouts.modelsMs,
              [done = std::move(done)](const juce::var &line, const std::optional<Error> &error) {
                  if (done)
                      done(error.has_value() ? std::vector<Model>{} : modelsOf(line["models"]));
@@ -285,7 +287,7 @@ struct BridgeAgentLink::Impl final : private juce::Timer
 
     void sendStart(Start next)
     {
-        auto fields = agentFields(next.kind);
+        auto fields = agentFields(next.kind, next.configDir);
         auto *target = new juce::DynamicObject();
         target->setProperty("url", toJuce(next.target.url));
         target->setProperty("token", toJuce(next.target.token));
@@ -386,18 +388,23 @@ struct BridgeAgentLink::Impl final : private juce::Timer
         });
     }
 
-    juce::DynamicObject::Ptr agentFields(AgentKind kind) const
+    juce::DynamicObject::Ptr agentFields(AgentKind kind, const std::string &configDir) const
     {
         juce::DynamicObject::Ptr fields = new juce::DynamicObject();
         fields->setProperty("agent", nameOf(kind));
-        if (!config.agentCommand.empty())
+        if (!config.agentCommand.empty() || !configDir.empty())
         {
-            juce::Array<juce::var> arguments;
-            for (const auto &argument : config.agentArguments)
-                arguments.add(toJuce(argument));
             auto *options = new juce::DynamicObject();
-            options->setProperty("command", toJuce(config.agentCommand));
-            options->setProperty("commandArgsPrefix", arguments);
+            if (!config.agentCommand.empty())
+            {
+                juce::Array<juce::var> arguments;
+                for (const auto &argument : config.agentArguments)
+                    arguments.add(toJuce(argument));
+                options->setProperty("command", toJuce(config.agentCommand));
+                options->setProperty("commandArgsPrefix", arguments);
+            }
+            if (!configDir.empty())
+                options->setProperty("configDir", toJuce(configDir));
             fields->setProperty("options", juce::var(options));
         }
         return fields;
@@ -626,17 +633,32 @@ void BridgeAgentLink::onEvent(EventCallback callback)
 
 void BridgeAgentLink::status(AgentKind kind, StatusDone done)
 {
-    impl_->status(kind, std::move(done));
+    status(kind, "", std::move(done));
+}
+
+void BridgeAgentLink::status(AgentKind kind, const std::string &configDir, StatusDone done)
+{
+    impl_->status(kind, configDir, std::move(done));
 }
 
 void BridgeAgentLink::models(AgentKind kind, ModelsDone done)
 {
-    impl_->models(kind, std::move(done));
+    models(kind, "", std::move(done));
+}
+
+void BridgeAgentLink::models(AgentKind kind, const std::string &configDir, ModelsDone done)
+{
+    impl_->models(kind, configDir, std::move(done));
 }
 
 void BridgeAgentLink::start(AgentKind kind, const McpTarget &target, Done done)
 {
-    impl_->start({kind, target, std::move(done)});
+    start(kind, "", target, std::move(done));
+}
+
+void BridgeAgentLink::start(AgentKind kind, const std::string &configDir, const McpTarget &target, Done done)
+{
+    impl_->start({kind, configDir, target, std::move(done)});
 }
 
 void BridgeAgentLink::prompt(const std::string &text, const ModelChoice &choice, Done done)

@@ -30,6 +30,9 @@ const report = {
   turnStartParams: null,
   approvals: [],
   framesWithJsonrpcHeader: 0,
+  envSnapshot: {
+    CODEX_HOME: process.env.CODEX_HOME ?? null,
+  },
 }
 
 function flushReport() {
