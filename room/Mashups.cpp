@@ -170,16 +170,18 @@ void Mashups::choose()
         choice_.emplace();
 }
 
-void Mashups::offer(std::vector<Song> songs, std::vector<Neighbours> neighbours)
+void Mashups::offer(std::vector<Song> songs, std::vector<Neighbours> neighbours, Made made)
 {
-    if (!choice_ || (choice_->songs == songs && choice_->neighbours == neighbours))
+    if (!choice_ || (choice_->songs == songs && choice_->neighbours == neighbours && choice_->made == made))
         return;
-    choice_->pairs = pairs(songs, neighbours);
+    choice_->pairs = pairs(songs, neighbours, made);
     choice_->songs = std::move(songs);
     choice_->neighbours = std::move(neighbours);
+    choice_->made = std::move(made);
 }
 
-std::vector<Mashup::Pair> Mashups::pairs(const std::vector<Song> &songs, const std::vector<Neighbours> &neighbours)
+std::vector<Mashup::Pair> Mashups::pairs(const std::vector<Song> &songs, const std::vector<Neighbours> &neighbours,
+                                         const Made &made)
 {
     struct Candidate
     {
@@ -188,18 +190,19 @@ std::vector<Mashup::Pair> Mashups::pairs(const std::vector<Song> &songs, const s
         bool isShifted;
     };
     std::vector<Candidate> candidates;
-    std::set<std::pair<Id, Id>> inARow;
+    auto leftOut = made;
     for (const auto &[voice, base, gap] : neighbours)
     {
         const auto sung = std::ranges::find(songs, voice, &Song::entry);
         const auto played = std::ranges::find(songs, base, &Song::entry);
         if (sung == songs.end() || played == songs.end())
             continue;
-        inARow.insert({sung->mediaId, played->mediaId});
-        if (!gap)
+        const std::pair media{sung->mediaId, played->mediaId};
+        if (made.contains(media))
             continue;
+        leftOut.insert(media);
         if (const auto shift = mix::voiceShift(*sung->analysis, *played->analysis))
-            candidates.push_back({*sung, *played, *gap, *shift != 0});
+            candidates.push_back({*sung, *played, gap, *shift != 0});
     }
     std::vector<Mashup::Pair> found;
     // Looking for the excerpts is what takes time, so only until there are enough pairs.
@@ -219,8 +222,8 @@ std::vector<Mashup::Pair> Mashups::pairs(const std::vector<Song> &songs, const s
         analyzed.push_back({song.mediaId, song.analysis.get()});
     const auto entryOf = [&](const Id &mediaId) { return std::ranges::find(songs, mediaId, &Song::mediaId)->entry; };
     // The neighbours that did not go in would be refused, and they may be the best ones.
-    for (const auto &pair : mix::suggestMashups(analyzed, kShownPairs + inARow.size()))
-        if (found.size() < kShownPairs && !inARow.contains({pair.voice.mediaId, pair.backing.mediaId}))
+    for (const auto &pair : mix::suggestMashups(analyzed, kShownPairs + leftOut.size()))
+        if (found.size() < kShownPairs && !leftOut.contains({pair.voice.mediaId, pair.backing.mediaId}))
             found.push_back({entryOf(pair.voice.mediaId), entryOf(pair.backing.mediaId), pair.reason.text});
     return found;
 }

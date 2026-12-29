@@ -691,21 +691,23 @@ std::vector<Tool> RoomTools::tools()
         "`reason` in words for the person. First the songs in a row in the queue, whose mashup plays between the two "
         "and joins them: the ones where the voice keeps its key, and then the ones where it goes up or down a little, "
         "each in the order of the queue. Then the best of the others, whose mashup enters at the end of the queue. "
-        "Found by tempo, beat and key: nobody listened to them. Opens nothing on the screen and starts nothing. "
-        "`stillAnalyzing` counts the songs that may still bring other pairs. The person may also ask for two other "
-        "songs, and `make_mashup` says whether they fit.",
+        "Never a pair whose mashup is in the queue already, nor a mashup as one of the two songs. Found by tempo, "
+        "beat and key: nobody listened to them. Opens nothing on the screen and starts nothing. `stillAnalyzing` "
+        "counts the songs that may still bring other pairs. The person may also ask for two other songs, and "
+        "`make_mashup` says whether they fit.",
         nothing, [impl](Draft &draft, const Json &) { return impl->suggestMashups(draft); }));
     tools.push_back(impl->tool(
         "make_mashup",
         "Makes a new song with the voice of one song of the queue over the base of another, out of a passage of 20 to "
-        "30 s of each. Only when the person asks for one, never on your own nor because they asked which songs fit: it "
-        "may keep their computer busy for two minutes. Answers at once with the `reason` why the two fit, or with why "
-        "they do not, to tell the person. It starts when the request ends and goes on after it, so never wait for it: "
-        "`mashup` of `get_queue` says how it goes. When the base is right after the voice in the queue, the new song "
-        "goes between the two and joins them: the voice goes on over the base of the next song, which then goes on "
-        "from there. It stays out if the first one plays past that point meanwhile. Any other mashup enters at the end "
-        "of the queue. It is an undo step of its own. One at a time. Until the request ends, call it again to change "
-        "the songs, or `cancel_mashup` to give up; `undo` does not take it back.",
+        "30 s of each. Only when the person asks for one, never on your own nor because they asked which songs fit: "
+        "it may keep their computer busy for two minutes. Answers at once with the `reason` why the two fit, or with "
+        "why they do not, to tell the person. It starts when the request ends and goes on after it, so never wait for "
+        "it: `mashup` of `get_queue` says how it goes. When the base is right after the voice in the queue, the new "
+        "song goes between the two and joins them: the voice goes on over the base of the next song, which then goes "
+        "on from there. Neither of the two can be a mashup. It stays out if the first one plays past that point "
+        "meanwhile. Any other mashup enters at the end of the queue. It is an undo step of its own. One at a time. "
+        "Until the request ends, call it again to change the songs, or `cancel_mashup` to give up; `undo` does not "
+        "take it back.",
         inputOf("RoomMakeMashup"), [impl](Draft &draft, const Json &arguments) {
             return impl->makeMashup(draft, idIn(arguments, "voiceId"), idIn(arguments, "baseId"));
         }));

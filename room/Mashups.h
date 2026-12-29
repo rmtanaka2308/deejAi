@@ -10,7 +10,9 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -51,13 +53,15 @@ class Mashups
     };
     // Between these two entries. Absent when the second one is not right after the first one.
     using GapBetween = std::function<std::optional<MashupGap>(const Id &voice, const Id &base)>;
-    // Two songs in a row of the queue, by their places in it. The gap is absent when a mashup already joins them.
+    // Two songs in a row of the queue, by their places in it.
     struct Neighbours
     {
         Id voice, base;
-        std::optional<MashupGap> gap{};
+        MashupGap gap{};
         bool operator==(const Neighbours &) const = default;
     };
+    // The voice and the base of each mashup that the queue already has, by their media.
+    using Made = std::set<std::pair<Id, Id>>;
     // All that a mashup needs, so that it goes on when its songs leave the queue.
     struct Recipe
     {
@@ -91,12 +95,12 @@ class Mashups
         return choice_.has_value();
     }
     // The songs that there are to choose from. mix/ only answers again when something of this changes.
-    void offer(std::vector<Song> songs, std::vector<Neighbours> neighbours = {});
+    void offer(std::vector<Song> songs, std::vector<Neighbours> neighbours = {}, Made made = {});
     // The pairs that the choice shows for these songs. First the neighbours, because a mashup is mostly for going from
     // one song to the next (#536): the ones whose voice keeps its key and then the others, each in this order. After
-    // them, the best ones of the other songs.
+    // them, the best ones of the other songs. Never one that was made already.
     static std::vector<Mashup::Pair> pairs(const std::vector<Song> &songs,
-                                           const std::vector<Neighbours> &neighbours = {});
+                                           const std::vector<Neighbours> &neighbours = {}, const Made &made = {});
 
     // What to do with two songs that the person chose, or why they do not fit, in words for the person. With a gap, the
     // mashup goes there. Without one, it is a song like any other, for the end of the queue.
@@ -129,6 +133,7 @@ class Mashups
     {
         std::vector<Song> songs;
         std::vector<Neighbours> neighbours;
+        Made made;
         std::vector<Mashup::Pair> pairs;
     };
     struct Separation

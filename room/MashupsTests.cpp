@@ -780,11 +780,11 @@ TEST_CASE("The pairs of songs in a row come first, in their order, and only wher
             names.push_back({nameOf(pair.voice), nameOf(pair.base)});
         return names;
     };
-    const auto inARow = [&](int voice, int base, std::optional<MashupGap> gap = MashupGap{}) {
+    const auto inARow = [&](int voice, int base, MashupGap gap = {}) {
         return Mashups::Neighbours{songs[std::size_t(voice)].entry, songs[std::size_t(base)].entry, gap};
     };
-    const auto shown = [&](const std::vector<Mashups::Neighbours> &neighbours) {
-        return namesOfPairs(Mashups::pairs(songs, neighbours));
+    const auto shown = [&](const std::vector<Mashups::Neighbours> &neighbours, const Mashups::Made &made = {}) {
+        return namesOfPairs(Mashups::pairs(songs, neighbours, made));
     };
 
     const auto best = shown({});
@@ -808,11 +808,11 @@ TEST_CASE("The pairs of songs in a row come first, in their order, and only wher
     CHECK(isPair(0, 1, 2));
     CHECK(isPair(1, 0, 1));
     CHECK(isPair(2, 0, 3));
-    // Even the best one of all, when it is late or when there is a mashup between the two already.
+    // Even the best one of all, when it is late or when the queue already has its mashup.
     const MashupGap late{.played = 40 * std::int64_t(rate)};
-    for (const auto &gap : {std::optional(late), std::optional<MashupGap>()})
+    const Mashups::Made made{{songs[0].mediaId, songs[1].mediaId}};
+    for (const auto &others : {shown({inARow(0, 1, late)}), shown({inARow(0, 1)}, made), shown({}, made)})
     {
-        const auto others = shown({inARow(0, 1, gap)});
         CHECK(others.size() == 4);
         CHECK(std::ranges::find(others, best[0]) == others.end());
     }
@@ -824,6 +824,8 @@ TEST_CASE("The pairs of songs in a row come first, in their order, and only wher
     CHECK(namesOfPairs(work.mashups->state()->pairs).front() == Pairs::value_type{"Lume", "Farol"});
     work.mashups->offer(songs, {inARow(1, 2, late)});
     CHECK(namesOfPairs(work.mashups->state()->pairs).front() == best[0]);
+    work.mashups->offer(songs, {inARow(1, 2, late)}, made);
+    CHECK(namesOfPairs(work.mashups->state()->pairs).front() != best[0]);
 }
 
 TEST_CASE("Two songs that do not fit get a reason that names the one to change", "[mashups]")

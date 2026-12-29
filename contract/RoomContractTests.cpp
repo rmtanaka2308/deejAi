@@ -604,6 +604,8 @@ TEST_CASE("The page follows a mashup from the choice of the two songs to the not
     room.current.mashup = room::Mashup{Step::Choosing, {{"s1", "s2", "Mesmo ritmo e tom."}}};
     tells(
         R"({"blocked":{},"mashup":{"kind":"choosing","pairs":[{"baseId":"s2","reason":"Mesmo ritmo e tom.","voiceId":"s1"}]},"notices":[],)");
+    room.current.mashup = room::Mashup{.mashups = {"s2"}};
+    tells(R"({"blocked":{},"mashup":{"kind":"choosing","mashups":["s2"],"pairs":[]},"notices":[],)");
     room.current.mashup = room::Mashup{Step::Separating, {}, "Maré", "Lume", 0.42};
     tells(
         R"({"blocked":{},"mashup":{"base":"Lume","kind":"making","progress":0.42,"step":"separating","voice":"Maré"},"notices":[],)");

@@ -1782,8 +1782,10 @@ export type RoomMashupPair = {
 /** The person is choosing the two songs, after `chooseMashup`. */
 export type RoomMashupChoice = {
   kind: "choosing"
-  /** At most 4 pairs that fit. First the songs in a row in the queue, because their mashup plays between the two: the ones where the voice keeps its key and then the ones where it changes, each in the order of the queue. Then the best of the others. Empty while no two songs fit. Others may fit too: `makeMashup` says. */
+  /** At most 4 pairs that fit. First the songs in a row in the queue, because their mashup plays between the two: the ones where the voice keeps its key and then the ones where it changes, each in the order of the queue. Then the best of the others. Never a pair whose mashup is in the queue, nor a mashup as one of the two. Empty while there is no pair to propose. Others may fit too: `makeMashup` says. */
   pairs: Array<RoomMashupPair>
+  /** Ids of the songs of the Sala that are mashups already. `makeMashup` refuses them. Absent when there are none. */
+  mashups?: Array<string>
 }
 
 /** The app is making the mashup, after `makeMashup`. The end comes as a notice. */

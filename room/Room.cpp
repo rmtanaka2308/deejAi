@@ -2313,20 +2313,54 @@ struct Room::Impl
 
     // Mashups (RF-40).
 
+    // A mashup is not a part of another one (#555).
+    bool isMashup(const QueueEntry &entry) const
+    {
+        const auto *media = mediaOf(entry, project());
+        return media && media->mashup;
+    }
     // The songs of a queue that the lists show, which are the ones to choose from.
     std::vector<Mashups::Song> songsForMashup(const std::vector<QueueEntry> &queue, const Held &held) const
     {
         const auto hidden = hiddenEntries(queue, held);
         std::vector<Mashups::Song> songs;
         for (const auto &entry : queue)
-            if (const auto *media = contains(hidden, entry.id) ? nullptr : mediaOf(entry, project()))
+            if (const auto *media = contains(hidden, entry.id) || isMashup(entry) ? nullptr : mediaOf(entry, project()))
                 if (auto analysis = changes.analysisOf(media->id))
                     songs.push_back({entry.id, media->id, std::move(analysis)});
         return songs;
     }
+    // The pairs of these songs that already are a mashup of this queue. The same music may come from two files.
+    Mashups::Made madeIn(const std::vector<QueueEntry> &queue, const std::vector<Mashups::Song> &songs) const
+    {
+        const auto hashOf = [&](const Id &mediaId) {
+            const auto media = std::ranges::find(project().media, mediaId, &MediaItem::id);
+            // One that is no longer there is only the same as itself.
+            return media == project().media.end() || media->hash.empty() ? mediaId : media->hash;
+        };
+        std::vector<std::string> hashes;
+        Mashups::Made made;
+        for (const auto &entry : queue)
+        {
+            if (!isMashup(entry))
+                continue;
+            if (hashes.empty())
+                for (const auto &song : songs)
+                    hashes.push_back(hashOf(song.mediaId));
+            const auto &recipe = *mediaOf(entry, project())->mashup;
+            const auto voice = hashOf(recipe.voice.mediaId), base = hashOf(recipe.base.mediaId);
+            for (std::size_t v = 0; v < songs.size(); ++v)
+                for (std::size_t b = 0; hashes[v] == voice && b < songs.size(); ++b)
+                    if (hashes[b] == base)
+                        made.insert({songs[v].mediaId, songs[b].mediaId});
+        }
+        return made;
+    }
     // Whether it may still be one of them.
     bool awaitsAnalysis(const QueueEntry &entry) const
     {
+        if (isMashup(entry))
+            return false;
         if (const auto *media = mediaOf(entry, project()))
             return !changes.analysisOf(media->id) &&
                    analyses.read(media->id, std::nullopt).state != SongAnalyses::State::Failed;
@@ -2339,7 +2373,8 @@ struct Room::Impl
         const auto hidden = hiddenEntries(asked, untouchable);
         const auto awaiting = std::ranges::count_if(
             asked, [&](const QueueEntry &entry) { return !contains(hidden, entry.id) && awaitsAnalysis(entry); });
-        return {Mashups::pairs(songsForMashup(asked, untouchable), neighboursIn(asked)), std::size_t(awaiting)};
+        const auto songs = songsForMashup(asked, untouchable);
+        return {Mashups::pairs(songs, neighboursIn(asked), madeIn(asked, songs)), std::size_t(awaiting)};
     }
     // One of them, or why it cannot be in a mashup now.
     std::variant<Mashups::Song, CommandError> songForMashup(const std::vector<QueueEntry> &queue, const Id &id) const
@@ -2351,6 +2386,8 @@ struct Room::Impl
         const auto *media = mediaOf(*entry, project());
         if (!media)
             return refused("“" + name + "” ainda está sendo lida. Tente de novo daqui a pouco.");
+        if (isMashup(*entry))
+            return refused("“" + name + "” já é um mashup. Escolha uma música que não seja um.");
         auto analysis = changes.analysisOf(media->id);
         if (analysis)
         {
@@ -2415,9 +2452,8 @@ struct Room::Impl
             const auto &voice = queue[i].id;
             if (isOver(voice))
                 continue;
-            found.push_back({voice, queue[i + 1].id, gapBetween(queue, voice, queue[i + 1].id, true)});
-            if (i + 2 < queue.size() && haveMashup(queue, voice, queue[i + 2].id))
-                found.push_back({voice, queue[i + 2].id});
+            if (const auto gap = gapBetween(queue, voice, queue[i + 1].id, true))
+                found.push_back({voice, queue[i + 1].id, *gap});
         }
         return found;
     }
@@ -3210,8 +3246,16 @@ struct Room::Impl
         now.orderWaitsForEditor = orderWaits;
         now.editor = editorNow(when);
         if (mashups.isChoosing())
-            mashups.offer(songsForMashup(project().queue, untouchable), neighboursIn(project().queue));
+        {
+            auto songs = songsForMashup(project().queue, untouchable);
+            auto made = madeIn(project().queue, songs);
+            mashups.offer(std::move(songs), neighboursIn(project().queue), std::move(made));
+        }
         now.mashup = mashups.state();
+        if (mashups.isChoosing())
+            for (const auto &entry : project().queue)
+                if (isMashup(entry))
+                    now.mashup->mashups.push_back(entry.id);
         // The mashup that it tells about is no longer there.
         std::erase_if(notices, [this](const Shown &shown) {
             return shown.mashup && !shown.mashup->entry.empty() && !isQueued(shown.mashup->entry);

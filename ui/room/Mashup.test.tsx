@@ -48,6 +48,16 @@ it('offers every song of the Sala for each part, with the best pair already chos
     .toEqual(['Escolher Brisa sobre Pulso', 'Escolher Lume sobre Maré', 'Escolher Pulso sobre Cais'])
 })
 
+it('leaves out of the lists the songs that are mashups already', () => {
+  const choosing = (mashups: string[]): RoomState => ({ ...scenes.mashup.state, mashup: { kind: 'choosing', pairs: [], mashups } })
+  const page = show(choosing(['cais', 'brisa']))
+  for (const side of ['Escolher voz', 'Escolher base']) expect(list(page.html, side).songs).toEqual(['Maré', 'Lume', 'Pulso'])
+  expect(page.click('Aceitar mashup')).toEqual([{ type: 'makeMashup', voiceId: 'mare', baseId: 'lume' }])
+  // With nothing else to choose, the engine says why.
+  expect(show(choosing(['cais', 'mare', 'brisa', 'lume', 'pulso'])).click('Aceitar mashup'))
+    .toEqual([{ type: 'makeMashup', voiceId: 'cais', baseId: 'mare' }])
+})
+
 it('says when no two songs fit, and still lets the person try any two', () => {
   const page = show(scenes.mashupAlone.state)
   expect(page.text).toContain('Nenhum par combina por enquanto. Adicione mais músicas.')
@@ -104,6 +114,7 @@ it('brings what the engine says of the mashup and of its end', async () => {
   const states: [string, Partial<RoomState>][] = [
     ['"mashup":{"kind":"choosing","pairs":[{"baseId":"s2","reason":"Mesmo ritmo e tom.","voiceId":"s1"}]},"notices":[],',
       { mashup: { kind: 'choosing', pairs: [{ voiceId: 's1', baseId: 's2', reason: 'Mesmo ritmo e tom.' }] } }],
+    ['"mashup":{"kind":"choosing","mashups":["s2"],"pairs":[]},"notices":[],', { mashup: { kind: 'choosing', pairs: [], mashups: ['s2'] } }],
     ['"mashup":{"base":"Lume","kind":"making","progress":0.42,"step":"separating","voice":"Maré"},"notices":[],',
       { mashup: { kind: 'making', voice: 'Maré', base: 'Lume', step: 'separating', progress: 0.42 } }],
     ['"notices":[{"actions":["undo","dismiss"],"id":"n1","text":"Mashup adicionado ao fim da fila.","tone":"success"}],',

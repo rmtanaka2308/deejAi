@@ -21,17 +21,20 @@ export const MashupButton = ({ busy, act }: Act & { busy?: string }) =>
   <Action className="mashup" blocked={busy} quiet data-tip={busy} onClick={() => act({ type: 'chooseMashup' })}><Layers />Mashup</Action>
 
 /** Chooses the two songs of a mashup, in the place of the queue. Drawn again only when the songs or the pairs change. */
-export const MashupChoice = memo(function MashupChoice({ pairs, songs, act, say }: Act & {
-  pairs: MashupPair[], songs: Song[], say: (text: string) => void
+export const MashupChoice = memo(function MashupChoice({ pairs, mashups = [], songs, act, say }: Act & {
+  pairs: MashupPair[], mashups?: string[], songs: Song[], say: (text: string) => void
 }) {
   const voices = useRef<HTMLSelectElement>(null)
   useLayoutEffect(() => { if (isFocusLost()) voices.current!.focus() }, [])
   // What the person sees does not change by itself. While no pair fits, the first one that does comes in.
   const [asked, setAsked] = useState<Pair | undefined>(pairs[0])
   if (!asked && pairs.length) setAsked(pairs[0])
-  const here = (pair?: Pair) => pair && [pair.voiceId, pair.baseId].every(id => songs.some(song => song.id === id)) ? pair : undefined
+  const originals = songs.filter(({ id }) => !mashups.includes(id))
+  // With nothing but mashups, the engine says that they do not go in another one.
+  const options = originals.length ? originals : songs
+  const here = (pair?: Pair) => pair && [pair.voiceId, pair.baseId].every(id => options.some(song => song.id === id)) ? pair : undefined
   // With a single song, the engine says that it takes two.
-  const { voiceId, baseId } = here(asked) ?? here(pairs[0]) ?? { voiceId: songs[0].id, baseId: (songs[1] ?? songs[0]).id }
+  const { voiceId, baseId } = here(asked) ?? here(pairs[0]) ?? { voiceId: options[0].id, baseId: (options[1] ?? options[0]).id }
   const name = (id: string) => songs.find(song => song.id === id)?.name ?? ''
   const color = songColors(songs)
   const close = () => act({ type: 'cancelMashup' })
@@ -41,7 +44,7 @@ export const MashupChoice = memo(function MashupChoice({ pairs, songs, act, say 
     return <label className="part" style={{ color: color({ id: chosen }) }}><Icon />{name}
       <NativeSelect ref={side === 'voice' ? voices : undefined} aria-label={`Escolher ${name.toLowerCase()}`} value={chosen}
         onChange={event => pick(event.target.value)}>
-        {songs.map(({ id, name }) => <option key={id} value={id} disabled={id === other}>{name}</option>)}
+        {options.map(({ id, name }) => <option key={id} value={id} disabled={id === other}>{name}</option>)}
       </NativeSelect></label>
   }
   return <section className="panel mix" aria-label="Mashup" onKeyDown={event => { if (event.key === 'Escape') close() }}>
