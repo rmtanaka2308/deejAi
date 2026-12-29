@@ -13,7 +13,7 @@ import { ChatDock } from '../components/ChatDock'
 import { RecoveryQuestion } from '../components/RecoveryQuestion'
 import { SaveQuestion } from '../components/SaveQuestion'
 import { VersionQuestion } from '../components/VersionQuestion'
-import type { ChatOperation } from '../contract.generated'
+import type { ChatOperation, SongSpectrum } from '../contract.generated'
 import { Room } from './Room'
 import { preview, songsOf } from './rules'
 import { choices, scenes } from './scenes'
@@ -21,6 +21,66 @@ import { testScreen, type ScreenPart } from '../selfTest/testScreen'
 import type { Notice, RoomAction, RoomState, Transition } from './state'
 import { longTransition } from './texts'
 import './gallery.css'
+
+/** Deterministic synthetic spectrum for dev gallery previews only (never imported by the app). */
+function demoSpectrum(mediaId: string, range: { startSample: number, endSample: number }): Promise<SongSpectrum> {
+  const sampleRate = 48000, stepsPerSecond = 30, bars = 12, unitDb = 0.3
+  const firstStep = Math.floor((range.startSample / sampleRate) * stepsPerSecond)
+  const lastStep = Math.ceil((range.endSample / sampleRate) * stepsPerSecond)
+  const seed = mediaId === 'demo-in' ? 1.7 : 0.3
+  const bytes: number[] = []
+  for (let step = firstStep; step < lastStep; ++step) {
+    const beat = (step / stepsPerSecond) * 2
+    const pulse = Math.exp(-3.8 * (beat - Math.floor(beat)))
+    const wave = 0.45 + 0.45 * pulse + 0.1 * Math.sin(beat * 2.3 + seed)
+    for (let b = 0; b < bars; ++b) {
+      const noise = 0.65 + 0.35 * Math.abs(Math.sin(step * 17.3 + b * 4.1 + seed))
+      const db = Math.min(58, Math.max(8, 52 * wave * noise * (1 - b * 0.035)))
+      bytes.push(Math.round(db / unitDb))
+    }
+  }
+  const levels = btoa(String.fromCharCode(...bytes))
+  const edgesHz = Array.from({ length: bars + 1 }, (_, i) => Math.round(40 * (400 ** (i / bars))))
+  return Promise.resolve({ mediaId, state: 'ready', stepsPerSecond, firstStep, edgesHz, unitDb, levels })
+}
+
+function withDemoWaveforms(state: RoomState): RoomState {
+  if (!state.editor || state.editor.waveforms) return state
+  const rate = 48000
+  const wrap = (choice: NonNullable<RoomState['editor']>['choices'][keyof NonNullable<RoomState['editor']>['choices']], aligned: boolean) => ({
+    ...choice,
+    durations: choice.durations.map(d => ({
+      ...d,
+      window: d.window ?? {
+        outgoingStartSample: Math.max(0, Math.round((60 - d.seconds) * rate)),
+        outgoingEndSample: 60 * rate,
+        outgoingSpeed: 1,
+        incomingStartSample: 0,
+        incomingEndSample: Math.round(d.seconds * rate),
+        incomingSpeed: 1,
+        durationSeconds: d.seconds,
+        ...(aligned && d.beats >= 4 && d.beats % 4 === 0 ? { bars: d.beats / 4 } : {}),
+      },
+    })),
+  })
+  return {
+    ...state,
+    editor: {
+      ...state.editor,
+      waveforms: {
+        sampleRate: rate,
+        outgoing: { mediaId: 'demo-out', minSample: 0, maxSample: 80 * rate, speed: 1 },
+        incoming: { mediaId: 'demo-in', minSample: 0, maxSample: 80 * rate, speed: 1 },
+      },
+      choices: {
+        crossfade: wrap(state.editor.choices.crossfade, true),
+        bassSwap: wrap(state.editor.choices.bassSwap, true),
+        fade: wrap(state.editor.choices.fade, false),
+        cut: state.editor.choices.cut,
+      },
+    },
+  }
+}
 
 type Scene = keyof typeof scenes
 type ChatScene = keyof typeof chatScenes
@@ -166,7 +226,7 @@ function Gallery() {
       {scene === 'closing' && <Button variant="outline" onClick={() => setAsking(true)}>Fechar o app</Button>}
       <span>Sem áudio. Último pedido: <output>{last || 'nenhum'}</output></span>
     </nav>
-    <ChatDock key={scene} chat={chat} act={talk} room={state} opened><Room state={state} act={act} /></ChatDock>
+    <ChatDock key={scene} chat={chat} act={talk} room={state} opened><Room state={withDemoWaveforms(state)} act={act} readSpectrum={demoSpectrum} /></ChatDock>
     <SaveQuestion open={asking} onAnswer={answer => {
       setLast(answer)
       setAsking(false)

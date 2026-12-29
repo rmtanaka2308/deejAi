@@ -12,13 +12,16 @@ import { mashupWaits } from './texts'
 import { Tip } from './Tip'
 import { useLateClick } from './useLateClick'
 import { useSongChange } from './useSongChange'
+import type { SpectrumReader } from './waveform'
 import './room.css'
 
 /**
  * The whole Sala screen. Keep `act` the same function between renders, or a long queue is drawn on every tick.
  * `levels` gives how strong a song is now. Without it, the player has no bars.
  */
-export function Room({ state, act, levels }: { state: RoomState, act: (action: RoomAction) => void, levels?: Scene['levels'] }) {
+export function Room({ state, act, levels, readSpectrum }: {
+  state: RoomState, act: (action: RoomAction) => void, levels?: Scene['levels'], readSpectrum?: SpectrumReader
+}) {
   const { project, blocked, output, playback, played, queue, suggestionsOn, shuffle, dropping, editor, mashup } = state
   const automaticOrder = !useContext(Automatic)?.mode?.on && state.automaticOrder
   // The same lists while nothing in them changes, or the queue and the choice of a mashup are drawn on every tick.
@@ -90,7 +93,7 @@ export function Room({ state, act, levels }: { state: RoomState, act: (action: R
       : <Queue queue={queue} played={played} current={(to ?? song)?.id} notices={notices} canUndo={canUndo}
         busy={work && mashupWaits(work)} counting={!!playback && playback.state !== 'stopped'} automaticOrder={automaticOrder} shuffle={shuffle}
         suggestionsOn={suggestionsOn} suggestion={queueSuggestion(state)} editor={editor}
-        coming={coming} change={change} act={act} say={say} />}
+        readSpectrum={readSpectrum} coming={coming} change={change} act={act} say={say} />}
     </>}
     <p className="spoken" role="status">{spoken}</p>
     <Tip />

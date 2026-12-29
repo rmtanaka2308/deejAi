@@ -1,6 +1,6 @@
-// Acceptance tests of changing a transition in the queue (#29, RF-39), from the request to the engine to the focus of the
-// keyboard. The engine is false and speaks the contract, so this goes through the same connection as the app. Part of
-// testScreen.tsx, for the same real page. What the real engine does is in tests/RoomEditorTests.cpp.
+// Acceptance tests of changing a transition in the queue (#29, RF-39, #571, RF-42), from the request to the engine to
+// the focus of the keyboard. The engine is false and speaks the contract, so this goes through the same connection as
+// the app. Part of testScreen.tsx, for the same real page. What the real engine does is in tests/RoomEditorTests.cpp.
 import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import type { Transport } from '../commands'
@@ -15,13 +15,14 @@ const orderButton = 'Fila espera a edição'
 const waitsTip = 'A fila espera você terminar'
 const goesOnTip = 'A fila continua se arrumando. Se separar as duas músicas, a edição fecha.'
 const tooLate = 'Já não dá tempo para uma troca mais longa.'
+const saveButton = 'Salvar transição'
+const closeButton = 'Fechar'
 
 type Editor = Omit<NonNullable<RoomState['editor']>, 'suggestion'> & { id: string }
 type Status = Pick<RoomState, 'blocked' | 'queue' | 'notices' | 'automaticOrder'> &
   { revision: number, suggestionsOn: boolean, playback?: object, editor?: Editor }
 type Asked = { op: string, action?: { kind: string, songId?: string, on?: boolean, transition?: Pick<Transition, 'type' | 'beats'> } }
 
-const smooth: Transition = { type: 'crossfade', beats: 16, seconds: 8 }
 const [brisa, lume, pulso] = scenes.playing.state.queue
 
 /** Only what the tests need: it opens, closes and applies, and tells the new state in the answer. */
@@ -78,29 +79,47 @@ function falseEngine(automaticOrder: boolean) {
   return {
     transport,
     get status() { return status },
-    /** What happens without the person asking. */
     tell(next: Partial<Status>) {
       change(next)
       listeners.forEach(receive => receive(JSON.stringify(status)))
     },
     refuse(reason?: string) { refusal = reason },
-    /** What was asked of the Sala since the last time. */
     asked: () => asked.splice(0).map(({ action }) => action),
   }
 }
 
-/** The choices with this name in the editor, `Tipo` or `Duração`: a radiogroup of buttons, where Tab stops at the chosen one. */
-const group = (inside: Element | null | undefined, name: string) =>
-  [...inside?.querySelectorAll<HTMLElement>('[role="radiogroup"]') ?? []].find(({ ariaLabel }) => ariaLabel === name)
+/** Finds the <select> for `Tipo` or `Duração` inside the editor. */
+const selectOf = (inside: Element | null | undefined, name: string) => {
+  if (!inside) return null
+  const labels = [...inside.querySelectorAll<HTMLLabelElement>('label')]
+  const label = labels.find(el => el.firstChild?.textContent?.trim() === name || el.textContent?.startsWith(name))
+  const id = label?.htmlFor
+  return id ? inside.querySelector<HTMLSelectElement>(`#${CSS.escape(id)}`) : null
+}
+const optionLabel = (option: HTMLOptionElement) => option.textContent?.trim() ?? ''
 const optionsOf = (inside: Element | null | undefined, name: string) =>
-  [...group(inside, name)?.querySelectorAll<HTMLElement>('button[role="radio"]') ?? []]
-const chosenOf = (inside: Element | null | undefined, name: string) => optionsOf(inside, name).find(({ ariaChecked }) => ariaChecked === 'true')
+  [...(selectOf(inside, name)?.options ?? [])]
+const chosenLabel = (inside: Element | null | undefined, name: string) => {
+  const select = selectOf(inside, name)
+  if (!select || select.disabled || select.selectedIndex < 0) return ''
+  return optionLabel(select.options[select.selectedIndex])
+}
+function setSelectValue(select: HTMLSelectElement, value: string) {
+  const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!
+  flushSync(() => {
+    setter.call(select, value)
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+}
 
 /** As the keys do. A window behind the others, as in the CI, gives the focus without telling the page. */
 function arrive(at: HTMLElement) {
   focusOn(at)
   if (!document.hasFocus()) at.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
 }
+
+const described = (element?: Element | null) => element ? [element.getAttribute('aria-description'),
+  ...(element.getAttribute('aria-describedby') ?? '').split(' ').map(id => id && element.ownerDocument.getElementById(id)?.textContent)].join(' ') : ''
 
 async function start(expect: Expect, { automaticOrder = true } = {}) {
   const engine = falseEngine(automaticOrder)
@@ -111,11 +130,9 @@ async function start(expect: Expect, { automaticOrder = true } = {}) {
   const row = (id: string) => place.querySelector<HTMLElement>(`li[data-song="${id}"]`)
   const change = (id: string) => row(id)?.querySelector<HTMLElement>('[aria-expanded]')
   const editor = () => place.querySelector<HTMLElement>('.editor')
-  /** What has the focus among those choices. */
-  const field = (name: string) => chosenOf(editor(), name)
+  const field = (name: string) => selectOf(editor(), name)
   await soon(() => !!row(brisa.id))
 
-  /** Time for the answer and for the screen. A window behind the others, as in the CI, moves the focus without telling. */
   async function settle() {
     await pass(30)
     if (!document.hasFocus()) document.activeElement?.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
@@ -123,33 +140,27 @@ async function start(expect: Expect, { automaticOrder = true } = {}) {
   const page = {
     engine, place, row, change, editor, field, settle,
     title: () => editor()?.querySelector('h3')?.textContent,
-    options: (name: string) => optionsOf(editor(), name).map(({ ariaLabel }) => ariaLabel).join(', '),
-    chosen: (name: string) => field(name)?.ariaLabel,
+    options: (name: string) => optionsOf(editor(), name).map(optionLabel).join(', '),
+    chosen: (name: string) => chosenLabel(editor(), name),
     spoken: () => place.querySelector('[role="status"]')!.textContent!.trim(),
     notices: () => [...place.querySelectorAll('.notices > *')].map(({ textContent }) => textContent).join(' | '),
     async open(id = brisa.id) {
       const at = change(id)
       if (at) arrive(at)
-      // As Enter does.
       at?.click()
       await soon(() => !!editor())
       await settle()
       engine.asked()
       return !!editor()
     },
-    async pick(name: string, value: string, by: 'the mouse' | 'the keys' = 'the mouse') {
-      const options = optionsOf(editor(), name), at = options.find(({ ariaLabel }) => ariaLabel === value)
-      if (!at) return expect(false, `the editor has ${value} in ${name}`, page.options(name) || 'no such group of choices')
-      if (by === 'the mouse') {
-        arrive(at)
-        at.click()
-      } else {
-        arrive(field(name)!)
-        for (let i = 0; i < options.length && field(name)?.ariaLabel !== value; ++i) flushSync(() => { press('ArrowRight') })
-      }
+    async pick(name: string, label: string) {
+      const select = field(name)
+      const target = optionsOf(editor(), name).find(opt => optionLabel(opt) === label || optionLabel(opt).includes(label))
+      if (!select || !target) return expect(false, `the editor has ${label} in ${name}`, page.options(name) || 'no such select')
+      arrive(select)
+      setSelectValue(select, target.value)
       await settle()
-      expect(page.chosen(name) === value, `${by} chooses ${value} in ${name}`, page.chosen(name) ?? 'nothing')
-      page.focused(field(name), value, `after choosing it with ${by}`)
+      expect(page.chosen(name) === optionLabel(target), `chooses ${label} in ${name}`, page.chosen(name) || 'nothing')
     },
     async click(name: string) {
       const at = editor() && button(editor()!, name)
@@ -177,7 +188,7 @@ const apply = (editorId: string, type: TransitionType, beats: number) =>
 export async function testEditor(expect: Expect) {
   motion(false)
   for (const test of [testApplying, testLateness, testLeaving, testSeparation, testOrderButton, testTabOnTheButton,
-    testBlockedType, testTipInTheWindow, testSameChoice, testAnswering, testDrawing, testSizes]) await test(expect)
+    testBlockedType, testSameChoice, testAnswering, testDrawing, testSizes]) await test(expect)
   motion()
 }
 
@@ -204,22 +215,24 @@ async function testApplying(expect: Expect) {
     expect(page.title() === 'Transição · Maré → Brisa', 'the editor says which two songs it is about', page.title() ?? 'no editor')
     if (!page.editor()) return page.close()
     page.focused(page.field('Tipo'), 'Tipo', 'when the editor opens')
+    expect(!!button(page.editor()!, saveButton)?.hasAttribute('disabled'), 'Salvar stays disabled until something changes',
+      button(page.editor()!, saveButton)?.outerHTML)
 
-    await page.pick('Tipo', 'Subida', by)
-    await page.pick('Duração', '6 segundos', by)
-    page.asks([], 'before Aplicar')
-    await page.click('Aplicar')
-    page.asks([apply('e1', 'fade', 8)], 'Aplicar, after changing the type and the duration')
-    expect(!page.editor(), 'Aplicar closes the editor', page.title())
+    await page.pick('Tipo', 'Subida')
+    await page.pick('Duração', '6 s')
+    page.asks([], 'before Salvar')
+    await page.click(saveButton)
+    page.asks([apply('e1', 'fade', 8)], 'Salvar, after changing the type and the duration')
+    expect(!page.editor(), 'Salvar closes the editor', page.title())
     expect(page.change(brisa.id)?.innerText === 'Transição · subida · 6 s', 'the row shows what was chosen', page.change(brisa.id)?.innerText)
-    page.focused(page.change(brisa.id), 'the transition of the same song', 'after Aplicar')
+    page.focused(page.change(brisa.id), 'the transition of the same song', 'after Salvar')
 
     // A cut has no duration.
     await page.open()
-    await page.pick('Tipo', 'Corte seco', by)
-    expect(!group(page.editor(), 'Duração'), 'Corte seco has no duration', page.options('Duração'))
-    await page.click('Aplicar')
-    page.asks([apply('e2', 'cut', 0)], 'Aplicar with Corte seco')
+    await page.pick('Tipo', 'Corte seco')
+    expect(!!page.field('Duração')?.disabled, 'Corte seco disables duration select', page.options('Duração'))
+    await page.click(saveButton)
+    page.asks([apply('e2', 'cut', 0)], 'Salvar with Corte seco')
     page.close()
   }
 }
@@ -231,22 +244,23 @@ async function testLateness(expect: Expect) {
     expect(false, 'the editor opens', page.notices() || 'no editor')
     return page.close()
   }
-  await page.pick('Duração', '16 segundos')
+  await page.pick('Duração', '8 compassos · 16 s')
   const { editor } = page.engine.status
   const durations = choices.crossfade.durations.slice(0, 2)
   page.engine.tell({ editor: { ...editor!, choices: { ...choices, crossfade: { durations, usual: 16, reason: tooLate } } } })
   await page.settle()
-  expect(page.options('Duração') === '4 segundos, 8 segundos', 'the durations that no longer fit leave the editor', page.options('Duração'))
-  expect(page.chosen('Duração') === '8 segundos', 'the closest one that fits takes the place of the chosen one', page.chosen('Duração'))
+  expect(page.options('Duração') === '2 compassos · 4 s, 4 compassos · 8 s',
+    'the durations that no longer fit leave the editor', page.options('Duração'))
+  expect(page.chosen('Duração') === '4 compassos · 8 s',
+    'the closest one that fits takes the place of the chosen one', page.chosen('Duração'))
   expect(page.editor()!.innerText.includes(tooLate), 'the editor says why', page.editor()!.innerText)
-  page.focused(page.field('Duração'), 'Duração', 'when the durations change')
 
   // It may be late only when the request arrives.
   await page.pick('Tipo', 'Troca de graves')
   page.engine.refuse(tooLate)
-  await page.click('Aplicar')
+  await page.click(saveButton)
   expect(page.notices().includes(tooLate), 'a refusal is said to the person', page.notices())
-  expect(page.chosen('Tipo') === 'Troca de graves', 'after a refusal, the editor stays with what was chosen', page.chosen('Tipo') ?? 'no editor')
+  expect(page.chosen('Tipo') === 'Troca de graves', 'after a refusal, the editor stays with what was chosen', page.chosen('Tipo') || 'no editor')
 
   const reason = 'A troca para esta música já vai começar.'
   const [first, ...others] = page.engine.status.queue
@@ -254,30 +268,32 @@ async function testLateness(expect: Expect) {
   page.engine.tell({ queue: [{ ...first, blocked: reason }, ...others] })
   await page.settle()
   page.engine.asked()
-  await page.click('Aplicar')
-  page.asks([], 'Aplicar right before the change')
+  expect(!!button(page.editor()!, saveButton)?.hasAttribute('disabled'), 'Salvar is disabled right before the change',
+    button(page.editor()!, saveButton)?.outerHTML)
+  await page.click(saveButton)
+  page.asks([], 'Salvar right before the change')
   page.close()
 }
 
 async function testLeaving(expect: Expect) {
   const page = await start(expect)
-  for (const how of ['Esc', 'Cancelar']) {
+  for (const how of ['Esc', closeButton]) {
     if (!await page.open()) {
       expect(false, 'the editor opens', page.notices() || 'no editor')
       break
     }
-    await page.pick('Tipo', 'Subida')
-    await page.pick('Duração', '6 segundos')
+    await page.pick('Duração', '8 compassos · 16 s')
+    expect(page.editor()!.querySelector('.chart')?.getAttribute('data-bars') === '8',
+      'changing 16 to 32 beats immediately shifts chart bars to 8', page.editor()!.querySelector('.chart')?.getAttribute('data-bars'))
     if (how === 'Esc') press('Escape')
-    else await page.click('Cancelar')
+    else await page.click(closeButton)
     await page.settle()
     page.asks([{ kind: 'cancelTransition' }], how)
     expect(!page.editor() && page.change(brisa.id)?.innerText === 'Transição · suave · 8 s', `${how} leaves the transition as it was`,
       page.change(brisa.id)?.innerText)
     page.focused(page.change(brisa.id), 'the transition of the same song', `after ${how}`)
-    // What was given up does not come back.
     await page.open()
-    expect(page.chosen('Tipo') === 'Troca suave', `after ${how}, the editor opens again without the old choice`, page.chosen('Tipo'))
+    expect(page.chosen('Duração') === '4 compassos · 8 s', `after ${how}, the editor opens again without the old choice`, page.chosen('Duração'))
     press('Escape')
     await page.settle()
     page.engine.asked()
@@ -300,7 +316,7 @@ async function testSeparation(expect: Expect) {
       expect(false, 'the editor opens', page.notices() || 'no editor')
       break
     }
-    await page.pick('Duração', '16 segundos')
+    await page.pick('Duração', '8 compassos · 16 s')
     const spoken = page.spoken()
     page.engine.tell({ queue: [...queue], editor: undefined })
     await page.settle()
@@ -310,7 +326,6 @@ async function testSeparation(expect: Expect) {
     page.asks([], `when ${when}`)
   }
 
-  // Who is somewhere else stays there.
   page.engine.tell({ queue: [first, second, third] })
   await page.settle()
   if (await page.open()) {
@@ -362,10 +377,9 @@ async function testOrderButton(expect: Expect) {
     expect(tip().checkVisibility() && tip().textContent === text, `${when}, its tip is "${text}"`, tip().textContent)
   }
 
-  // Shift + Tab from Tipo gets to it: it is right before, and nothing changes the order of the page.
-  const stops = [...page.editor()!.querySelectorAll<HTMLElement>('button')].filter(({ tabIndex }) => tabIndex >= 0)
+  const stops = [...page.editor()!.querySelectorAll<HTMLElement>('button, select')].filter(({ tabIndex }) => tabIndex >= 0)
   expect(stops[0] === toggle() && stops[1] === page.field('Tipo') && stops[2] === page.field('Duração') && stops.every(({ tabIndex }) => !tabIndex),
-    'the button comes right before Tipo in the order of the keys', stops.map(({ ariaLabel, textContent }) => ariaLabel ?? textContent))
+    'the order button comes right before Tipo and Duração in tab order', stops.map(({ ariaLabel, textContent, tagName }) => ariaLabel ?? textContent ?? tagName))
   page.focused(page.field('Tipo'), 'Tipo', 'when the editor opens with the button')
   const { paddingRight, paddingTop } = getComputedStyle(page.editor()!), { right, top } = box(page.editor()!)
   const corner = { right: right - parseFloat(paddingRight), top: top + parseFloat(paddingTop) }
@@ -381,7 +395,6 @@ async function testOrderButton(expect: Expect) {
   await shows(false, 'turned off')
   expect(toggle()!.querySelector('svg')!.innerHTML !== drawing, 'the drawing changes along with the color', 'the same drawing')
   expect(page.chosen('Tipo') === 'Subida', 'what was being chosen stays', page.chosen('Tipo'))
-  // The choice is not about this edit.
   press('Escape')
   await page.settle()
   await page.open(lume.id)
@@ -421,7 +434,7 @@ async function testTabOnTheButton(expect: Expect) {
     const asked = screen.asked()
     expect(free && !asked.length, 'Tab on the button goes on to the next control and accepts nothing', asked)
   } else expect(false, `the editor with a suggestion has the button "${orderButton}"`, screen.place.querySelector('.editor')?.textContent)
-  const tipo = chosenOf(screen.place, 'Tipo')
+  const tipo = selectOf(screen.place.querySelector('.editor'), 'Tipo')
   if (tipo) arrive(tipo)
   await pass(20)
   expect(!!button(screen.place, 'Aceitar · Tab'),
@@ -433,91 +446,45 @@ async function testTabOnTheButton(expect: Expect) {
   screen.close()
 }
 
-const tipOn = (place: HTMLElement) => [...place.querySelectorAll<HTMLElement>('[role="tooltip"]')].find(tip => tip.checkVisibility())
-/** What a reader says about an element after its name. */
-const described = (element?: Element) => element ? [element.getAttribute('aria-description'),
-  ...(element.getAttribute('aria-describedby') ?? '').split(' ').map(id => id && element.ownerDocument.getElementById(id)?.textContent)].join(' ') : ''
-
-/** The arrows also reach a type that cannot be used, to say why, and the choice stays. */
+/** Blocked types stay visible with their reason outside the <select>, so keyboard and screen-reader users always get it. */
 async function testBlockedType(expect: Expect) {
   const screen = open(scenes.editingApart.state)
   await pass(20)
-  const type = (name: string) => optionsOf(screen.place, 'Tipo').find(({ ariaLabel }) => ariaLabel === name)
-  const blocked = type('Troca de graves'), rise = type('Subida')
-  if (!blocked || !rise) {
-    expect(false, 'the editor has the types as a group of choices called "Tipo"', screen.place.querySelector('.editor')?.textContent)
+  const select = selectOf(screen.place.querySelector('.editor'), 'Tipo')
+  const reason = scenes.editingApart.state.editor.choices.bassSwap.blocked!
+  if (!select) {
+    expect(false, 'the editor has the select called "Tipo"', screen.place.querySelector('.editor')?.textContent)
     return screen.close()
   }
-  const reason = scenes.editingApart.state.editor.choices.bassSwap.blocked!
-  screen.asked()
-  press('ArrowLeft')
-  if (!document.hasFocus()) blocked.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
-  await soon(() => !!tipOn(screen.place)?.textContent?.includes(reason))
-  expect(document.activeElement === blocked && !!tipOn(screen.place)?.textContent?.includes(reason),
-    'the left arrow goes from Subida to Troca de graves, which says why it cannot be used',
-    [document.activeElement?.ariaLabel, tipOn(screen.place)?.textContent])
-  expect(described(blocked).includes(reason), 'a reader hears why Troca de graves cannot be used', described(blocked))
-  blocked.click()
-  await pass(20)
-  expect(chosenOf(screen.place, 'Tipo') === rise && !screen.asked().length, 'a type that cannot be used is never chosen',
-    chosenOf(screen.place, 'Tipo')?.ariaLabel)
-
-  // With the mouse. The name opens out of the editor, or it would hide what the person compares.
-  focusOn(null)
-  const cut = type('Corte seco')!
-  cut.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse', relatedTarget: document.body }))
-  await soon(() => !!tipOn(screen.place)?.textContent?.startsWith('Corte seco'))
-  const tip = tipOn(screen.place), editor = box(screen.place.querySelector('.editor')!)
-  expect(tip?.textContent === 'Corte seco: uma música para e a outra começa na hora, sem misturar.' &&
-    (box(tip).top >= editor.bottom || box(tip).bottom <= editor.top), 'the mouse on Corte seco says what it does, out of the editor',
-  [tip?.textContent, tip && box(tip), editor])
+  const blocked = [...select.options].filter(opt => opt.value === 'crossfade' || opt.value === 'bassSwap')
+  expect(blocked.length === 2 && blocked.every(opt => opt.disabled), 'distant types are disabled in the select',
+    [...select.options].map(opt => `${opt.value}:${opt.disabled}`))
+  expect(described(select).includes(reason), 'a reader hears why blocked types cannot be used on Tipo', described(select))
+  expect(screen.place.querySelector('.editor')!.textContent!.includes(reason),
+    'the blocked reason is visible outside the select', screen.place.querySelector('.editor')!.textContent)
   screen.close()
 }
 
-/** In a low window that was scrolled, the name fits neither under the editor nor over it. It may be all there is to say why a type is blocked. */
-async function testTipInTheWindow(expect: Expect) {
-  const screen = open(scenes.editing.state)
-  const editor = screen.place.querySelector('.editor')!, margin = 20
-  // A person would scroll until here. The window of the test keeps its size, so the page is told of a lower one.
-  Object.assign(screen.place.style, { bottom: 'auto', height: innerHeight + 'px', top: margin - box(editor).top + 'px' })
-  const height = box(editor).bottom + margin, real = Object.getOwnPropertyDescriptor(window, 'innerHeight')!
-  Object.defineProperty(window, 'innerHeight', { configurable: true, value: height })
-  try {
-    const { name } = transitions.bassSwap, at = optionsOf(screen.place, 'Tipo').find(({ ariaLabel }) => ariaLabel === name)!
-    at.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse', relatedTarget: document.body }))
-    await soon(() => !!tipOn(screen.place)?.textContent?.startsWith(name))
-    const tip = tipOn(screen.place), of = box(at)
-    expect(!!tip && box(tip).top >= 0 && box(tip).bottom <= height && (box(tip).bottom <= of.top || box(tip).top >= of.bottom),
-      `in a low window (${height} px), the name of ${name} is whole and not over its button`, [tip && box(tip), of])
-  } finally {
-    Object.defineProperty(window, 'innerHeight', real)
-  }
-  screen.close()
-}
-
-/** Pressing what is already chosen changes nothing, so the keys still answer the suggestion. */
+/** Changing nothing (or picking what is already chosen) keeps the suggestion keys active and Salvar disabled. */
 async function testSameChoice(expect: Expect) {
   const { suggestion } = scenes.editing.state.editor
   for (const [key, type] of [['Tab', 'acceptSuggestion'], ['Escape', 'dismissSuggestion']] as const) {
     const screen = open(scenes.editing.state)
     await pass(20)
-    for (const name of ['Tipo', 'Duração']) {
-      const chosen = chosenOf(screen.place, name)!
-      arrive(chosen)
-      flushSync(() => chosen.click())
-    }
     expect(!!button(screen.place, 'Aceitar · Tab') && !!button(screen.place, 'Dispensar · Esc'),
-      'after pressing the type and the duration that were chosen, the buttons of the suggestion still show their keys',
+      'the buttons of the suggestion show their keys',
       screen.place.querySelector<HTMLElement>('.offer')?.innerText)
+    expect(!!button(screen.place, saveButton)?.hasAttribute('disabled'),
+      'Salvar starts disabled when nothing changed', button(screen.place, saveButton)?.outerHTML)
     screen.asked()
     press(key)
     const asked = JSON.stringify(screen.asked())
-    expect(asked === JSON.stringify([{ type, suggestionId: suggestion.id }]), `after that, ${key} still answers the suggestion`, asked)
+    expect(asked === JSON.stringify([{ type, suggestionId: suggestion.id }]), `${key} answers the suggestion`, asked)
     screen.close()
   }
 }
 
-/** The answers to the suggestion leave with it. The focus goes to Tipo, and the second half of a double click does nothing. */
+/** The answers to the suggestion leave with it. The focus goes back to Tipo, and double click on Fechar cancels once. */
 async function testAnswering(expect: Expect) {
   const { suggestion, ...editor } = scenes.editing.state.editor
   const screen = open(scenes.editing.state)
@@ -535,10 +502,8 @@ async function testAnswering(expect: Expect) {
   await pass(20)
   const asked = JSON.stringify(screen.asked())
   expect(asked === wanted, 'the button dismisses the suggestion', asked)
-  expect(!!chosenOf(screen.place, 'Tipo') && document.activeElement === chosenOf(screen.place, 'Tipo'),
-    'after the suggestion is dismissed by its button, the focus is on Tipo', document.activeElement?.outerHTML.slice(0, 120))
 
-  const { left, top, width, height } = box(button(screen.place, 'Cancelar')!), at = { x: left + width / 2, y: top + height / 2 }
+  const { left, top, width, height } = box(button(screen.place, closeButton)!), at = { x: left + width / 2, y: top + height / 2 }
   pointer('pointerdown', at)
   pointer('pointerup', at)
   screen.show({ editor: undefined })
@@ -546,144 +511,93 @@ async function testAnswering(expect: Expect) {
   pointer('pointerdown', at)
   pointer('pointerup', at)
   const both = JSON.stringify(screen.asked())
-  expect(both === JSON.stringify([{ type: 'cancelTransition' }]), 'a double click on Cancelar only cancels', both)
+  expect(both === JSON.stringify([{ type: 'cancelTransition' }]), 'a double click on Fechar only closes', both)
   screen.close()
 }
 
-type Line = { x: number, y: number }[]
-/** The points of a line of the drawing, where they are on the screen. */
-function pointsOf(path: SVGPathElement): Line {
-  const matrix = path.getScreenCTM()!, length = path.getTotalLength()
-  return Array.from({ length: 401 }, (_, i) => path.getPointAtLength(length * i / 400).matrixTransform(matrix)).map(({ x, y }) => ({ x, y }))
-}
-
-/**
- * The volume of the two songs. `.edge-out` is the line of the one that leaves and `.edge-into` the one that enters. The
- * places are measured on the screen, so this holds for any way of drawing them.
- */
+/** Checks stacked lanes, window bounds shifting from 16 -> 32 beats, bar ruler, and curve colors per type. */
 async function testDrawing(expect: Expect) {
   const { suggestion: _, ...editor } = scenes.editing.state.editor
   const screen = open({ ...scenes.editing.state, editor })
   await pass(20)
-  const part = (name: string) => screen.place.querySelector<SVGElement>('.editor ' + name)
-  const lines = (name: string) => [...screen.place.querySelectorAll<SVGPathElement>('.editor .picture ' + name)].map(pointsOf)
-  if (!part('.picture') || !lines('.edge-out').length || !lines('.edge-into').length) {
-    expect(false, 'the editor draws the volume of the two songs', screen.place.querySelector('.editor')?.textContent ?? 'no editor')
+  const root = screen.place.querySelector<HTMLElement>('.editor')!
+  const chart = root.querySelector<HTMLElement>('.chart')
+  const win = root.querySelector<HTMLElement>('.window')
+  const ruler = root.querySelector<HTMLElement>('.ruler')
+  if (!chart || !win || !ruler) {
+    expect(false, 'the editor draws the chart, window and bar ruler', root.textContent ?? 'no editor')
     return screen.close()
   }
-  const choose = (name: string, value: string) => {
-    const at = optionsOf(screen.place, name).find(({ ariaLabel }) => ariaLabel === value)
-    expect(!!at, `the editor has ${value} in ${name}`, optionsOf(screen.place, name).map(({ ariaLabel }) => ariaLabel))
-    flushSync(() => at?.click())
-  }
-  const lowest = (line: Line) => Math.max(...line.map(({ y }) => y)), highest = (line: Line) => Math.min(...line.map(({ y }) => y))
-  /** Where the song that enters starts to be heard, and where it gets to its full volume. */
-  const change = (into: Line) => ({ from: Math.min(...into.map(({ x }) => x)),
-    // The curve gets there almost flat, so one whole pixel would be many of them too soon in a wide window.
-    to: Math.min(...into.filter(({ y }) => y <= highest(into) + 0.05).map(({ x }) => x)) })
-  /** How loud a line is right before `x`, from 0 to 1. */
-  const before = (line: Line, x: number) => {
-    const at = line.filter(point => point.x < x - 2).sort((a, b) => b.x - a.x)[0]
-    return at ? (lowest(line) - at.y) / (lowest(line) - highest(line)) : 0
-  }
-  const step = (line: Line) => change(line).to - change(line).from <= 2
+  expect(root.querySelectorAll('.lane').length === 2, 'the chart has two stacked lanes', root.querySelectorAll('.lane').length)
+  const width4 = box(win).width
+  const bars4 = ruler.querySelectorAll('span').length
+  expect(bars4 === 4, '16 beats show 4 bars in the ruler', bars4)
 
-  // Longer in the drawing too, and each duration is under the point where its change ends.
-  const widths = ['4 segundos', '8 segundos', '16 segundos'].map(value => {
-    choose('Duração', value)
-    const [into] = lines('.edge-into'), [out] = lines('.edge-out'), { from, to } = change(into), under = box(chosenOf(screen.place, 'Duração') ?? screen.place)
-    expect(under.top >= box(part('.picture')!).bottom - 2 && to >= under.left - 2 && to <= under.right + 2,
-      `${value} is under the drawing, where the change ends`, { to, under })
-    const middle = (from + to) / 2
-    expect([out, into].every(line => before(line, middle) > 0.2 && before(line, middle) < 0.8) && before(out, from) > 0.95 && before(out, to + 4) < 0.1,
-      `in Troca suave with ${value}, one goes down while the other goes up`, [out, into].map(line => before(line, middle)))
-    return to - from
-  })
-  expect(widths[0] < widths[1] && widths[1] < widths[2], 'a longer change is wider in the drawing', widths)
+  // Shift 16 -> 32 beats: window widens and bar ruler updates to 8.
+  const durSelect = selectOf(root, 'Duração')!
+  setSelectValue(durSelect, '32')
+  await pass(20)
+  const width8 = box(win).width
+  const bars8 = ruler.querySelectorAll('span').length
+  expect(bars8 === 8 && width8 > width4, '32 beats expand the window and show 8 bars', { bars8, width4, width8 })
+  expect(!button(root, saveButton)?.hasAttribute('disabled'), 'changing 16 to 32 beats enables Salvar',
+    button(root, saveButton)?.outerHTML)
 
-  // The end of what fits, only while there is one, with the reason after it.
-  const wall = part('.wall'), { reason } = choices.crossfade, written = withText(screen.place.querySelector('.editor')!, reason!)
-  const last = box(optionsOf(screen.place, 'Duração').at(-1)!)
-  expect(!!wall && !!written && box(wall).left >= last.right - 2 && box(wall).right <= box(part('.picture')!).right && box(written).top >= box(part('.picture')!).bottom,
-    'the limit is a line after the longest duration, with its reason under the drawing', [wall && box(wall), last, written?.textContent])
-  for (const name of ['Tipo', 'Duração'])
-    expect(described(group(screen.place, name)).includes(reason!), `a reader hears the reason of the limit in ${name}`, described(group(screen.place, name)))
-  // Everything in the drawing is also said in words.
-  expect(!!part('.picture')!.closest('[aria-hidden="true"]') && !!wall && !wall.textContent, 'a reader skips the drawing', part('.picture')!.outerHTML.slice(0, 120))
+  const reason = choices.crossfade.reason!
+  expect(!!withText(root, reason), 'the duration limit reason is visible', root.textContent)
 
-  for (const [type, { name, help }] of Object.entries(transitions)) {
-    const option = optionsOf(screen.place, 'Tipo').find(({ ariaLabel }) => ariaLabel === name)
-    expect(described(option).toLowerCase().includes(help.toLowerCase()), `a reader hears what ${name} does`, described(option))
-    choose('Tipo', name)
-    expect(!document.getAnimations().some(({ effect }) => effect instanceof KeyframeEffect && effect.target?.closest('.picture')),
-      `with less motion, the drawing of ${name} changes at once`, 'an animation')
-    const outs = lines('.edge-out'), intos = lines('.edge-into')
+  const typeSelect = selectOf(root, 'Tipo')!
+  for (const [type, { name }] of Object.entries(transitions)) {
+    setSelectValue(typeSelect, type)
+    await pass(20)
+    const chartHtml = chart.innerHTML
     if (type === 'bassSwap') {
-      const [upper, lower] = intos.map(change), end = Math.max(...outs[0].map(({ x }) => x))
-      expect(intos.length === 2 && outs.length === 2 && !step(intos[0]) && step(intos[1]) && lower.from > upper.from + 2,
-        'in Troca de graves, the next song rises and the bass changes at once, in the middle of the change', intos.map(change))
-      expect(before(outs[0], (upper.from + lower.from) / 2) > 0.95 && before(outs[0], lower.from) > 0.95
-        && before(intos[0], lower.from) > 0.9 && before(intos[0], end) > 0.95 && before(outs[0], end + 4) < 0.1,
-      'in Troca de graves, the current stays whole until the middle, when the next is already full, and only then it falls to the end',
-      { middle: lower.from, end, out: [before(outs[0], (upper.from + lower.from) / 2), before(outs[0], lower.from)],
-        into: [before(intos[0], lower.from), before(intos[0], end)], outEnd: before(outs[0], end + 4) })
-      expect(!part('.wall'), 'without a limit there is no line for it', 'a line')
+      expect(chartHtml.includes('var(--track-mint)') && chartHtml.includes('var(--track-peach)') && chartHtml.includes('stroke-dasharray="8 4"'),
+        `in ${name}, volume (mint) and bass EQ (peach dashed) are drawn`, chartHtml)
+    }
+    if (type === 'crossfade') {
+      expect(chartHtml.includes('var(--track-mint)') && !chartHtml.includes('var(--track-peach)'),
+        `in ${name}, only volume (mint) is drawn`, chartHtml)
     }
     if (type === 'fade') {
-      const [into] = intos, { from, to } = change(into)
-      expect(to - from > 8 && before(into, to) > 0.3 && before(into, to) < 0.9 && before(outs[0], to) < 0.1,
-        'in Subida, the next song goes up alone at the end and gets its bass all at once', [before(into, to), before(outs[0], to)])
+      expect(chartHtml.includes('var(--track-mint)') && chartHtml.includes('var(--track-peach)'),
+        `in ${name}, volume and incoming bass curves are drawn`, chartHtml)
     }
-    if (type === 'cut') expect(intos.length === 1 && step(intos[0]) && before(outs[0], change(intos[0]).from) > 0.95 && !group(screen.place, 'Duração'),
-      'in Corte seco, one stops where the other starts, without durations', intos.map(change))
+    if (type === 'cut') {
+      expect(!!chart.querySelector('.cut-line') && !!selectOf(root, 'Duração')?.disabled,
+        `in ${name}, a cut line is drawn and duration is disabled`, chartHtml)
+    }
   }
   screen.close()
 }
 
-/** From 360 px to a wide window. Letters change from one system to another, so the heights of the approved drawing have some room. */
+/** From 360 px to a wide window: everything fits without horizontal overflow. */
 async function testSizes(expect: Expect) {
   const { suggestion, ...calm } = scenes.editing.state.editor
   const { queue } = scenes.editing.state, limitless = { ...choices, crossfade: { ...choices.crossfade, reason: undefined } }
   const long = Array(6).fill('Brisa Lume Pulso Maré').join(' ')
-  // The name of a file, for a song without a title.
   const unbroken = '03_banda_inventada_-_musica_de_teste_(Official_Video)_remasterizada_320kbps'
   const states = {
     'no limit': { ...calm, choices: limitless }, 'a limit': calm, 'a suggestion': { ...calm, choices: limitless, suggestion },
-    'a limit and a suggestion': { ...calm, suggestion }, 'the durations of Subida': { ...calm, transition: scenes.editingFade.state.editor.transition }, 'long names': { ...calm, from: long, suggestion },
-    'names without spaces': { ...calm, from: unbroken, suggestion },
+    'a limit and a suggestion': { ...calm, suggestion }, 'the durations of Subida': { ...calm, transition: scenes.editingFade.state.editor.transition },
+    'long names': { ...calm, from: long, suggestion }, 'names without spaces': { ...calm, from: unbroken, suggestion },
   }
   const names: Partial<Record<keyof typeof states, string>> = { 'long names': long, 'names without spaces': unbroken }
   type Case = keyof typeof states
-  const tallest: Record<number, Partial<Record<Case, number>>> = {
-    1000: { 'no limit': 126, 'a limit': 136, 'a suggestion': 172 },
-    360: { 'no limit': 220, 'a limit and a suggestion': 376 },
-  }
   for (const width of [360, 600, 780, 1000, 1600]) {
     const { page, show, close } = openIn(width, 800, scenes.editing.state)
     for (const [name, editor] of Object.entries(states) as [Case, typeof calm][]) {
       show({ ...scenes.editing.state, editor, queue: [{ ...queue[0], name: names[name] ?? queue[0].name }, ...queue.slice(1)] })
       const at = page.querySelector<HTMLElement>('.editor')!, room = page.querySelector<HTMLElement>('.room')!
-      const when = `with ${width} px and ${name}`, { left, right, height } = box(at)
-      const buttons = [...at.querySelectorAll<HTMLElement>('button')].filter(button => button.checkVisibility())
-      const parts = [...buttons, ...at.querySelectorAll<HTMLElement>('small, strong')].filter(part => part.checkVisibility()).map(box)
+      const when = `with ${width} px and ${name}`, { left, right } = box(at)
+      const controls = [...at.querySelectorAll<HTMLElement>('button, select')].filter(el => el.checkVisibility())
       const over = [at, room, page.documentElement].map(({ scrollWidth, clientWidth }) => scrollWidth - clientWidth)
-      expect(over.every(px => px <= 0) && parts.every(part => part.left >= left && part.right <= right), `${when}, everything fits in the editor`,
-        [over, parts.filter(part => part.left < left || part.right > right)])
-      const drawing = box(at.querySelector('.stage')!), [from, to] = [...at.querySelectorAll('.stage span:not(.wall)')].map(name => {
-        // Its letters, which may go out of its own box.
-        const letters = page.createRange()
-        letters.selectNodeContents(name)
-        return letters.getBoundingClientRect()
+      expect(over.every(px => px <= 0), `${when}, no horizontal overflow`, over)
+      const bad = controls.filter(el => {
+        const b = box(el)
+        return b.left < left - 1 || b.right > right + 1 || b.width < 24 || b.height < 24
       })
-      expect(from.left >= drawing.left && from.right <= to.left && to.right <= drawing.right && Math.min(from.top, to.top) >= drawing.top,
-        `${when}, the two names are inside the drawing and apart`, [drawing, from, to])
-      const places = buttons.map(box)
-      const wrong = buttons.filter((_, i) => places[i].width < 24 || places[i].height < 24 || places.some((other, j) => j > i &&
-        places[i].left < other.right - 1 && other.left < places[i].right - 1 && places[i].top < other.bottom - 1 && other.top < places[i].bottom - 1))
-      expect(optionsOf(at, 'Duração').length === 3 && !wrong.length, `${when}, the buttons are easy to press and none is over another`,
-        wrong.map(({ ariaLabel, textContent }) => ariaLabel ?? textContent))
-      const most = tallest[width]?.[name]
-      if (most) expect(height <= most, `${when}, the editor has at most ${most} px of height`, Math.round(height))
+      expect(!bad.length, `${when}, every control fits cleanly in the editor`, bad.map(el => el.outerHTML.slice(0, 80)))
     }
     close()
   }

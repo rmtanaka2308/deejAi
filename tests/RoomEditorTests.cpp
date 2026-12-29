@@ -845,4 +845,100 @@ TEST_CASE("A mix saved before its analysis ended opens unchanged, and its transi
     desk.turns();
     CHECK(desk.bus.snapshot() == saved);
 }
+
+// #571: the window offered by the editor must match the passage the Sala actually mounts after saving,
+// including songs of different speeds, and the short 3 s crossfade without a beat grid must omit `bars`.
+TEST_CASE("Editor waveform windows match the mounted mix for 16 and 32 beats and omit bars without a grid", "[editor]")
+{
+    SECTION("Aligned pair with different tempos: 16 -> 32 -> cancel, save, undo, redo")
+    {
+        Desk desk;
+        desk.add("a", 120, 128);
+        desk.add("b", 124, 128);
+        desk.turns();
+
+        const auto findDuration = [](const room::TransitionEditor &editor, TransitionType type, double beats) {
+            const auto &durations = editor.choices.at(type).durations;
+            const auto found =
+                std::ranges::find_if(durations, [&](const auto &d) { return std::abs(d.beats - beats) < 0.001; });
+            REQUIRE(found != durations.end());
+            return *found;
+        };
+
+        const auto editor = open(desk, "a", "b");
+        REQUIRE(editor.waveforms);
+        CHECK(editor.waveforms->sampleRate == rate);
+        CHECK(editor.waveforms->outgoing.mediaId == desk.entry("a").mediaId);
+        CHECK(editor.waveforms->incoming.mediaId == desk.entry("b").mediaId);
+        CHECK(editor.waveforms->outgoing.maxSample > editor.waveforms->outgoing.minSample);
+        CHECK(editor.waveforms->incoming.maxSample > editor.waveforms->incoming.minSample);
+
+        const auto d16 = findDuration(editor, BassSwap, 16);
+        const auto d32 = findDuration(editor, BassSwap, 32);
+        REQUIRE(d16.window);
+        REQUIRE(d32.window);
+        CHECK(d16.window->bars == std::optional<int>(4));
+        CHECK(d32.window->bars == std::optional<int>(8));
+        CHECK(d32.window->outgoingStartSample < d16.window->outgoingStartSample);
+        CHECK(d32.window->durationSeconds > d16.window->durationSeconds);
+
+        // Closing without saving keeps 16 beats.
+        desk.room->cancelTransition();
+        CHECK(changeInto(desk, "b") == std::optional(Record{BassSwap, 16}));
+
+        // Check both 16 and 32 against the actual mounted timeline.
+        for (const auto &duration : {d16, d32})
+        {
+            const auto w = *duration.window;
+            const auto opened = open(desk, "a", "b");
+            REQUIRE(textOf(desk.room->applyTransition(opened.id, BassSwap, duration.beats)) == "accepted");
+            desk.turns();
+            const auto mix = room::readTimeline(desk.bus.snapshot());
+            REQUIRE(mix.songs.size() == 2);
+            const auto &out = mix.songs[0], &in = mix.songs[1];
+
+            const auto mountedOutEnd = out.clip.sourceOffsetSamples + out.clip.lengthSamples;
+            const auto mountedOutStart =
+                out.clip.sourceOffsetSamples + std::llround(double(in.start - out.start) * out.clip.speed);
+            const auto mountedInStart = in.clip.sourceOffsetSamples;
+            const auto mountedInEnd =
+                in.clip.sourceOffsetSamples + std::llround(double(out.end - in.start) * in.clip.speed);
+            const auto mountedSeconds = double(out.end - in.start) / mix.sampleRate;
+
+            CHECK(std::abs(w.outgoingEndSample - mountedOutEnd) <= 2);
+            CHECK(std::abs(w.outgoingStartSample - mountedOutStart) <= 2);
+            CHECK(std::abs(w.outgoingSpeed - out.clip.speed) < 1e-6);
+            CHECK(std::abs(w.incomingStartSample - mountedInStart) <= 2);
+            CHECK(std::abs(w.incomingEndSample - mountedInEnd) <= 2);
+            CHECK(std::abs(w.incomingSpeed - in.clip.speed) < 1e-6);
+            CHECK(std::abs(w.durationSeconds - mountedSeconds) < 0.002);
+        }
+
+        // Undo / redo: after applying 32 over 16, undo gives 16 and redo gives 32.
+        CHECK(changeInto(desk, "b") == std::optional(Record{BassSwap, 32}));
+        REQUIRE(desk.undo());
+        desk.turns();
+        CHECK(changeInto(desk, "b") == std::optional(Record{BassSwap, 16}));
+        REQUIRE(desk.redo());
+        desk.turns();
+        CHECK(changeInto(desk, "b") == std::optional(Record{BassSwap, 32}));
+    }
+
+    SECTION("Short crossfade without beat grid omits bars")
+    {
+        Desk desk;
+        desk.add("a", 120, 96);
+        desk.add("b", 120, 96, Beat::None);
+        desk.turns();
+        const auto editor = open(desk, "a", "b");
+        REQUIRE(editor.waveforms);
+        const auto &durations = editor.choices.at(Crossfade).durations;
+        REQUIRE(durations.size() == 1);
+        REQUIRE(durations[0].window);
+        CHECK_FALSE(durations[0].window->bars.has_value());
+        CHECK(std::abs(durations[0].window->durationSeconds - 3.0) < 0.01);
+        CHECK(durations[0].window->outgoingEndSample > durations[0].window->outgoingStartSample);
+        CHECK(durations[0].window->incomingEndSample > durations[0].window->incomingStartSample);
+    }
+}
 } // namespace

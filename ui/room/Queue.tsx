@@ -18,6 +18,7 @@ import { useKeptFocus } from './useKeptFocus'
 import { useMove } from './useMove'
 import { useRequeue } from './useRequeue'
 import type { SongPress } from './useSongChange'
+import type { SpectrumReader } from './waveform'
 
 type Act = { act: (action: RoomAction) => void }
 
@@ -97,7 +98,7 @@ const Space = ({ index, end, height }: NonNullable<ReturnType<typeof useRequeue>
 
 /** Drawn again only when the queue changes, not on every tick of the playback. */
 export const Queue = memo(function Queue({
-  queue, played, current, notices, automaticOrder, shuffle, suggestionsOn, suggestion, editor, canUndo, busy, counting, coming, change, act, say,
+  queue, played, current, notices, automaticOrder, shuffle, suggestionsOn, suggestion, editor, canUndo, busy, counting, coming, readSpectrum, change, act, say,
 }: Act & Pick<RoomState, 'queue' | 'played' | 'notices' | 'automaticOrder' | 'shuffle' | 'suggestionsOn' | 'suggestion' | 'editor'> & {
   canUndo: boolean
   /** Why another mashup cannot start now. */
@@ -108,6 +109,7 @@ export const Queue = memo(function Queue({
   counting: boolean
   /** The change to the first song is about to start. */
   coming: boolean
+  readSpectrum?: SpectrumReader
   change: (press: SongPress) => void
   say: (text: string) => void
 }) {
@@ -149,7 +151,7 @@ export const Queue = memo(function Queue({
       <h3 className="title">{[suggestion.song.name, suggestion.song.artist].filter(Boolean).join(' · ')}</h3>
       {suggestion.reason} {longTransition(suggestion.transition)}. {transitions[suggestion.transition.type].help}
     </Suggestion>}
-    {editor && edited && <Editor key={editor.id ?? editor.songId} editor={editor} song={edited} automaticOrder={automaticOrder} act={act} say={say} />}
+    {editor && edited && <Editor key={editor.id ?? editor.songId} editor={editor} song={edited} automaticOrder={automaticOrder} readSpectrum={readSpectrum} act={act} say={say} />}
     {!visible.length && <p className="soft">A fila está vazia. Adicione músicas para a mixagem continuar.</p>}
     <div className="songs" ref={list} onContextMenu={event => {
       // Holding a finger takes the song.

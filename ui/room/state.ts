@@ -15,7 +15,32 @@ export type TransitionType = 'crossfade' | 'bassSwap' | 'fade' | 'cut'
  * alone. It is only for reading, already rounded by whoever fills it. In a `fade` the passage is longer
  * than the beats together: the usual 4 beats take about 3 seconds. A `cut` has 0 in both.
  */
-export type Duration = { beats: number, seconds: number }
+export type TransitionWindow = {
+  outgoingStartSample: number
+  outgoingEndSample: number
+  outgoingSpeed: number
+  incomingStartSample: number
+  incomingEndSample: number
+  incomingSpeed: number
+  durationSeconds: number
+  /** Present only when the transition follows a 4-beat bar grid. */
+  bars?: number
+}
+
+export type EditorSongWaveform = {
+  mediaId: string
+  minSample: number
+  maxSample: number
+  speed: number
+}
+
+export type EditorWaveforms = {
+  sampleRate: number
+  outgoing: EditorSongWaveform
+  incoming: EditorSongWaveform
+}
+
+export type Duration = { beats: number, seconds: number, window?: TransitionWindow }
 export type Transition = Duration & { type: TransitionType }
 
 export type Song = {
@@ -185,6 +210,8 @@ export type RoomState = {
     suggestion?: Suggestion
     /** Whether a mashup can join these two songs, or already does. */
     mashup?: { voiceId: string, bridgeId?: string, reason?: string, blocked?: string }
+    /** Media ids and sample bounds for reading real waveforms via `readSpectrum`. */
+    waveforms?: EditorWaveforms
     /** The automatic order waits for the edit. It belongs to this computer, like the volume. */
     orderWaits?: boolean
   }
