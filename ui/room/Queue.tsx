@@ -11,7 +11,7 @@ import { Notices } from './Notices'
 import { Card, Played } from './Played'
 import { Ring } from './Ring'
 import { nextSongOf, visibleQueue } from './rules'
-import { clock, longTransition, shortTransition, suggestionsOff, suggestionsOffInShuffle, transitions } from './texts'
+import { clock, longTransition, shortTransition, suggestionsOff, suggestionsOffWithOrder, transitions } from './texts'
 import type { QueuedSong, RoomAction, RoomState } from './state'
 import { Suggestion } from './Suggestion'
 import { useKeptFocus } from './useKeptFocus'
@@ -143,7 +143,7 @@ export const Queue = memo(function Queue({
     </div>
     <Notices notices={notices} canUndo={canUndo} act={act} />
     <MashupProgress act={act} />
-    {suggestionsOn === false && <p>{shuffle || !automaticOrder ? suggestionsOffInShuffle : suggestionsOff}</p>}
+    {suggestionsOn === false && <p>{automaticOrder && !shuffle ? suggestionsOffWithOrder : suggestionsOff}</p>}
     {suggestion && <Suggestion id={suggestion.id} keys={keys} act={answer}>
       <small>{' · '}Sugestão para a próxima</small>
       <h3 className="title">{[suggestion.song.name, suggestion.song.artist].filter(Boolean).join(' · ')}</h3>

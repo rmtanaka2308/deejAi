@@ -83,9 +83,10 @@ function Dock({ chat, options, act, open, setOpen, setup, children, ref: dock }:
   }, [agents, agent, setOpen])
   const last = chat.turns.at(-1)
   const working = !!last?.automatic && last.state === 'working'
+  const retrying = working && last.retrying ? problemText(last.retrying) : undefined
   const connected = agents.some(one => one.agent === agent && one.ready)
-  const automatic = useMemo(() => ({ mode: autoMode, working, connected, failed, act, connect, choose }),
-    [autoMode, working, connected, failed, act, connect, choose])
+  const automatic = useMemo(() => ({ mode: autoMode, working, retrying, connected, failed, act, connect, choose }),
+    [autoMode, working, retrying, connected, failed, act, connect, choose])
   const beside = open && !chat.failed && layout.place === 'side' && fitsBeside(area)
   // It has no data-slot, because the reset of theme.css would reach the Sala.
   return <div ref={dock} className={'flex h-dvh ' + (beside ? 'flex-row' : 'flex-col')}>

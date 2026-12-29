@@ -35,6 +35,16 @@ const owner = `**Ver a fila:** posso listar o que vem.
 | Maré | 8A | 120 |
 | Brisa | 9A | 122 |`
 
+it('never sends the automatic label back as a manual request', () => {
+  const failed = chatScenes.offline.chat.turns[0]
+  const html = page('', { ...failed, automatic: true })
+  expect(html).toContain('Rodada automática')
+  expect(html).not.toMatch(/Seu pedido|Enviar de novo/)
+  const before = chatScenes.first.chat
+  const after = { ...before, turns: [{ ...chatScenes.done.chat.turns[0], automatic: true }] }
+  expect(chatAnnouncement(before, after)).toMatch(/Rodada automática.*Pulso/)
+})
+
 it('draws bold, lists and tables instead of their signs', () => {
   const html = draw(owner)
   expect(html).toContain('<strong>Ver a fila:</strong>')

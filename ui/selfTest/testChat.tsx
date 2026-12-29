@@ -110,6 +110,15 @@ async function testAutomatic(expect: Expect) {
     expect(!screen.isOpen && /parado/i.test(room.innerText) && room.innerText.includes(problem.text)
       && room.scrollWidth <= room.clientWidth && !!button(room, 'Trocar de agente'),
       'a narrow Sala gives the quota problem and a way out', room.innerText)
+    flushSync(() => button(room, 'Trocar de agente')!.click())
+    const models = () => document.querySelector('[role="dialog"][aria-label="Modelo e esforço"]')
+    await soon(() => !!models()?.contains(document.activeElement))
+    expect(!!models()?.contains(document.activeElement), 'switching from the Sala focuses the model list', screen.chat.innerText)
+    screen.key('Escape')
+    await soon(() => !models() && document.activeElement === screen.chat.querySelector('[data-slot="chat-model"]'))
+    expect(screen.isOpen && document.activeElement === screen.chat.querySelector('[data-slot="chat-model"]'),
+      'closing the list returns focus to the model button', document.activeElement?.outerHTML.slice(0, 100))
+    screen.use('Assistente IA')
     const change = { ...done.chat.turns[0], automatic: true }
     screen.show({ turns: [change], autoMode })
     await screen.open()
@@ -118,7 +127,23 @@ async function testAutomatic(expect: Expect) {
       'automatic changes are attributed to the AI', screen.chat.innerText)
     screen.use('Desfazer rodada')
     expect(same(screen.asked(), [{ kind: 'undo', turnId: change.id }]), 'undo targets that round', screen.chat.innerText)
+    screen.show({ turns: [round] })
+    screen.field.focus()
+    screen.type('Troque a próxima')
+    screen.use('Enviar')
+    expect(screen.asked()[0]?.kind === 'send', 'a manual request can interrupt the round', screen.chat.innerText)
   } finally { screen.close() }
+
+  const disconnected = openChat({ ...chatScenes.install.chat,
+    autoMode: { on: false, problem: { text: 'Conecte uma IA.', actions: [] } } }, scenes.empty.state)
+  try {
+    const connect = button(disconnected.place, 'Conectar IA')!
+    expect(!disconnected.isOpen && !!connect, 'an empty Sala also offers to connect', disconnected.place.innerText)
+    flushSync(() => connect.click())
+    await soon(() => !!document.querySelector('[role="dialog"]')?.contains(document.activeElement))
+    expect(!!document.querySelector('[role="dialog"]')?.contains(document.activeElement),
+      'the setup guide takes focus', document.activeElement?.outerHTML.slice(0, 100))
+  } finally { disconnected.close() }
 }
 
 async function testAsking(expect: Expect) {

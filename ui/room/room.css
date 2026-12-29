@@ -86,6 +86,7 @@
 .room .push { margin-left: auto; }
 .room .auto-mode { flex: 1 1 28rem; min-width: 0; }
 .room .auto-mode .name { flex: 1 1 16rem; }
+.room .auto-mode button[aria-pressed] { display: inline-flex; gap: var(--space-sm); align-items: center; }
 .room .auto-mode button[aria-pressed="true"] { color: var(--action); border-color: var(--action); }
 .room .empty .auto-mode { max-width: 64ch; margin-top: var(--space-md); }
 

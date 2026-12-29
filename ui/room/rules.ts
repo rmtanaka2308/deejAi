@@ -1,6 +1,6 @@
 // What the keys do and what is said aloud, apart from the components so it can be tested without a browser.
 import type { Duration, Notice, Playback, QueuedSong, RoomAction, RoomState, Song, Suggestion, Transition, TransitionType } from './state'
-import { longTransition, mashupStep, suggestionsOffInShuffle } from './texts'
+import { longTransition, mashupStep, suggestionsOff } from './texts'
 
 type Editor = NonNullable<RoomState['editor']>
 export type Key = { key: string, shiftKey?: boolean, ctrlKey?: boolean, altKey?: boolean, metaKey?: boolean, repeat?: boolean }
@@ -223,7 +223,7 @@ export function announcement(before: RoomState, after: RoomState): string {
   if (!before.playback && after.playback?.state === 'stopped') said.push(`${after.playback.song.name} já pode tocar.`)
   // Without a state from the engine yet, nobody turned them on.
   const turned = before.suggestionsOn !== undefined && before.suggestionsOn !== after.suggestionsOn
-  if (turned) said.push(after.suggestionsOn ? 'Sugestões ativadas.' : suggestionsOffInShuffle)
+  if (turned) said.push(after.suggestionsOn ? 'Sugestões ativadas.' : suggestionsOff)
   const last = queueSuggestion(before), next = queueSuggestion(after)
   if (next && next.id !== last?.id)
     said.push(`Sugestão para a próxima: ${next.song.name}. ${next.reason} Transição: ${longTransition(next.transition)}.`)
