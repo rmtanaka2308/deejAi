@@ -29,6 +29,9 @@ constexpr double kCutSeconds = 0.4;
 constexpr double kCutFadeSeconds = 0.005;
 // Of a song that is cut before anybody heard it. A clip cannot be empty.
 constexpr double kShortestSeconds = 0.01;
+// What must be left of a mashup that comes in when the voice is already past its start. With less, it would only be
+// heard as a change of songs. To be tuned by listening.
+constexpr double kShortestMashupSeconds = 8;
 
 constexpr auto kVolume = "volumeDb";
 std::string bassOf(const Id &eq)
@@ -236,6 +239,15 @@ std::int64_t sinceStart(const PlacedSong &from, const Common &common, std::int64
     return since <= 1 ? 0 : since;
 }
 
+// Whether the voice of the first song can go on in the mashup from this sample of the project on: it is not before the
+// start of the mashup, and enough of it is left.
+bool canGoOn(const Timeline &timeline, const PlacedSong &from, const Common &common, std::int64_t sample)
+{
+    const auto left = common.end - common.start - sinceStart(from, common, sample);
+    return sample >= goesOnAt(timeline, from, common) &&
+           heardSample(left, from.clip.speed) >= samples(kShortestMashupSeconds, timeline.sampleRate);
+}
+
 // Makes `to`, which comes alone from the start of its music, enter at the sample `start` of the project with what
 // `from` plays there, and `from` go on under it for `shared` samples. The sound of the two is the same, so it neither
 // repeats nor skips anything, wherever that is.
@@ -328,6 +340,9 @@ std::optional<Pair> asBefore(const Timeline &timeline, const PlacedSong &from, c
     const auto wasFrom = findClip(before, from.clip.id), wasTo = findClip(before, to.clip.id);
     if (wasFrom == before.songs.end() || wasTo == before.songs.end() || !wasFrom->transition ||
         wasFrom->transition->toClipId != to.clip.id)
+        return {};
+    // The cut into a mashup was where the voice went on, and it is already past that.
+    if (wasFrom->transition->type == TransitionType::Cut && commonOf(from, to))
         return {};
     // It only fits a song that enters in the same way.
     const auto was = fromItsStart(*wasFrom);
@@ -562,15 +577,16 @@ std::optional<NextChange> arrange(Timeline &timeline, std::size_t settled, const
         auto shared = samples(kCutFadeSeconds, timeline.sampleRate);
         if (common.isVoice)
         {
-            // Not from a song that leaves sooner or that already falls, nor after its voice went by.
-            if (exit || falls || (i == settled && start <= moment.now))
+            // It may have just come in itself, from where the base of another mashup ended. Or it plays, and is past
+            // that place because the mashup was not there: the voice never goes back.
+            start = std::max(start, from.start + samples(kShortestSeconds, timeline.sampleRate));
+            if (i == settled)
+                start = std::max(start, moment.entry);
+            // Not from a song that leaves sooner or that already falls.
+            if (exit || falls || !canGoOn(timeline, from, common, start))
                 return false;
             // The same whether the clip still goes on after that or not.
             shared = std::min(shared, heardRange(common.start, shared, from.clip.speed).length());
-            // It may have just come in itself, from where the base of another mashup ended.
-            start = std::max(start, from.start + samples(kShortestSeconds, timeline.sampleRate));
-            if (sinceStart(from, common, start) >= common.end - common.start)
-                return false;
         }
         else if (exit || falls)
         {
@@ -609,7 +625,8 @@ std::optional<NextChange> arrange(Timeline &timeline, std::size_t settled, const
         prepare(to);
         const auto exit = i == settled ? leaves : std::nullopt;
         const bool falls = i == settled && guide.isFalling;
-        if (const auto common = changes ? commonOf(from, to) : std::nullopt; common && meet(i, *common, exit, falls))
+        const auto common = changes ? commonOf(from, to) : std::nullopt;
+        if (common && meet(i, *common, exit, falls))
             continue;
         const auto shortest = sharedSamples(timeline, from, to);
         auto start = exit ? std::min(*exit, from.end - shortest) : from.end - shortest;
@@ -648,6 +665,10 @@ std::optional<NextChange> arrange(Timeline &timeline, std::size_t settled, const
             else if (!next->onBeat)
                 pair.reset();
         }
+        // Asked for so late that the first song would still sing at the place of the mashup, it comes in at that place.
+        if (exit && common && (pair ? pair->from.end : start + shortest) > goesOnAt(timeline, from, *common) &&
+            meet(i, *common, {}, falls))
+            continue;
         if (pair)
         {
             from = std::move(pair->from);
@@ -723,9 +744,9 @@ Cut cutTo(Timeline &timeline, std::size_t index, std::int64_t now, bool playing,
         // With the sound paused at the very end of a change, there is still a little of the song before that one.
         if (index > 1)
             start = std::max(start, timeline.songs[index - 2].end);
-        // Its base goes on in this song from right there.
+        // Its base goes on in this song from right there, and so does a voice that is past the start of the mashup.
         if (const auto common = changes ? commonOf(before, song) : std::nullopt;
-            common && !common->isVoice && start < before.end)
+            common && start < before.end && (!common->isVoice || canGoOn(timeline, before, *common, start)))
         {
             giveSound(before, mix::withoutExit(fromItsStart(before), common->end));
             const auto speed = speedAfter(before, *common);

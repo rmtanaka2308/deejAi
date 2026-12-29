@@ -176,12 +176,14 @@ A mudança de 1 ou 2 semitons na voz continua aceita, com preferência para os p
 
 **Como funciona**
 
-- **Receita:** é a prevista no item 2, com três campos a mais. O volume de cada parte serve para a emenda não mudar de nível, e a marca `bridge` separa a ponte dos outros mashups.
+- **Receita:** é a prevista no item 2, com três campos a mais: o volume de cada parte e a marca `bridge`, que separa a ponte dos outros mashups.
+- **Volume:** o arquivo já traz a voz no volume em que A toca e a base no volume em que B toca, e a faixa do mashup fica em 0 dB. Assim o nível é o mesmo dos dois lados de cada emenda, seja qual for o volume de A e de B, e a faixa nunca passa do limite de 12 dB. A soma das duas partes pode passar do máximo no arquivo, que é em ponto flutuante e não corta nada. Quem a segura é o limitador do master, como em duas músicas que tocam juntas.
 - **Emendas:** a fila não guarda nada novo. Cada vez que a Sala monta a mixagem, ela olha quem está ao lado do mashup marcado. Depois de A, ele entra no ponto em que a voz dele começa em A. Antes de B, ela entra no ponto em que a base dele terminou. As duas passagens duram 5 ms, só para não estalar. Cada lado é decidido sozinho: sem A, ou com outra música no meio, ali volta a troca comum, e a emenda com B continua. Por isso mover, remover, desfazer, refazer, salvar e abrir não precisam de regra própria.
+- **A voz nunca volta para trás:** o mashup pode aparecer depois de A quando ela já passou do ponto dele, por exemplo com refazer, ou ao tirar uma música que estava entre os dois. Então ele entra no meio, onde a voz de A está. Se sobrariam menos de 8 s dele, a troca é a comum: A toca até o fim dela, e o mashup vem depois, inteiro. Os 8 s são para ajustar ouvindo.
 - **Transições:** entre A, o mashup e B não há o que escolher. A transição que a pessoa tinha escolhido entre A e B fica guardada e volta se o mashup sair dali.
 - **Velocidade:** o mashup e B tocam na velocidade que mantém o andamento em que A está soando, dentro dos 6% do [ADR 0009](0009-transicao-entre-musicas.md). Se A já estava perto desse limite, o andamento pode mudar um pouco na emenda. Se o arquivo naquela velocidade não ficar pronto, a música segue do mesmo ponto, na velocidade dela.
 - **Ordem automática e aleatório:** as três músicas ficam juntas.
-- **“Próxima”:** durante o mashup, B segue de onde a base está naquele instante. Se A sai antes do ponto dela, a troca entre A e o mashup é uma comum.
+- **“Próxima”:** durante o mashup, B segue de onde a base está naquele instante. Durante A, a troca até o mashup é uma comum, e ele entra do começo. Se ela ainda estivesse acontecendo no ponto do mashup, a voz seria ouvida nos dois, então ele espera e entra naquele ponto.
 
 **O preparo.** Só se sabe onde alguém canta depois de separar a voz, e separar é o que demora. Por isso o app separa primeiro só os últimos 48 s dos lugares em que A pode sair e escolhe ali o trecho mais cantado. Se ninguém canta, separa o dobro, até acabar a música. A base é separada só no trecho que toca.
 

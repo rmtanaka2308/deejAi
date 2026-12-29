@@ -4428,6 +4428,8 @@ struct Steps
     // Before this beat nobody sings, and that is the loudest part of the song.
     int singsFrom = 0;
     double volumeDb = 0;
+    // Of each part, in the file of the song.
+    double voiceLevel = 0.1, baseLevel = 0.1;
 };
 struct Bridging : Mashing
 {
@@ -4453,9 +4455,8 @@ struct Bridging : Mashing
         {
             const int number = beatOf(i);
             turn += 2 * std::numbers::pi * (firstTone + toneStep * number) / rate;
-            const auto tone = float(0.1 * std::sin(turn));
-            parts.voice.push_back(number < steps.singsFrom ? 0 : tone);
-            parts.base.push_back(tone);
+            parts.voice.push_back(number < steps.singsFrom ? 0 : float(steps.voiceLevel * std::sin(turn)));
+            parts.base.push_back(float(steps.baseLevel * std::sin(turn)));
         }
         addParts(name, parts);
     }
@@ -4859,6 +4860,48 @@ TEST_CASE("A mashup that is late for the song that plays stays out of the queue,
     const auto again = session.make("Maré", "Lume");
     REQUIRE_FALSE(again["ok"].boolean());
     CHECK(again["error"]["message"].str() == late);
+}
+
+TEST_CASE("When a mashup comes back after its place went by, the voice goes on in it from where it is", "[bridge]")
+{
+    Bridging session;
+    session.addSteps("Maré", {.beats = 96});
+    session.addSteps("Lume", {.beats = 88});
+    session.settle(2);
+    session.bridge();
+    const auto place = session.song(bridgeName).start;
+    session.step("undo", 2);
+    session.playFrom(int(place / rate) + 2);
+    session.step("redo", 3);
+
+    session.requireMix({"Maré", bridgeName, "Lume"});
+    INFO(session.mix());
+    const auto late = session.song(bridgeName);
+    CHECK(late.start > place + 2 * rate);
+    checkInARow(beatsIn(session.partsBetween(place - 4 * rate, late.end - bridgeEdge).voice), 54);
+    session.checkBaseGoesOn();
+}
+
+TEST_CASE("Two quiet recordings make a mashup that plays, and the queue goes on changing around it", "[bridge]")
+{
+    Bridging session;
+    // A track cannot get more than this, and the app gives that much to a recording that is quiet most of the time. The
+    // loudest instants of the voice of one and of the base of the other do not fit together below full scale.
+    session.addSteps("Maré", {.volumeDb = kMaxVolumeDb, .voiceLevel = 0.7});
+    session.addSteps("Lume", {.beats = 88, .volumeDb = kMaxVolumeDb, .baseLevel = 0.7});
+    session.settle(2);
+    session.bridge();
+    session.requireMix({"Maré", bridgeName, "Lume"});
+
+    session.addSteps("Farol", {.beats = 72});
+    session.ready(4);
+    session.requireMix({"Maré", bridgeName, "Lume", "Farol"});
+    REQUIRE_FALSE(session.room->move(session.place("Farol"), session.place("Maré")));
+    session.ready(4);
+    session.requireMix({"Maré", "Farol", bridgeName, "Lume"});
+    session.act("removeSong", "songId", session.place("Farol"));
+    session.ready(3);
+    session.requireMix({"Maré", bridgeName, "Lume"});
 }
 
 TEST_CASE("Neither shuffle nor the automatic order parts a mashup from the two songs around it", "[bridge]")

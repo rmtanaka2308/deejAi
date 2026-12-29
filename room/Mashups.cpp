@@ -392,9 +392,10 @@ std::optional<Mashups::End> Mashups::build()
     mashup.backingSongPath = tools_.files.find(base.path);
     mashup.voiceSpeed = parts.reason.voiceSpeed;
     mashup.voiceSemitones = parts.reason.voiceSemitones;
-    // The voice goes on as loud as it was in its own song, over a base that plays at the volume of the other one.
+    // Each part goes on as loud as its song plays. In the file, and not in the volume of the track, because a track has
+    // only one volume and a limit for it.
     if (joins)
-        mashup.voiceVolumeDb = voice.volumeDb - base.volumeDb;
+        mashup.volumes = media::MashupVolumes{voice.volumeDb, base.volumeDb};
     auto prepared = media::prepareMashupJob(
         std::move(mashup),
         {parts.voice, parts.backing, parts.reason.voiceSpeed, parts.reason.voiceSemitones, 0, 0, joins}, tools_.render,
@@ -433,8 +434,8 @@ std::optional<JobError> Mashups::place(JobSuccess &song)
         enterQueue(song, making_->entry);
         return {};
     }
-    // Its base plays as loud as the song that goes on with it.
-    std::get<ImportResult>(song.result).gainDb = making_->recipe.base.volumeDb - made.mashup->baseVolumeDb;
+    // The file already has the volumes of the two songs.
+    std::get<ImportResult>(song.result).gainDb = 0;
     enterQueue(song, making_->entry, making_->recipe.voice.entry);
     return {};
 }

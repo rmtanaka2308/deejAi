@@ -392,10 +392,10 @@ Render writes(std::vector<media::MashupOptions> &asked)
             !file.finalize(usedRf64, error) ||
             file.publishNoOverwrite(mashup.outputPath, error) != media::detail::PublishStatus::Ok)
             throw std::runtime_error(error);
-        return media::MashupResult{
-            media::MashupStatus::Ok,
-            media::MashupInfo{int(rate), 1, rate, "Mashup", mashup.voiceVolumeDb.value_or(0) - 2, -2},
-            {}};
+        const auto volumes = mashup.volumes.value_or(media::MashupVolumes{});
+        return media::MashupResult{media::MashupStatus::Ok,
+                                   media::MashupInfo{int(rate), 1, rate, "Mashup", volumes.voiceDb, volumes.baseDb},
+                                   {}};
     };
 }
 // The names in the queue, in its order.
@@ -423,17 +423,18 @@ TEST_CASE("A mashup between two songs in a row goes in there, and each part is a
     const auto project = work.bus.snapshot();
     REQUIRE(namesOf(project.queue) == std::vector<std::string>{"Maré.wav", "Mashup.wav", "Lume.wav"});
     CHECK(project.queue[1].fixed);
-    // Over a base that plays at the volume of its song, the voice needs 4 dB more to be as loud as in its own.
-    REQUIRE(asked.size() == 1);
-    CHECK(asked[0].voiceVolumeDb == 4);
     const auto &made = project.media.back().mashup;
     REQUIRE(made);
+    CHECK(made->voiceVolumeDb == -3);
+    CHECK(made->baseVolumeDb == -7);
     CHECK(made->bridge);
+    REQUIRE(asked.size() == 1);
     CHECK(made->voice.startSample == asked[0].voice.startSample);
     CHECK(made->base.endSample == asked[0].backing.endSample);
+    // The file has these volumes, so the track adds none.
     for (const auto &job : work.jobs.list())
         if (job.result && std::holds_alternative<ImportResult>(*job.result))
-            CHECK(std::get<ImportResult>(*job.result).gainDb == -5);
+            CHECK(std::get<ImportResult>(*job.result).gainDb == 0);
     // One step brings all of it, and one takes it back.
     REQUIRE(work.bus.undo().ok);
     CHECK(work.bus.snapshot().media.size() == 2);
@@ -463,7 +464,7 @@ TEST_CASE("A mashup whose two songs come apart is a song like any other, at the 
     CHECK_FALSE(project.media.back().mashup->bridge);
     // Before it is made, the voice still gets the volume of any mashup. The parts stay, because they are separated.
     REQUIRE(asked.size() == 1);
-    CHECK(asked[0].voiceVolumeDb.has_value() == whileBuilding);
+    CHECK(asked[0].volumes.has_value() == whileBuilding);
     CHECK(asked[0].voice.startSample == project.media.back().mashup->voice.startSample);
     CHECK(work.asked.at(work.voice.mediaId).size() == 1);
     CHECK(work.asked.at(work.base.mediaId).size() == 1);

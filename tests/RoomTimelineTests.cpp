@@ -499,8 +499,72 @@ TEST_CASE("The voice of a song goes on in the mashup after it, and the base in t
     }
 }
 
-TEST_CASE("A mashup that comes in a little late goes on from there, and after its place it is a song like the others",
+TEST_CASE("A mashup that comes in late goes on from there, and with little of it left it is a song like the others",
           "[timeline]")
+{
+    Bridges bridges;
+    const bool otherSpeeds = GENERATE(false, true);
+    CAPTURE(otherSpeeds);
+    auto mix = bridges.mixOf({otherSpeeds ? 122.0 : 120.0, 120, 120});
+    bridges.add(mix, 1, {.voiceSpeed = otherSpeeds ? 1.03 : 1});
+    bridges.plan(mix, 0, stopped);
+    const auto before = mix;
+    const auto &planned = before.songs;
+    const auto place = planned[2].start, end = planned[2].bridge->base.endSample;
+    REQUIRE((planned[1].clip.speed != 1) == otherSpeeds);
+    // The file rounds each place at another speed.
+    const auto close = [](std::int64_t a, std::int64_t b) { return std::abs(a - b) <= 2; };
+    // Between an undo and a redo the first song plays on after that place. Then the mashup is there again.
+    auto undone = before;
+    undone.songs.erase(undone.songs.begin() + 2);
+    bridges.plan(undone, 0, stopped);
+    undone.songs.insert(undone.songs.begin() + 2, planned[2]);
+    // Without the analyses, the changes that the project already had stay.
+    bridges.areKnown = GENERATE(true, false);
+    const bool isPlaying = GENERATE(true, false);
+    CAPTURE(bridges.areKnown, isPlaying);
+
+    for (const double entry : {1.5, 2.0, 7.0, 11.9})
+    {
+        CAPTURE(entry);
+        const auto when = momentAt(place + std::int64_t(entry * rate) - (isPlaying ? 2 * rate : 1), isPlaying, rate);
+        mix = undone;
+        bridges.plan(mix, 2, when, &before);
+        REQUIRE(mix.songs[2].start == when.entry);
+        requireGoesOn(mix.songs[1], mix.songs[2]);
+        requireSeam(mix.songs[2], mix.songs[3]);
+        REQUIRE(close(mix.songs[3].start, planned[3].start));
+    }
+    // Less than 8 s of its 20 s, or nothing at all. The first song then goes on to its own end.
+    for (const double entry : {12.5, 19.0, 21.0})
+    {
+        CAPTURE(entry);
+        const auto when = momentAt(place + std::int64_t(entry * rate) - (isPlaying ? 2 * rate : 1), isPlaying, rate);
+        mix = undone;
+        bridges.plan(mix, 2, when, &before);
+        auto other = undone;
+        other.songs[2].bridge.reset();
+        bridges.plan(other, 2, when);
+        REQUIRE(mix.songs[1] == other.songs[1]);
+        REQUIRE(mix.songs[2].start == other.songs[2].start);
+        REQUIRE(mix.songs[2].clip.sourceOffsetSamples == other.songs[2].clip.sourceOffsetSamples);
+        REQUIRE(mix.songs[1].end > place + 25 * rate);
+        requireSeam(mix.songs[2], mix.songs[3]);
+    }
+
+    // The second song came to the queue when the mashup was about to end, or after that.
+    mix = before;
+    for (const auto left : {rate, 0, -rate})
+    {
+        CAPTURE(left);
+        const auto when = momentAt(planned[2].end - left, true, rate);
+        bridges.plan(mix, 3, when);
+        REQUIRE(close(playedAt(mix.songs[3], mix.songs[3].start), end));
+        REQUIRE(mix.songs[3].start == std::max(planned[2].end, when.urgent));
+    }
+}
+
+TEST_CASE("Next never repeats the voice that goes on in a mashup", "[timeline]")
 {
     Bridges bridges;
     auto mix = bridges.mixOf({120, 120});
@@ -509,33 +573,45 @@ TEST_CASE("A mashup that comes in a little late goes on from there, and after it
     const auto planned = mix.songs;
     const auto place = planned[1].start;
 
-    // The project cannot change in the next 2 s, but the voice still goes by in that time.
-    auto when = momentAt(place - rate / 2, true, rate);
-    bridges.plan(mix, 1, when);
-    REQUIRE(mix.songs[1].start == when.entry);
-    REQUIRE(mix.songs[1].clip.sourceOffsetSamples == when.entry - place);
-    requireGoesOn(mix.songs[0], mix.songs[1]);
-    requireSeam(mix.songs[1], mix.songs[2]);
-    REQUIRE(mix.songs[2] == planned[2]);
-
-    when = momentAt(place, true, rate);
-    bridges.plan(mix, 1, when);
-    REQUIRE(isOnBeat(mix.songs[0].transition));
-    REQUIRE(mix.songs[1].clip.sourceOffsetSamples < rate);
-    REQUIRE(mix.songs[0].end > place + 5 * rate);
-    REQUIRE(mix.songs[1].start < mix.songs[0].end);
-    requireSeam(mix.songs[1], mix.songs[2]);
-
-    // The second song came to the queue when the mashup was about to end, or after that.
-    mix.songs = planned;
-    for (const auto left : {rate, 0, -rate})
+    SECTION("While there is time the song leaves before the place of the mashup, and later it goes on until there")
     {
-        CAPTURE(left);
-        const auto now = planned[1].end - left;
-        when = momentAt(now, true, rate);
-        bridges.plan(mix, 2, when);
-        REQUIRE(playedAt(mix.songs[2], mix.songs[2].start) == planned[1].bridge->base.endSample);
-        REQUIRE(mix.songs[2].start == std::max(planned[1].end, when.urgent));
+        // The change is on the beat, or takes 3 s.
+        bridges.areKnown = GENERATE(true, false);
+        CAPTURE(bridges.areKnown);
+        int sooner = 0, there = 0;
+        for (double left = 14; left > 2; left -= 0.7)
+        {
+            CAPTURE(left);
+            const auto when = momentAt(place - std::int64_t(left * rate), true, rate);
+            mix.songs = planned;
+            bridges.changes.allow(9);
+            arrange(mix, 1, when, wholeFile, {.changes = &bridges.changes, .leaves = when.entry});
+            if (mix.songs == planned)
+            {
+                ++there;
+                continue;
+            }
+            ++sooner;
+            REQUIRE(mix.songs[1].clip.sourceOffsetSamples < rate);
+            REQUIRE(mix.songs[1].start < mix.songs[0].end);
+            REQUIRE(mix.songs[0].end <= place);
+        }
+        REQUIRE(sooner > 5);
+        REQUIRE(there > 3);
+    }
+    SECTION("At once, after that place")
+    {
+        const bool isPlaying = GENERATE(true, false);
+        const auto now = place + 5 * rate;
+        mix.songs[0].clip.lengthSamples = mix.songs[0].fileSamples;
+        mix.songs[0].end = mix.songs[0].start + mix.songs[0].fileSamples;
+        const auto [start, jumps] = cutTo(mix, 1, now, isPlaying, 7, wholeFile, &bridges.changes);
+        REQUIRE_FALSE(jumps);
+        REQUIRE(start == now + (isPlaying ? rate * 2 / 5 : 0));
+        REQUIRE(mix.songs[1].start == start);
+        REQUIRE(mix.songs[1].clip.sourceOffsetSamples == start - place);
+        requireGoesOn(mix.songs[0], mix.songs[1]);
+        REQUIRE(mix.songs[0].end - start <= rate / 200 + 1);
     }
 }
 

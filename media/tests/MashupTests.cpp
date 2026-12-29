@@ -545,23 +545,25 @@ TEST_CASE("The voice gets the loudness of the base and the sum stays within full
         CHECK(worst < 2.0 / 32768);
 }
 
-TEST_CASE("The voice gets the volume that was chosen, and the answer says how loud each part ended up", "[mashup]")
+TEST_CASE("Each part gets the volume that was chosen, and the answer says how loud it ended up", "[mashup]")
 {
     struct Case
     {
-        // How much louder than in its song. Absent, the voice follows the base.
-        std::optional<double> voiceDb;
+        // Absent, the voice follows the base.
+        std::optional<MashupVolumes> volumes;
         double baseLevel;
         bool turnedDown = false;
     };
-    const auto [voiceDb, baseLevel, turnedDown] =
-        GENERATE(Case{0, 0.2}, Case{6, 0.2}, Case{0, 0.95, true}, Case{{}, 0.2}, Case{{}, 0.9, true});
+    // The third one goes to 3.8 times full scale, and nothing of it may be lost: the two songs play like that too.
+    const auto [volumes, baseLevel, turnedDown] =
+        GENERATE(Case{MashupVolumes{0, 0}, 0.2}, Case{MashupVolumes{6, -9}, 0.2}, Case{MashupVolumes{-3, 12}, 0.9},
+                 Case{{}, 0.2}, Case{{}, 0.9, true});
     // The cache turned the voice down only to fit in its file, so nobody may hear it.
     const double gainDb = GENERATE(0.0, -6.0);
-    CAPTURE(voiceDb.value_or(-1), baseLevel, gainDb);
+    CAPTURE(volumes.has_value(), baseLevel, gainDb);
     // The two waves are at the top together only because one is not a multiple of the other.
     Songs songs(tone(440, 0.1), tone(250, baseLevel), {.gainDb = gainDb});
-    songs.options.voiceVolumeDb = voiceDb;
+    songs.options.volumes = volumes;
     const auto result = renderMashup(songs.options);
     REQUIRE(result.info);
     const auto wav = readWavWithJuce(songs.options.outputPath);
@@ -577,10 +579,13 @@ TEST_CASE("The voice gets the volume that was chosen, and the answer says how lo
     constexpr double tolerance = 0.01;
     CHECK(std::abs(result.info->voiceVolumeDb - voice) < tolerance);
     CHECK(std::abs(result.info->baseVolumeDb - base) < tolerance);
-    // What does not fit in the file turns down both parts alike.
-    if (voiceDb)
-        CHECK(std::abs(voice - base - *voiceDb) < tolerance);
-    CHECK((base < -0.2) == turnedDown);
+    if (volumes)
+    {
+        CHECK(std::abs(voice - volumes->voiceDb) < tolerance);
+        CHECK(std::abs(base - volumes->baseDb) < tolerance);
+    }
+    else
+        CHECK((base < -0.2) == turnedDown);
 }
 
 TEST_CASE("The voice alone is measured in the windows of the analysis, as loud as in its song", "[mashup]")
@@ -770,8 +775,8 @@ TEST_CASE("What cannot become a mashup says why and leaves nothing behind", "[ma
         {Code::InvalidArgument, [&] { songs.cut(2, 13, 8); }}, // one second past the end
         {Code::InvalidArgument, [&] { options.voiceSemitones = 3; }},
         {Code::InvalidArgument, [&] { options.voiceSpeed = std::nan(""); }},
-        {Code::InvalidArgument, [&] { options.voiceVolumeDb = std::nan(""); }},
-        {Code::InvalidArgument, [&] { options.voiceVolumeDb = 121; }},
+        {Code::InvalidArgument, [&] { options.volumes = {.voiceDb = std::nan("")}; }},
+        {Code::InvalidArgument, [&] { options.volumes = {.baseDb = 121}; }},
         {Code::InvalidArgument, [&] { options.voiceSpeed = 1.05; }}, // the voice would end early
         {Code::SourceUnreadable, [&] { options.backingSongPath = songs.temp.path() / "missing.wav"; }},
         {Code::SourceUnreadable, [&] { otherStems([&](auto &stems) { stems.files[0] = "missing.flac"; }); }},
