@@ -1,6 +1,6 @@
 # Contas da IA · RF-11 e RNF-09
 
-Parte da [#574](https://github.com/rmtanaka2308/deejAi/issues/574). Desenho para aprovação. Abra o [protótipo](contas.html) e feche a janela para mudar de cena no topo. Recarregar restaura os exemplos. Só os controles de contas estão ativos. A pasta, a entrada pelo navegador, a verificação e a retomada são simuladas.
+Parte da [#574](https://github.com/rmtanaka2308/deejAi/issues/574). Desenho e regras aprovados pelo dono do projeto em 29/12/2026. Abra o [protótipo](contas.html) e feche a janela para mudar de cena no topo. Recarregar restaura os exemplos. Só os controles de contas estão ativos. A pasta, a entrada pelo navegador, a verificação e a retomada são simuladas.
 
 ## Onde trocar
 
@@ -21,7 +21,7 @@ A [lista de modelos](configuracoes.md) continua com busca e esforço. Ao escolhe
 | Verificando… | Esperar a resposta antes de oferecer a troca |
 | Erro na conexão | “Resolver” mostra o motivo, a dica do programa e nova tentativa |
 
-“Verificar de novo” consulta as ligadas. “Desligar” retira a conta das opções até “Ligar”. A conta em uso não tem desligamento nem remoção. A padrão nunca tem remoção. “Editar” permite mudar nome e cor. Proponho manter fixa a pasta padrão e pedir a troca de conta antes de mudar a pasta em uso, para evitar interromper um pedido ao salvar.
+“Verificar de novo” consulta as ligadas. “Desligar” retira a conta das opções até “Ligar”. A conta em uso não tem desligamento nem remoção. A padrão nunca tem remoção. “Editar” permite mudar nome e cor. A pasta padrão é fixa, e é preciso trocar de conta antes de mudar a pasta em uso, para evitar interromper um pedido ao salvar.
 
 ## Adicionar e conectar
 
