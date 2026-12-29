@@ -1,10 +1,12 @@
-import { Pause, Play, Shuffle, SkipBack, SkipForward } from 'lucide-react'
+import { Layers, Pause, Play, Shuffle, SkipBack, SkipForward } from 'lucide-react'
 import { useEffect, useId, useRef } from 'react'
+import { Action } from './Action'
 import { createBars, type Scene } from './bars'
+import { BridgeLink, type BridgeEntry } from './BridgeLink'
 import { ChangeButton } from './ChangeButton'
 import { IconButton } from './IconButton'
-import { seekWaits } from './rules'
-import { clock, longTransition, seconds } from './texts'
+import { nextSongOf, seekWaits, visibleQueue } from './rules'
+import { clock, longTransition, seconds, shortTransition } from './texts'
 import type { Playback, RoomAction, RoomState } from './state'
 import { songColors } from './songColors'
 import { Volume } from './Volume'
@@ -19,8 +21,9 @@ function status({ state, mix }: Playback) {
 
 function Preparing({ playback, queue }: Pick<RoomState, 'playback' | 'queue'>) {
   const songs = playback ? 1 : 0
+  const visible = visibleQueue(queue)
   return <>
-    <h2 className="title">Preparando {queue.filter(s => s.ready).length + songs} de {queue.length + songs} músicas…</h2>
+    <h2 className="title">Preparando {visible.filter(s => s.ready).length + songs} de {visible.length + songs} músicas…</h2>
     {/* The approved text was about the beat, but a song is ready when its file is read, and its beat is found later. */}
     <p className="spoken">Estamos lendo os arquivos.{playback && ` ${playback.song.name} já pode tocar.`}</p>
   </>
@@ -28,7 +31,13 @@ function Preparing({ playback, queue }: Pick<RoomState, 'playback' | 'queue'>) {
 
 /** What is playing. The screen shows little, and what it only hints at is written for who hears it. */
 function Now({ playback, color }: { playback: Playback, color: ReturnType<typeof songColors> }) {
-  const { song, mix } = playback
+  const { song, mix, bridge } = playback
+  if (bridge && !mix) return <>
+    <p className="spoken">{status(playback)}</p>
+    <span className="bridge-now"><Layers aria-hidden="true" />Mashup</span>
+    <h2 className="display name">{bridge.voice} · {bridge.base}</h2>
+    <span className="soft name">Voz de {bridge.voice} sobre a base de {bridge.base}</span>
+  </>
   const artists = [song.artist, mix?.to.artist].filter(Boolean).join(' → ')
   const speed = !mix && song.bpm ? Math.round(song.bpm) + ' BPM' : ''
   return <>
@@ -51,14 +60,18 @@ function Bars(scene: Scene) {
   return <canvas ref={canvas} aria-hidden="true" />
 }
 
-export function Player({ playback, queue, blocked, output, shuffle, levels, coming, change, act }: Pick<RoomState, 'playback' | 'queue' | 'blocked' | 'output' | 'shuffle'> & {
+export function Player({ playback, queue, blocked, output, shuffle, editorSongId, levels, coming, change, act }: Pick<RoomState, 'playback' | 'queue' | 'blocked' | 'output' | 'shuffle'> & {
+  editorSongId?: string
   levels?: Scene['levels'], act: (action: RoomAction) => void
   /** The change to the next song is about to start. */
   coming: boolean
   change: (press: SongPress) => void
 }) {
   const started = playback && (playback.state !== 'stopped' || queue.every(s => s.ready)) ? playback : undefined
-  const mix = started?.mix, next = queue[0]
+  const mix = started?.mix
+  const bridge = queue[0]?.bridge ? queue[0] as BridgeEntry : undefined
+  const next = nextSongOf(queue)
+  const editingNext = !!next && editorSongId === next.id
   const waits = seekWaits({ playback: started, queue }) ? 'Espere a troca terminar para avançar ou voltar.' : undefined
   const { point, end, bar } = useSeek(started, !!waits, act)
   const [help, whyPlay] = [useId(), useId()]
@@ -89,6 +102,18 @@ export function Player({ playback, queue, blocked, output, shuffle, levels, comi
     {started && !mix && <div className="next">
       <small>A seguir</small>
       <p className="title name">{next ? [next.name, next.artist].filter(Boolean).join(' · ') : 'Nada na fila ainda'}</p>
+      {bridge && next && <div className="next-change">
+        <BridgeLink bridge={bridge} nextSongId={next.id} editing={editingNext} compact act={act} />
+      </div>}
+      {!bridge && next?.ready && <div className="next-change">
+        {next.transition
+          ? <Action blocked={next.blocked} quiet data-tip={next.blocked}
+            aria-label={`Próxima transição · ${shortTransition(next.transition)}, para ${next.name}`}
+            aria-expanded={editingNext}
+            onClick={() => act(editingNext ? { type: 'cancelTransition' } : { type: 'editTransition', songId: next.id })}>
+            Transição · {shortTransition(next.transition)}</Action>
+          : next.transitionBlocked && <small>{next.transitionBlocked}</small>}
+      </div>}
     </div>}
     {started && <div className="progress">
       <span className="number">{clock(point)}</span>

@@ -498,6 +498,10 @@ bool dispatchAnalysis(const CommandBus &bus, SongAnalyses *analyses, const Json 
     response.emplace("analysis", encodeAnalysis(mediaId, analyses->read(mediaId, range)));
     return true;
 }
+Json encodeBridge(const room::Bridge &bridge)
+{
+    return Object{{"voice", bridge.voice}, {"base", bridge.base}};
+}
 Json encodeTransition(const room::ShownTransition &transition)
 {
     return Object{
@@ -530,6 +534,17 @@ Json encodeEditor(const room::TransitionEditor &editor, bool orderWaits)
         result.emplace("suggestion", Object{{"id", suggestion->id},
                                             {"transition", encodeTransition(suggestion->transition)},
                                             {"reason", suggestion->reason}});
+    if (const auto &mashup = editor.mashup)
+    {
+        Object choice{{"voiceId", mashup->voice}};
+        if (mashup->bridge)
+            choice.emplace("bridgeId", *mashup->bridge);
+        if (mashup->reason)
+            choice.emplace("reason", *mashup->reason);
+        if (mashup->blocked)
+            choice.emplace("blocked", *mashup->blocked);
+        result.emplace("mashup", std::move(choice));
+    }
     return result;
 }
 Json encodeSong(const room::Song &song)
@@ -654,6 +669,8 @@ Object roomObject(BridgeServices &services)
             song.emplace("transitionBlocked", *queued.transitionBlocked);
         if (queued.replaces)
             song.emplace("replacesId", *queued.replaces);
+        if (queued.bridge)
+            song.emplace("bridge", encodeBridge(*queued.bridge));
         queue.push_back(std::move(song));
     }
     for (const auto &notice : sent.notices)
@@ -726,6 +743,8 @@ Object roomObject(BridgeServices &services)
                                           {"startSample", mix->startSample},
                                           {"endSample", mix->endSample},
                                           {"sound", encodeSound(mix->sound)}});
+        if (playback->bridge)
+            playing.emplace("bridge", encodeBridge(*playback->bridge));
         result.emplace("playback", std::move(playing));
     }
     return result;

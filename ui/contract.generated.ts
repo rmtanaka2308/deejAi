@@ -1660,6 +1660,14 @@ export type RoomSongReading = {
   progress?: number
 }
 
+/** Present on a mashup while it joins its two neighboring songs in the queue, or plays between them. */
+export type RoomBridge = {
+  /** Name of the song that gives the voice. */
+  voice: string
+  /** Name of the song that gives the base. */
+  base: string
+}
+
 /** A song that is still to come. */
 export type RoomQueuedSong = {
   /** Id of the place in the queue, not of the file, which can be there twice. */
@@ -1686,6 +1694,8 @@ export type RoomQueuedSong = {
   transitionBlocked?: string
   /** Id that the song had in `played`, when it went back to the queue as this one. Absent in the others. */
   replacesId?: string
+  /** Present when this song is a mashup joining the song right before it to the one right after it. Absent otherwise. */
+  bridge?: RoomBridge
 }
 
 /** How much of a file was read, sent between two states of the Sala. */
@@ -1755,6 +1765,8 @@ export type RoomPlayback = {
   mix?: RoomMix
   /** What is heard of the song. */
   sound: RoomSound
+  /** Present when the song playing now is a mashup joining the song before it to the next one. */
+  bridge?: RoomBridge
 }
 
 /** A notice for the person. */
@@ -1935,6 +1947,18 @@ export type RoomTransitionSuggestion = {
   reason: string
 }
 
+/** Whether a mashup can join the two songs of the editor, or already does. */
+export type RoomEditorMashup = {
+  /** Id of the song that gives the voice, for `makeMashup`. */
+  voiceId: string
+  /** Id of the mashup that already joins these two songs. Absent when there is none. */
+  bridgeId?: string
+  /** Why the two songs fit in a mashup, in Portuguese for the person. Absent when blocked or when one already joins them. */
+  reason?: string
+  /** Why a mashup cannot join these two songs now, in Portuguese for the person. Absent when it can, or when one already joins them. */
+  blocked?: string
+}
+
 /** The transition between two songs in a row while the person changes it. */
 export type RoomTransitionEditor = {
   /** Id of this opening, for `applyTransition`. It stays the same when what fits changes. */
@@ -1949,6 +1973,8 @@ export type RoomTransitionEditor = {
   choices: RoomTransitionChoices
   /** What the app would choose between these two songs, when the current transition was chosen and differs from it. Absent otherwise, when dismissed, or when suggestions are off. */
   suggestion?: RoomTransitionSuggestion
+  /** Whether a mashup can join these two songs, or already does. Absent when the Sala makes no mashups. */
+  mashup?: RoomEditorMashup
   /** Whether the automatic order of the queue waits for this edit. The person chooses it for this computer. */
   orderWaits: boolean
 }

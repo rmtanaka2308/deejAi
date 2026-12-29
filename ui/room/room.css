@@ -120,7 +120,11 @@
 }
 .room .player canvas { position: absolute; z-index: -1; inset: 0; width: 100%; height: 100%; border-radius: inherit; }
 .room .now { grid-area: now; min-width: 0; }
-.room .next { grid-area: next; min-width: 0; text-align: right; }
+.room .bridge-now { display: inline-flex; align-items: center; gap: var(--space-xs); color: var(--action); font-size: var(--size-small); font-weight: var(--weight-strong); }
+.room .bridge-now svg { width: var(--space-lg); height: var(--space-lg); }
+.room .next { grid-area: next; min-width: 0; text-align: right; display: flex; flex-direction: column; align-items: flex-end; gap: var(--space-xs); }
+.room .next-change { display: flex; flex-direction: column; align-items: flex-end; gap: var(--space-xs); }
+.room .next-change > button { min-height: calc(var(--space-xl) + var(--space-xs)); padding: var(--space-xs) var(--space-sm); font-size: var(--size-small); }
 .room .controls { grid-area: controls; place-self: center; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: var(--space-sm); }
 /* Beside Voltar, on one side of the big button, so that this one stays in the middle. */
 .room .before { display: flex; justify-content: flex-end; gap: var(--space-sm); }
@@ -203,6 +207,61 @@
 }
 .room .landing { pointer-events: none; }
 .room .landing .line { transition: transform var(--motion-settle); }
+
+/* Bridge mashup link between two neighboring songs (BridgeLink.tsx). */
+.room .bridge-link { position: relative; display: flex; justify-content: center; }
+.room .bridge-control { display: flex; flex-direction: column; align-items: center; gap: var(--space-xs); width: 100%; }
+.room .bridge-control.compact { align-items: flex-end; }
+.room .bridge-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: calc(var(--space-xl) + var(--space-xs));
+  min-width: calc(var(--space-xl) + var(--space-xs));
+  margin-block: calc(-1 * var(--space-md));
+  padding: 0 var(--space-xs);
+  border-radius: var(--space-xl);
+  background: var(--surface-panel);
+  border-color: var(--action);
+  color: var(--action);
+  position: relative;
+  z-index: 1;
+}
+.room .bridge-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  min-height: calc(var(--space-xl) + var(--space-xs));
+  padding: var(--space-xs) var(--space-sm);
+  font-size: var(--size-small);
+  border-color: var(--action);
+  color: var(--action);
+}
+.room :is(.bridge-icon, .bridge-pill, .bridge-change, .bridge-detail) svg { width: var(--space-lg); height: var(--space-lg); flex: none; }
+.room .bridge-change { display: inline-flex; align-items: center; gap: var(--space-xs); border-color: var(--action); color: var(--action); }
+.room .bridge-detail {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm) var(--space-md);
+  width: 100%;
+  margin: var(--space-md) 0 var(--space-sm);
+  padding: var(--space-sm) var(--space-md);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-medium);
+  text-align: left;
+  animation: appear var(--motion-fast);
+}
+.room .bridge-control.compact .bridge-detail { margin: var(--space-xs) 0 0; }
+.room .bridge-parts { display: flex; flex-wrap: wrap; gap: var(--space-xs) var(--space-lg); min-width: 0; }
+.room .bridge-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-sm); margin-left: auto; }
+.room .remove-mashup { display: inline-flex; align-items: center; gap: var(--space-xs); }
+.room .remove-mashup:not([aria-disabled]):hover { color: var(--danger); border-color: var(--danger); }
+
+.room .stage.mashup-stage { align-items: end; }
+.room .mashup-visual { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: var(--space-md); color: var(--text-secondary); font-size: var(--size-small); }
+.room .axis.full small { margin-left: 0; padding: var(--space-xs) 0 0; }
 
 /* The songs that already played (Played.tsx). Each one slides a little when it arrives. */
 .room .past h3 { flex-wrap: nowrap; gap: var(--space-md); padding: var(--space-lg) var(--space-sm) var(--space-sm) var(--space-md); font-weight: var(--weight-strong); }
@@ -320,6 +379,7 @@
   .room .types button { min-width: var(--height-control); }
   .room .stops button { min-width: calc(var(--space-xl) + var(--space-xs)); padding: 0; }
   .room .axis small { margin: 0; padding: calc(var(--space-xl) + var(--space-xs) + 2px) 0 0; }
+  .room .axis.full small { padding: var(--space-xs) 0 0; }
   /* The answers share the line of the kind, and what is suggested goes under them. */
   .room .offer > :is(svg, .grow) { order: 1; }
   .room .offer .grow { min-width: 60%; }

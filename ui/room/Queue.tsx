@@ -1,6 +1,7 @@
-import { Ban, createLucideIcon, FolderPlus, Play, Trash2 } from 'lucide-react'
+import { Ban, createLucideIcon, FolderPlus, Layers, Play, Trash2 } from 'lucide-react'
 import { Fragment, memo, useId } from 'react'
 import { Action } from './Action'
+import { BridgeLink, type BridgeEntry } from './BridgeLink'
 import { ChangeButton } from './ChangeButton'
 import { Editor } from './Editor'
 import { IconButton } from './IconButton'
@@ -8,6 +9,7 @@ import { MashupButton, MashupProgress } from './Mashup'
 import { Notices } from './Notices'
 import { Card, Played } from './Played'
 import { Ring } from './Ring'
+import { nextSongOf, visibleQueue } from './rules'
 import { clock, longTransition, shortTransition, suggestionsOff, suggestionsOffInShuffle, transitions } from './texts'
 import type { QueuedSong, RoomAction, RoomState } from './state'
 import { Suggestion } from './Suggestion'
@@ -34,6 +36,8 @@ export function AddSongs({ act }: Act) {
 
 type Cells = Act & {
   song: QueuedSong, place: number
+  /** The bridge mashup that leads into this song, when there is one. */
+  incomingBridge?: BridgeEntry
   /** How to move it with the keys, only while it is being moved. */
   moving?: string
   /** Its transition is open in the editor. */
@@ -43,8 +47,9 @@ type Cells = Act & {
   change: (press: SongPress) => void
 }
 
-function Cells({ song, place, moving, editing, coming, help, change, act }: Cells & { help?: string }) {
+function Cells({ song, place, incomingBridge, moving, editing, coming, help, change, act }: Cells & { help?: string }) {
   const { id, name, artist, transition, transitionBlocked, blocked } = song
+  const bridgeBlocked = incomingBridge?.blocked ?? blocked
   return <>
     <ChangeButton icon={Play} name={`Tocar ${name} agora`} tip="Tocar agora" className="play" blocked={song.playBlocked}
       songId={id} coming={coming} change={change} data-play="" />
@@ -54,6 +59,11 @@ function Cells({ song, place, moving, editing, coming, help, change, act }: Cell
       {(blocked || moving) && <small className="below" id={help}>{blocked ?? moving}</small>}
     </div>
     {!song.ready ? <Ring reading={song.reading} />
+      : incomingBridge ? <Action className="bridge-change" blocked={bridgeBlocked} reasonId={blocked ? help : undefined}
+        quiet={!!incomingBridge.blocked && !blocked} data-tip={incomingBridge.blocked}
+        aria-label={`Transição · mashup, para ${name}`} aria-expanded={editing}
+        onClick={() => act(editing ? { type: 'cancelTransition' } : { type: 'editTransition', songId: id })}>
+        <Layers aria-hidden="true" />Transição · mashup</Action>
       : !transition ? <small>{transitionBlocked ?? 'Preparando transição…'}</small>
       : <Action blocked={blocked} reasonId={help} aria-label={`Transição · ${shortTransition(transition)}, para ${name}`}
         aria-expanded={editing} onClick={() => act(editing ? { type: 'cancelTransition' } : { type: 'editTransition', songId: id })}>
@@ -102,7 +112,10 @@ export const Queue = memo(function Queue({
 }) {
   const { list, moving, held, float, keys, songs, answer, handlers } = useMove(queue, act, say, suggestion)
   const hint = useId()
-  const ready = queue.filter(s => s.ready).length
+  const visible = visibleQueue(queue)
+  const visibleShown = visibleQueue(songs)
+  const ready = visible.filter(s => s.ready).length
+  const nextSongId = nextSongOf(queue)?.id
   const edited = editor && queue.find(s => s.id === editor.songId)
   const help = 'Use ↑ e ↓. Enter confirma' + (keys ? ', Tab aceita a sugestão e Esc a dispensa.' : ' e Esc cancela.')
   const keptFocus = useKeptFocus(queue)
@@ -112,9 +125,9 @@ export const Queue = memo(function Queue({
 
   return <section className="queue" aria-label="Fila" {...keptFocus}>
     <div className="row">
-      <h2 className="title" tabIndex={-1}>Fila · {queue.length}</h2>
+      <h2 className="title" tabIndex={-1}>Fila · {visible.length}</h2>
       <span className="soft">{[shuffle ? 'Aleatório' : automaticOrder && 'Ordem automática',
-        counting && ready < queue.length && `${ready} de ${queue.length} prontas`].filter(Boolean).join(' · ')}</span>
+        counting && ready < visible.length && `${ready} de ${visible.length} prontas`].filter(Boolean).join(' · ')}</span>
       <div className="row push">
         {suggestionsOn !== undefined && <button type="button"
           onClick={() => act({ type: 'setSuggestions', on: !suggestionsOn })}>
@@ -135,18 +148,31 @@ export const Queue = memo(function Queue({
       {suggestion.reason} {longTransition(suggestion.transition)}. {transitions[suggestion.transition.type].help}
     </Suggestion>}
     {editor && edited && <Editor key={editor.id ?? editor.songId} editor={editor} song={edited} automaticOrder={automaticOrder} act={act} say={say} />}
-    {!queue.length && <p className="soft">A fila está vazia. Adicione músicas para a mixagem continuar.</p>}
+    {!visible.length && <p className="soft">A fila está vazia. Adicione músicas para a mixagem continuar.</p>}
     <div className="songs" ref={list} onContextMenu={event => {
       // Holding a finger takes the song.
       if ((event.nativeEvent as PointerEvent).pointerType === 'touch') event.preventDefault()
     }}>
-      <ol>{songs.map((song, index) => {
-        const space = held?.song.id === song.id || !!card && song.replacesId === card.song.id
-        return <Fragment key={song.id}>{gap?.index === index && <Space {...gap} />}<Row song={song}
-          place={index + (gap && gap.index <= index ? 2 : 1)} moving={moving?.songId === song.id && !space ? help : undefined}
-          space={space} hint={hint} editing={editor?.songId === song.id}
-          coming={coming && song.id === queue[0].id} handlers={handlers} change={change} act={act} /></Fragment>
-      })}{gap?.index === songs.length && <Space {...gap} />}</ol>
+      <ol>{(() => {
+        let shown = 0
+        return songs.map((song, index) => {
+          if (song.bridge) {
+            // A bridge right after the playing song is shown in "A seguir" (Player.tsx).
+            if (index === 0) return null
+            return <li key={song.id} className="bridge-link">
+              <BridgeLink bridge={song as BridgeEntry} act={act} />
+            </li>
+          }
+          const visual = shown++
+          const incomingBridge = songs[index - 1]?.bridge ? songs[index - 1] as BridgeEntry : undefined
+          const space = held?.song.id === song.id || !!card && song.replacesId === card.song.id
+          return <Fragment key={song.id}>{gap?.index === visual && <Space {...gap} />}<Row song={song}
+            incomingBridge={incomingBridge}
+            place={visual + (gap && gap.index <= visual ? 2 : 1)} moving={moving?.songId === song.id && !space ? help : undefined}
+            space={space} hint={hint} editing={editor?.songId === song.id}
+            coming={coming && song.id === nextSongId} handlers={handlers} change={change} act={act} /></Fragment>
+        })
+      })()}{gap?.index === visibleShown.length && <Space {...gap} />}</ol>
       {!!played?.length && <Played songs={played} ending={!!gap?.end} press={back.press} requeue={back.requeue} />}
     </div>
     <p id={hint} hidden>Enter para mover.</p>
@@ -155,7 +181,7 @@ export const Queue = memo(function Queue({
       onWheel={event => { list.current!.scrollTop += event.deltaY }}>
       <div key={held.key} ref={float} inert className="row line" style={{ width: held.width, height: held.height }}>
         <Cells song={songs.find(s => s.id === held.song.id) ?? held.song} change={change} act={act} editing={editor?.songId === held.song.id}
-          place={(songs.findIndex(s => s.id === held.song.id) + 1) || 1} />
+          place={(visibleShown.findIndex(s => s.id === held.song.id) + 1) || 1} />
       </div>
     </div>}
     {card && <div className={'hand' + (card.landing ? ' landing' : card.refused ? ' refused' : '')} aria-hidden="true"

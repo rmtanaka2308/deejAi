@@ -288,10 +288,22 @@ struct Room::Impl
     {
         // Of this opening, and the two entries of the queue.
         Id id, from, to;
+        // The bridge mashup currently between `from` and `to`, when editing a bridged pair.
+        std::optional<Id> bridge{};
         // The last question to mix/ and its answer.
         std::optional<std::pair<mix::MixSong, mix::MixSong>> asked{};
         std::shared_ptr<const media::AudioAnalysis> outgoing{}, incoming{};
         mix::TransitionChoices fits{};
+        // Cached mashup compatibility for (from, to) so screen ticks do not recompute it.
+        struct MashupCache
+        {
+            std::uint64_t revision = 0;
+            bool playing = false;
+            std::int64_t playedSecond = 0;
+            std::shared_ptr<const media::AudioAnalysis> outgoing{}, incoming{};
+            std::optional<std::string> reason{}, blocked{};
+        };
+        std::optional<MashupCache> mashup{};
     };
     std::optional<Editing> editing;
     // The automatic order waits while it is open.
@@ -330,6 +342,7 @@ struct Room::Impl
     Id latestMashupEntry;
     // Starts when the one that was cancelled stops.
     std::optional<Mashups::Recipe> nextMashup;
+    const bool hasMashups = false;
     // The last one, so that it goes first. The jobs that it stops then are still told to this object.
     Mashups mashups;
 
@@ -337,9 +350,9 @@ struct Room::Impl
          std::function<void()> p, Rhythm r, Ordering o, std::optional<std::size_t> limit, MashupTools m)
         : bus(b), jobs(j), transport(t), analyses(a), changed(std::move(c)), progressed(std::move(p)),
           mixedAhead(limit), ordering(std::move(o)), draws(ordering.randomSeed.value_or(std::random_device{}())),
-          changes(std::move(r)), mashups(std::move(m), j, b, [this](const Id &voice, const Id &base) {
-              return gapBetween(project().queue, voice, base);
-          })
+          changes(std::move(r)), hasMashups(bool(m.stems)),
+          mashups(std::move(m), j, b,
+                  [this](const Id &voice, const Id &base) { return gapBetween(project().queue, voice, base); })
     {
         // A mix that is opened keeps its order.
         for (const auto &entry : project().queue)
@@ -1630,6 +1643,34 @@ struct Room::Impl
         return {};
     }
 
+    // When this entry is a mashup joining the song right before it to the one right after it (#554).
+    std::optional<Bridge> bridgeAt(const std::vector<QueueEntry> &queue, std::size_t index) const
+    {
+        project();
+        if (!hasBridge || index == 0 || index + 1 >= queue.size())
+            return {};
+        const auto *from = mediaOf(queue[index - 1], project()), *mid = mediaOf(queue[index], project()),
+                   *to = mediaOf(queue[index + 1], project());
+        if (!from || !mid || !to || !goesOn(*from, *mid) || !goesOn(*mid, *to))
+            return {};
+        return Bridge{describeEntry(queue[index - 1]).name, describeEntry(queue[index + 1]).name};
+    }
+    // The bridge mashup right before `song`, when it joins the song before it to `song`.
+    std::optional<Id> bridgeBefore(const std::vector<QueueEntry> &queue, const Id &song) const
+    {
+        project();
+        if (!hasBridge)
+            return {};
+        const auto entry = std::ranges::find(queue, song, &QueueEntry::id);
+        if (entry == queue.end() || entry - queue.begin() < 2)
+            return {};
+        const auto *from = mediaOf(*(entry - 2), project()), *mid = mediaOf(*(entry - 1), project()),
+                   *to = mediaOf(*entry, project());
+        if (from && mid && to && goesOn(*from, *mid) && goesOn(*mid, *to))
+            return (entry - 1)->id;
+        return {};
+    }
+
     // Where the song that enters is in outlook(). Without it the editor is closed for good: its songs are no longer one
     // after the other, or the change between them started.
     std::optional<std::size_t> editedPlace(const Moment &when)
@@ -1647,6 +1688,17 @@ struct Room::Impl
         const auto &songs = outlook().songs;
         const auto entry = std::ranges::find(queue, editing->to, &QueueEntry::id);
         const auto song = std::ranges::find(songs, editing->to, &PlacedSong::entryId);
+        if (editing->bridge)
+        {
+            if (entry != queue.end() && entry - queue.begin() >= 2 && (entry - 1)->id == *editing->bridge &&
+                (entry - 2)->id == editing->from && bridgeBefore(queue, editing->to) == editing->bridge &&
+                song != songs.end() && song - songs.begin() >= 2 && (song - 1)->entryId == *editing->bridge &&
+                (song - 2)->entryId == editing->from)
+                if (const auto place = std::size_t(song - songs.begin());
+                    place - 1 > currentIndex(timeline(), when.now))
+                    return place;
+            return {};
+        }
         if (entry != queue.begin() && entry != queue.end() && std::prev(entry)->id == editing->from &&
             song != songs.begin() && song != songs.end() && std::prev(song)->entryId == editing->from)
             if (const auto place = std::size_t(song - songs.begin()); place > currentIndex(timeline(), when.now))
@@ -1655,13 +1707,13 @@ struct Room::Impl
     }
 
     // Why the transition into this song cannot change now.
-    std::optional<CommandError> cannotEdit(const Id &id, const Moment &when)
+    std::optional<CommandError> cannotEdit(const Id &id, const Moment &when, bool allowBridge = false)
     {
-        return cannotEdit(id, project().queue, outlook(), when);
+        return cannotEdit(id, project().queue, outlook(), when, allowBridge);
     }
     // The same in the queue and the mix that a request leads to.
     std::optional<CommandError> cannotEdit(const Id &id, const std::vector<QueueEntry> &queue, const Timeline &mix,
-                                           const Moment &when)
+                                           const Moment &when, bool allowBridge = false)
     {
         const auto &songs = mix.songs;
         const auto entry = std::ranges::find(queue, id, &QueueEntry::id);
@@ -1671,30 +1723,48 @@ struct Room::Impl
         // Also during the change into it.
         if (song != songs.end() && std::size_t(song - songs.begin()) <= currentIndex(mix, when.now))
             return refused(kAlreadyPlayed);
-        if (const auto untouchable = held(when); const auto *why = untouchable.whyNot(id))
+        const auto untouchable = held(when);
+        if (const auto *why = untouchable.whyNot(id))
             return refused(*why);
         if (song == songs.end())
             return refused(kSongIsBeingRead);
         if (entry == queue.begin())
             return refused(kAlreadyPlayed);
-        if (song == songs.begin() || std::prev(song)->entryId != std::prev(entry)->id)
-            return refused("A música antes desta ainda está sendo lida.");
-        if (goesOn(*std::prev(song), *song))
-            return refused(kGoesOn);
+        const auto bridge = allowBridge ? bridgeBefore(queue, id) : std::nullopt;
+        if (bridge)
+        {
+            if (song - songs.begin() < 2 || (song - 1)->entryId != *bridge || (song - 2)->entryId != (entry - 2)->id)
+                return refused("A música antes desta ainda está sendo lida.");
+            const auto bridgePlace = std::size_t((song - 1) - songs.begin());
+            if (bridgePlace <= currentIndex(mix, when.now))
+                return refused(kAlreadyPlayed);
+            if (const auto *why = untouchable.whyNot(*bridge))
+                return refused(*why);
+            if (bridgePlace == currentIndex(mix, when.now) + 1 && exitOf(mix, bridgePlace, when))
+                return refused(kChangeIsStarting);
+        }
+        else
+        {
+            if (song == songs.begin() || std::prev(song)->entryId != std::prev(entry)->id)
+                return refused("A música antes desta ainda está sendo lida.");
+            if (goesOn(*std::prev(song), *song))
+                return refused(kGoesOn);
+        }
+        const auto &before = bridge ? *(song - 2) : *std::prev(song);
         const auto isKnown = [&](const PlacedSong &each) { return isAnalyzed(each, mix); };
         const auto hasFailed = [&](const PlacedSong &each) { return hasNoAnalysis(each, mix); };
         if (!isKnown(*song))
             return refused(hasFailed(*song)
                                ? "Não conseguimos analisar esta música, então não dá para mudar a transição para ela."
                                : "Esta música ainda está sendo analisada.");
-        if (!isKnown(*std::prev(song)))
+        if (!isKnown(before))
             return refused(
-                hasFailed(*std::prev(song))
+                hasFailed(before)
                     ? "Não conseguimos analisar a música antes desta, então não dá para mudar esta transição."
                     : "A música antes desta ainda está sendo analisada.");
         // The person already asked for the next song, and that change does not follow any choice.
         const auto place = std::size_t(song - songs.begin());
-        if (place == currentIndex(mix, when.now) + 1 && exitOf(mix, place, when))
+        if (!bridge && place == currentIndex(mix, when.now) + 1 && exitOf(mix, place, when))
             return refused(kChangeIsStarting);
         return {};
     }
@@ -1901,13 +1971,47 @@ struct Room::Impl
         return requested(queue, mix, song, type, beats, when);
     }
 
+    std::optional<TransitionEditor::Mashup> editorMashup(const PlacedSong &from,
+                                                         const std::shared_ptr<const media::AudioAnalysis> &outgoing,
+                                                         const std::shared_ptr<const media::AudioAnalysis> &incoming,
+                                                         const Moment &when)
+    {
+        if (!hasMashups)
+            return {};
+        if (editing->bridge)
+            return TransitionEditor::Mashup{editing->from, editing->bridge};
+        if (auto error = mashups.whyNotNow())
+            return TransitionEditor::Mashup{editing->from, {}, {}, error->message};
+        if (auto full = whyFull(project().queue, held(when)))
+            return TransitionEditor::Mashup{editing->from, {}, {}, *full};
+        const auto &songs = timeline().songs;
+        const auto place = std::ranges::find(songs, from.entryId, &PlacedSong::entryId);
+        const bool isCurrent =
+            place != songs.end() && std::size_t(place - songs.begin()) < settledSongs(timeline(), when);
+        const auto playedSecond = isCurrent ? playedAt(*place, when.entry) / timeline().sampleRate : std::int64_t{0};
+        const bool isPlaying = playing();
+        auto &cache = editing->mashup;
+        if (!cache || cache->revision != bus.revision() || cache->playing != isPlaying ||
+            cache->playedSecond != playedSecond || cache->outgoing != outgoing || cache->incoming != incoming)
+        {
+            Editing::MashupCache next{bus.revision(), isPlaying, playedSecond, outgoing, incoming};
+            const auto recipe = recipeOf(project().queue, editing->from, editing->to);
+            if (const auto *error = std::get_if<CommandError>(&recipe))
+                next.blocked = error->message;
+            else
+                next.reason = std::get<Mashups::Recipe>(recipe).parts.reason.text;
+            cache = std::move(next);
+        }
+        return TransitionEditor::Mashup{editing->from, {}, cache->reason, cache->blocked};
+    }
+
     std::optional<TransitionEditor> editorNow(const Moment &when)
     {
         const auto place = editedPlace(when);
         if (!place)
             return {};
         const auto &mix = outlook();
-        const auto &from = mix.songs[*place - 1], &to = mix.songs[*place];
+        const auto &from = editing->bridge ? mix.songs[*place - 2] : mix.songs[*place - 1], &to = mix.songs[*place];
         const auto outgoing = changes.analysisOf(from.clip.mediaId), incoming = changes.analysisOf(to.clip.mediaId);
         if (!outgoing || !incoming || outgoing->sampleRate != mix.sampleRate || incoming->sampleRate != mix.sampleRate)
         {
@@ -1924,24 +2028,31 @@ struct Room::Impl
         }
 
         const auto chosen = choiceBetween(choicesOf(project().queue), from.entryId, to.entryId);
-        const bool isRecorded = hasRecord(from, to);
+        const bool isRecorded = !editing->bridge && hasRecord(from, to);
         auto there = transitionOf(editing->fits, chosen);
         auto choices = offered(editing->fits, from, when, isRecorded ? std::optional(there) : std::nullopt);
         if (!isRecorded)
             there = startingWith(choices, there);
-        auto offer = suggestions.editorSuggestion(editing->id, {outgoing->audioSha256, incoming->audioSha256},
-                                                  editing->fits.best, editing->fits.reason, choices, there, chosen,
-                                                  held(when).whyNot(to.entryId) != nullptr);
-        return TransitionEditor{editing->id, to.entryId, from.name, there, std::move(choices), std::move(offer)};
+        auto offer = editing->bridge
+                         ? std::nullopt
+                         : suggestions.editorSuggestion(editing->id, {outgoing->audioSha256, incoming->audioSha256},
+                                                        editing->fits.best, editing->fits.reason, choices, there,
+                                                        chosen, held(when).whyNot(to.entryId) != nullptr);
+        auto mashup = editorMashup(from, outgoing, incoming, when);
+        return TransitionEditor{editing->id,        to.entryId,       from.name,        there,
+                                std::move(choices), std::move(offer), std::move(mashup)};
     }
 
     std::optional<CommandError> editTransition(const Id &song)
     {
         follow();
-        if (auto error = cannotEdit(song, moment()))
+        const auto when = moment();
+        if (auto error = cannotEdit(song, when, true))
             return error;
         const auto &queue = project().queue;
-        editing = {generateId(), std::prev(std::ranges::find(queue, song, &QueueEntry::id))->id, song};
+        const auto entry = std::ranges::find(queue, song, &QueueEntry::id);
+        const auto bridge = bridgeBefore(queue, song);
+        editing = {generateId(), (bridge ? entry - 2 : std::prev(entry))->id, song, bridge};
         // As in Room::holdOrder().
         if (orderWaits)
             calculation.reset();
@@ -1956,13 +2067,31 @@ struct Room::Impl
         if (!place || editing->id != id)
             return refused(kEditorClosed);
         const auto song = editing->to;
-        if (auto error = cannotEdit(song, when))
+        if (auto error = cannotEdit(song, when, true))
             return error;
         const auto editor = editorNow(when).value();
         const auto picked = pick(editing->fits, editor.choices, type, beats);
         if (const auto *error = std::get_if<CommandError>(&picked))
             return *error;
         const auto *wanted = &std::get<ShownTransition>(picked);
+        if (editing->bridge)
+        {
+            auto next = project();
+            const auto removed = removeSong(next.queue, held(when), *editing->bridge);
+            if (const auto *error = std::get_if<CommandError>(&removed))
+                return *error;
+            std::erase_if(next.queue, [&](const QueueEntry &entry) { return entry.id == *editing->bridge; });
+            const ChosenTransition chosen{type, quantizeDouble(wanted->beats), editing->from};
+            std::ranges::find(next.queue, song, &QueueEntry::id)->chosenTransition = chosen;
+            auto edits = std::get<std::vector<Command>>(removed);
+            edits.push_back(SetChosenTransitionCommand{song, chosen});
+            if (auto error = edit("Mudar a transição", edits, next, when,
+                                  "Não foi possível mudar a transição agora. Tente de novo."))
+                return error;
+            stopReading();
+            editing.reset();
+            return {};
+        }
         if (!isInMix(*wanted, outlook(), *place, editor.transition))
         {
             const ChosenTransition chosen{type, quantizeDouble(wanted->beats), editing->from};
@@ -2508,11 +2637,13 @@ struct Room::Impl
         if (mashups.isStopping() && !nextMashup)
         {
             nextMashup = std::move(recipe);
+            editing.reset();
             return {};
         }
         LastMashup started{generateId(), recipe.voice.name, recipe.base.name, Mashup{}};
         if (auto error = mashups.make(std::move(recipe)))
             return error;
+        editing.reset();
         latestMashup = std::move(started);
         latestMashupEntry.clear();
         forgetMashupNotices();
@@ -3213,6 +3344,12 @@ struct Room::Impl
                 playback.endSample = leaving.end;
                 playback.sound = soundOf(leaving, mix);
             }
+            if (!playback.mix)
+            {
+                const auto &queue = project().queue;
+                if (const auto at = std::ranges::find(queue, playback.song.id, &QueueEntry::id); at != queue.end())
+                    playback.bridge = bridgeAt(queue, std::size_t(at - queue.begin()));
+            }
             const auto hidden = hiddenEntries(project().queue, untouchable);
             const auto full = whyFull(project().queue, untouchable);
             for (std::size_t i = 0; i < played; ++i)
@@ -3220,6 +3357,7 @@ struct Room::Impl
                     now.played.push_back({describe(mix.songs[i]), full});
         }
         const auto leaving = cannotLeave(when);
+        const auto &fullQueue = project().queue;
         for (const auto &entry : upcoming(when))
         {
             QueuedSong queued;
@@ -3235,6 +3373,8 @@ struct Room::Impl
             if (queued.ready && !queued.transition)
                 queued.transitionBlocked = whyNoTransition(entry.id, when);
             queued.replaces = entry.replacesEntryId;
+            if (const auto at = std::ranges::find(fullQueue, entry.id, &QueueEntry::id); at != fullQueue.end())
+                queued.bridge = bridgeAt(fullQueue, std::size_t(at - fullQueue.begin()));
             now.queue.push_back(std::move(queued));
         }
         now.suggestionsOn = suggestions.areOn();

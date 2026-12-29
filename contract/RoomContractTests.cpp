@@ -1344,4 +1344,67 @@ TEST_CASE("A save that nobody can do is refused, and one that ends after the ses
         project.done({});
     }
 }
+
+TEST_CASE("The page knows when a mashup bridges two neighbouring songs or plays between them", "[room][bridge]")
+{
+    FakeRoom room;
+    Session session(&room);
+    const auto read = [&] {
+        auto now = parse(encodeRoom(session.services));
+        validate(now, definitions()["RoomStatus"]);
+        return now;
+    };
+    room.current.queue = {
+        {{"s1", "Maré", {}, 237, {}}, true},
+        {{"m1", "Voz de Maré com a base de Lume", {}, 20, {}}, true},
+        {{"s2", "Lume", {}, 252, {}}, true},
+    };
+    room.current.queue[1].bridge = room::Bridge{"Maré", "Lume"};
+    const auto queued = read();
+    CHECK_FALSE(queued["queue"].array()[0].has("bridge"));
+    REQUIRE(queued["queue"].array()[1].has("bridge"));
+    CHECK(encode(queued["queue"].array()[1]["bridge"]) == R"({"base":"Lume","voice":"Maré"})");
+    CHECK_FALSE(queued["queue"].array()[2].has("bridge"));
+    CHECK(encode(session.ask(readRoom)["room"]["queue"].array()[1]["bridge"]) == R"({"base":"Lume","voice":"Maré"})");
+
+    // When the bridge itself plays, playback carries the same bridge info.
+    room.current.playback = {
+        Transport::State::playing, {"m1", "Voz de Maré com a base de Lume", {}, 20, {}}, 0, 20 * 48000, {}};
+    room.current.playback->sound = {"mm", 0, 0, 1, {{0, 0}}, {}};
+    room.current.playback->bridge = room::Bridge{"Maré", "Lume"};
+    room.current.queue = {{{"s2", "Lume", {}, 252, {}}, true}};
+    const auto playing = read();
+    REQUIRE(playing["playback"].has("bridge"));
+    CHECK(encode(playing["playback"]["bridge"]) == R"({"base":"Lume","voice":"Maré"})");
+
+    // Once separated or not a bridge, the field is absent.
+    room.current.playback->bridge.reset();
+    CHECK_FALSE(read()["playback"].has("bridge"));
+}
+
+TEST_CASE("The open editor tells whether a mashup fits, why it does not, or which bridge is already there",
+          "[room][editor][bridge]")
+{
+    FakeRoom room;
+    Session session(&room);
+    room.current.queue = {{{"s2", "Brisa", {}, 232, {}}, true}};
+    room.current.editor = openEditor();
+    const auto read = [&] {
+        auto now = parse(encodeRoom(session.services));
+        validate(now, definitions()["RoomStatus"]);
+        return now;
+    };
+    CHECK_FALSE(read()["editor"].has("mashup"));
+
+    room.current.editor->mashup =
+        room::TransitionEditor::Mashup{"s1", std::nullopt, "Mesmo ritmo e tom.", std::nullopt};
+    CHECK(encode(read()["editor"]["mashup"]) == R"({"reason":"Mesmo ritmo e tom.","voiceId":"s1"})");
+
+    room.current.editor->mashup =
+        room::TransitionEditor::Mashup{"s1", std::nullopt, std::nullopt, "Os tons não combinam."};
+    CHECK(encode(read()["editor"]["mashup"]) == R"({"blocked":"Os tons não combinam.","voiceId":"s1"})");
+
+    room.current.editor->mashup = room::TransitionEditor::Mashup{"s1", "m1", std::nullopt, std::nullopt};
+    CHECK(encode(read()["editor"]["mashup"]) == R"({"bridgeId":"m1","voiceId":"s1"})");
+}
 } // namespace

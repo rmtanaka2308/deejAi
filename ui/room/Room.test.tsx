@@ -38,7 +38,7 @@ it.each([
 })
 
 it('writes little in the player, and tells the rest to who hears the screen', () => {
-  const { playback } = playing.state, song = 'Maré Nina Sul · 120 BPM A seguir Brisa · Lia Vale'
+  const { playback } = playing.state, song = 'Maré Nina Sul · 120 BPM A seguir Brisa · Lia Vale Transição · suave · 8 s'
   const noSound = 'Nenhuma saída de som foi encontrada. Conecte fones ou caixas de som e tente de novo.'
   const cases: [RoomState, string, string[]][] = [
     [playing.state, song + ' 02:24 04:00', ['Tocando agora']],
@@ -50,7 +50,7 @@ it('writes little in the player, and tells the rest to who hears the screen', ()
     [preparing.state, 'Preparando 2 de 4 músicas…', ['Estamos lendo os arquivos. Maré já pode tocar.']],
     // Without this one, the person could not know what to do.
     [{ ...playing.state, playback: { ...playback!, state: 'stopped', position: 0 }, blocked: { play: noSound } },
-      `Maré Nina Sul · 120 BPM ${noSound} A seguir Brisa · Lia Vale 00:00 04:00`, ['Tudo pronto para tocar']],
+      `Maré Nina Sul · 120 BPM ${noSound} A seguir Brisa · Lia Vale Transição · suave · 8 s 00:00 04:00`, ['Tudo pronto para tocar']],
   ]
   for (const [state, seen, heard] of cases) {
     const page = show(state)

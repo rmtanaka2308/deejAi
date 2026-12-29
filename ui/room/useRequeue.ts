@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent, type RefObject } from 'react'
-import { firstFree, isRefusal } from './rules'
+import { firstFree, isRefusal, visibleQueue } from './rules'
 import type { Notice, PlayedSong, QueuedSong, RoomAction } from './state'
 import { useDrag } from './useDrag'
 
@@ -48,8 +48,9 @@ export function useRequeue(list: RefObject<HTMLElement | null>, sala: Sala) {
     free: ({ id }) => !!latest.current.played?.some(s => s.id === id && !s.blocked) && !waiting.current.has(id),
     open({ id }, place, late) {
       const { queue, spot } = latest.current
+      const visible = visibleQueue(queue)
       const can = place !== undefined && place >= firstFree(queue, id)
-      const next = !can ? undefined : { songId: id, place: queue.length ? place : end }
+      const next = !can ? undefined : { songId: id, place: visible.length ? place : end }
       if (next?.place !== spot?.place) change(next)
       return can || (late || place !== undefined ? 'Aqui a música já está tocando ou vai começar. Solte mais abaixo.'
         : 'Solte na fila, acima da linha.')
@@ -58,7 +59,9 @@ export function useRequeue(list: RefObject<HTMLElement | null>, sala: Sala) {
       const { spot, queue, current } = latest.current
       if (key === 'Enter' && spot) {
         change({ ...spot, sent: true })
-        return ask(spot.songId, spot.place === end ? undefined : queue[spot.place - 1]?.id ?? current)
+        const visible = visibleQueue(queue)
+        const first = queue[0]?.bridge && queue[0].blocked ? queue[0].id : current
+        return ask(spot.songId, spot.place === end ? undefined : visible[spot.place - 1]?.id ?? first)
       }
       change()
       // The press took it, because a card has no focus of its own.
@@ -94,11 +97,12 @@ export function useRequeue(list: RefObject<HTMLElement | null>, sala: Sala) {
         continue
       }
       waiting.current.delete(id)
-      const place = known.findIndex(({ replacesId }) => replacesId === id)
-      const row = place < 0 ? undefined : list.current!.querySelector<HTMLElement>(`[data-song="${CSS.escape(known[place].id)}"]`)
+      const visible = visibleQueue(known)
+      const place = visible.findIndex(({ replacesId }) => replacesId === id)
+      const row = place < 0 ? undefined : list.current!.querySelector<HTMLElement>(`[data-song="${CSS.escape(visible[place].id)}"]`)
       ;(row ?? list.current!.closest('section')!.querySelector<HTMLElement>('h2'))?.focus({ preventScroll: true })
       row?.scrollIntoView({ block: 'nearest' })
-      say(`Coloquei ${name} na fila de novo${row ? `, na posição ${place + 1} de ${known.length}` : ''}.`)
+      say(`Coloquei ${name} na fila de novo${row ? `, na posição ${place + 1} de ${visible.length}` : ''}.`)
     }
   }, [known, played, notices])
 
@@ -115,6 +119,6 @@ export function useRequeue(list: RefObject<HTMLElement | null>, sala: Sala) {
   const open = spot && played?.some(({ id }) => id === spot.songId) ? spot : undefined
   return {
     ...handlers, held: drag.held, float: drag.float,
-    space: open && { index: Math.min(open.place, sala.queue.length), end: open.place === end, height: drag.held?.height },
+    space: open && { index: Math.min(open.place, visibleQueue(sala.queue).length), end: open.place === end, height: drag.held?.height },
   }
 }

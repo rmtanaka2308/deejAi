@@ -36,6 +36,14 @@ struct ShownTransition
     bool operator==(const ShownTransition &) const = default;
 };
 
+// A mashup while it joins its two neighboring songs in the queue, or plays between them (#554).
+struct Bridge
+{
+    // Names of the two songs that it joins.
+    std::string voice, base;
+    bool operator==(const Bridge &) const = default;
+};
+
 struct QueuedSong
 {
     Song song;
@@ -52,6 +60,8 @@ struct QueuedSong
     std::optional<std::string> transitionBlocked{};
     // The one of State::played that went back to the queue as this one (ADR 0014).
     std::optional<Id> replaces{};
+    // Present while this song is a mashup joining the song right before it to the one right after it.
+    std::optional<Bridge> bridge{};
     bool operator==(const QueuedSong &) const = default;
 };
 
@@ -117,6 +127,8 @@ struct Playback
     std::int64_t changeSample = 0;
     // Of `song`.
     SongSound sound{};
+    // Present while `song` is a mashup joining the song before it to the next one.
+    std::optional<Bridge> bridge{};
     bool operator==(const Playback &) const = default;
 };
 
@@ -179,6 +191,17 @@ struct TransitionEditor
         std::string reason;
         bool operator==(const Suggestion &) const = default;
     };
+    // Whether a mashup can join these two songs, or already does (#554).
+    struct Mashup
+    {
+        // Id of the song that gives the voice, for makeMashup().
+        Id voice;
+        // Id of the mashup that already joins them. Absent when there is none.
+        std::optional<Id> bridge{};
+        // Why they fit, or why a mashup cannot join them now.
+        std::optional<std::string> reason{}, blocked{};
+        bool operator==(const Mashup &) const = default;
+    };
     // Of this opening, and so of these two songs. It stays the same when what fits between them changes.
     Id id;
     // The one that enters.
@@ -191,6 +214,8 @@ struct TransitionEditor
     std::map<TransitionType, Choice> choices;
     // Absent when it would be the same as `transition`, when dismissed, or when suggestions are off.
     std::optional<Suggestion> suggestion{};
+    // Absent when the Sala makes no mashups.
+    std::optional<Mashup> mashup{};
     bool operator==(const TransitionEditor &) const = default;
 };
 

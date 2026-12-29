@@ -188,6 +188,69 @@ export const scenes = {
       notices: [{ id: 'mashup', tone: 'error', text: 'Não foi possível separar as músicas.', actions: ['retry', 'dismiss'] }],
     },
   },
+  bridged: {
+    title: 'Mashup · ligação na fila',
+    state: {
+      ...calm,
+      queue: [
+        queued(brisa),
+        { id: 'm1', name: 'Voz de Brisa com a base de Lume', seconds: 20, ready: true,
+          transitionBlocked: 'O mashup liga as duas músicas sem troca.', bridge: { voice: 'Brisa', base: 'Lume' } },
+        { ...queued(lume), transition: undefined, transitionBlocked: 'O mashup liga as duas músicas sem troca.' },
+        queued(pulso),
+      ],
+    },
+  },
+  bridgeNext: {
+    title: 'Mashup · ligação em A seguir',
+    state: {
+      ...calm,
+      queue: [
+        { id: 'm0', name: 'Voz de Maré com a base de Brisa', seconds: 20, ready: true,
+          transitionBlocked: 'O mashup liga as duas músicas sem troca.', bridge: { voice: 'Maré', base: 'Brisa' } },
+        { ...queued(brisa), transition: undefined, transitionBlocked: 'O mashup liga as duas músicas sem troca.' },
+        queued(lume),
+        queued(pulso),
+      ],
+    },
+  },
+  bridgePlaying: {
+    title: 'Mashup · ponte tocando',
+    state: {
+      ...calm,
+      playback: {
+        state: 'playing',
+        song: { id: 'm0', name: 'Voz de Maré com a base de Brisa', seconds: 20 },
+        position: 8,
+        bridge: { voice: 'Maré', base: 'Brisa' },
+      },
+      queue: [
+        { ...queued(brisa), transition: undefined, transitionBlocked: 'O mashup liga as duas músicas sem troca.' },
+        queued(lume),
+        queued(pulso),
+      ],
+    },
+  },
+  editingMashup: {
+    title: 'Mudar transição · com Mashup',
+    state: {
+      ...editing,
+      editor: { ...editing.editor, suggestion: undefined, mashup: { voiceId: 'mare', reason: 'Mesmo ritmo e tom.' } },
+    },
+  },
+  editingBridge: {
+    title: 'Mudar transição · voltar de um Mashup',
+    state: {
+      ...calm,
+      queue: [
+        { id: 'm0', name: 'Voz de Maré com a base de Brisa', seconds: 20, ready: true,
+          transitionBlocked: 'O mashup liga as duas músicas sem troca.', bridge: { voice: 'Maré', base: 'Brisa' } },
+        { ...queued(brisa), transition: undefined, transitionBlocked: 'O mashup liga as duas músicas sem troca.' },
+        queued(lume),
+      ],
+      editor: { ...editing.editor, suggestion: undefined, mashup: { voiceId: 'mare', bridgeId: 'm0' } },
+    },
+  },
   shuffled: { title: 'Aleatório ligado', state: { ...calm, automaticOrder: undefined, shuffle: true } },
   suggestionsOff: { title: 'Sugestões desligadas', state: { ...calm, suggestionsOn: false } },
   editing: { title: 'Mudar transição', state: editing },

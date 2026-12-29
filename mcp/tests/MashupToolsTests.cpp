@@ -626,8 +626,18 @@ TEST_CASE("Around a mashup that joins two songs nobody can choose a transition, 
         CHECK_FALSE(onScreen[i].transition);
         CHECK(onScreen[i].transitionBlocked == goesOn);
         const auto error = desk.room->editTransition(song);
-        REQUIRE(error);
-        CHECK(error->message == goesOn);
+        if (i == 0)
+        {
+            REQUIRE(error);
+            CHECK(error->message == goesOn);
+        }
+        else
+        {
+            // Editing the song after a bridge opens the pair's editor so the person can return to a common transition
+            // (#554).
+            CHECK_FALSE(error);
+            desk.room->cancelTransition();
+        }
         CHECK(next[i]["id"].str() == song);
         CHECK_FALSE(next[i].has("transition"));
         const auto refusal = ai.refusal("set_transition", {{"songId", song}, {"type", "cut"}});
