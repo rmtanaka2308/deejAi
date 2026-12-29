@@ -667,3 +667,273 @@ TEST_CASE("Without a connected AI, out of quota, or on error, auto mode reports 
         CHECK(talk.agent.texts.size() == 1);
     }
 }
+
+TEST_CASE("Manual chat request absorbs only its own edits and keeps pending or newly added songs for auto mode",
+          "[auto_mode][review]")
+{
+    AutoTalk talk({{"Maré", {}}, {"Lume", kFast}, {"Vento", kBaseNear}, {"Brisa", kFastNear}});
+    REQUIRE_FALSE(talk.enableAutoMode());
+    REQUIRE(talk.agent.texts.size() == 1);
+    talk.acceptLatestPrompt();
+    talk.use("move_in_queue", {{"songId", talk.desk.id("Vento")}, {"afterId", talk.desk.id("Maré")}});
+    talk.answer();
+
+    // Person adds Onda, auto round starts, then a manual request preempts it and removes Brisa.
+    talk.desk.add("Onda", kBaseNear);
+    talk.advance(20s);
+    REQUIRE(talk.agent.texts.size() == 2);
+    talk.acceptLatestPrompt();
+
+    REQUIRE_FALSE(talk.client.send({chat::Words{"Tira Brisa da fila"}}));
+    talk.client.agentSaid(agent::TurnCompleted{"", true});
+    talk.advance(200ms);
+    REQUIRE(talk.agent.texts.size() == 3);
+    talk.acceptLatestPrompt();
+    CHECK_FALSE(talk.lastTurn().automatic);
+    talk.use("remove_from_queue", {{"songId", talk.desk.id("Brisa")}});
+    // Meanwhile, person also adds Céu during the manual request.
+    talk.desk.add("Céu", kMid);
+    talk.answer("Tirei Brisa.");
+    CHECK(talk.lastTurn().state == State::Done);
+
+    // Onda (from the interrupted auto round) and Céu (added during the manual request) must still trigger auto mode.
+    talk.advance(20s);
+    REQUIRE(talk.agent.texts.size() == 4);
+    talk.acceptLatestPrompt();
+    CHECK(talk.lastTurn().automatic);
+    talk.answer("Ajustei Onda e Céu.");
+
+    // A manual request that only removes a song (with no other pending songs) does not trigger an auto round.
+    REQUIRE_FALSE(talk.client.send({chat::Words{"Tira Céu"}}));
+    talk.agent.settle();
+    REQUIRE(talk.agent.texts.size() == 5);
+    talk.acceptLatestPrompt();
+    talk.use("remove_from_queue", {{"songId", talk.desk.id("Céu")}});
+    talk.answer("Tirei Céu.");
+    talk.advance(60s);
+    CHECK(talk.agent.texts.size() == 5);
+}
+
+TEST_CASE("Dragging one song across AI-moved songs locks only the dragged song", "[auto_mode][review]")
+{
+    AutoTalk talk({{"Maré", {}}, {"Lume", kFast}, {"Vento", kBaseNear}, {"Brisa", kFastNear}, {"Onda", kMid}});
+    REQUIRE_FALSE(talk.enableAutoMode());
+    REQUIRE(talk.agent.texts.size() == 1);
+    talk.acceptLatestPrompt();
+    // AI moves Vento and Brisa so both are AI-owned.
+    talk.use("move_in_queue", {{"songId", talk.desk.id("Vento")}, {"afterId", talk.desk.id("Maré")}});
+    talk.use("move_in_queue", {{"songId", talk.desk.id("Brisa")}, {"afterId", talk.desk.id("Lume")}});
+    talk.answer();
+    REQUIRE(talk.desk.names() == mashup::Names{"Maré", "Vento", "Lume", "Brisa", "Onda"});
+
+    // Person drags Onda from the end to right after Maré, shifting Vento, Lume and Brisa down by one slot.
+    REQUIRE_FALSE(talk.desk.room->move(talk.desk.id("Onda"), talk.desk.id("Maré")));
+    talk.desk.turns();
+    REQUIRE(talk.desk.names() == mashup::Names{"Maré", "Onda", "Vento", "Lume", "Brisa"});
+
+    // Next round: Onda is locked as person-moved, but Vento and Brisa stay AI-owned and movable.
+    talk.desk.add("Céu", kFastNear);
+    talk.advance(20s);
+    REQUIRE(talk.agent.texts.size() == 2);
+    talk.acceptLatestPrompt();
+    CHECK(talk.runTool("move_in_queue", {{"songId", talk.desk.id("Onda")}, {"afterId", talk.desk.id("Brisa")}})
+              .isError);
+    CHECK_FALSE(talk.runTool("move_in_queue", {{"songId", talk.desk.id("Vento")}, {"afterId", talk.desk.id("Céu")}})
+                    .isError);
+    CHECK_FALSE(talk.runTool("move_in_queue", {{"songId", talk.desk.id("Brisa")}, {"afterId", talk.desk.id("Lume")}})
+                    .isError);
+    talk.answer();
+}
+
+TEST_CASE("Rejected draft replaces misleading AI text and keeps valid neighbor mashups on fluency rejection",
+          "[auto_mode][review]")
+{
+    SECTION("Hard rejection replaces AI text so it does not claim changes that did not happen")
+    {
+        AutoTalk talk(
+            {{"Maré", {}}, {"Lume", kFast}, {"Brisa", {}}, {"Vento", {}}, {"Onda", kBaseNear}, {"Céu", kFastNear}});
+        REQUIRE_FALSE(talk.desk.room->move(talk.desk.id("Vento"), talk.desk.id("Lume")));
+        talk.desk.turns();
+        REQUIRE_FALSE(talk.enableAutoMode());
+        REQUIRE(talk.agent.texts.size() == 1);
+        talk.acceptLatestPrompt();
+
+        talk.runTool("move_in_queue", {{"songId", talk.desk.id("Onda")}, {"afterId", talk.desk.id("Maré")}});
+        talk.answer("Coloquei Onda logo depois de Maré.");
+
+        const auto round = talk.lastTurn();
+        CHECK(round.state == State::Done);
+        CHECK(round.changes.empty());
+        CHECK(round.answer.find("Coloquei Onda") == std::string::npos);
+        CHECK(round.answer.find("como estava") != std::string::npos);
+    }
+
+    SECTION("Fluency rejection keeps requested mashups whose songs are already neighbors in the current queue")
+    {
+        AutoTalk talk({{"Maré", {}}, {"Lume", kBaseNear}, {"Vento", kFast}, {"Brisa", kFastNear}});
+        const auto before = talk.desk.names();
+        talk.desk.holdSeparating = true;
+        REQUIRE_FALSE(talk.enableAutoMode());
+        REQUIRE(talk.agent.texts.size() == 1);
+        talk.acceptLatestPrompt();
+
+        // Worse-fluency reorder plus a valid mashup between Maré and Lume (already neighbors in `origin`).
+        talk.use("make_mashup", {{"voiceId", talk.desk.id("Maré")}, {"baseId", talk.desk.id("Lume")}});
+        talk.runTool("move_in_queue", {{"songId", talk.desk.id("Vento")}, {"afterId", talk.desk.id("Lume")}});
+        talk.runTool("move_in_queue", {{"songId", talk.desk.id("Brisa")}, {"afterId", talk.desk.id("Maré")}});
+        talk.answer("Troquei a ordem toda e pedi um mashup.");
+
+        const auto round = talk.lastTurn();
+        CHECK(round.state == State::Done);
+        CHECK(talk.desk.names() == before);
+        CHECK(round.answer.find("Troquei a ordem toda") == std::string::npos);
+        CHECK_FALSE(round.changes.empty());
+        CHECK(talk.desk.waitStep(Step::Separating).voice == "Maré");
+        talk.desk.holdSeparating = false;
+        CHECK(talk.desk.waitEnd().text == "Mashup adicionado entre “Maré” e “Lume”.");
+    }
+}
+
+TEST_CASE("Automatic mashups wait while the mashup picker or transition editor is open", "[auto_mode][review]")
+{
+    AutoTalk talk({{"Maré", {}}, {"Lume", {}}, {"Vento", {}}, {"Brisa", {}}});
+    talk.desk.holdSeparating = true;
+    REQUIRE_FALSE(talk.enableAutoMode());
+    REQUIRE(talk.agent.texts.size() == 1);
+    talk.acceptLatestPrompt();
+    talk.use("make_mashup", {{"voiceId", talk.desk.id("Maré")}, {"baseId", talk.desk.id("Lume")}});
+    talk.use("make_mashup", {{"voiceId", talk.desk.id("Vento")}, {"baseId", talk.desk.id("Brisa")}});
+    talk.answer();
+
+    // First mashup finishes.
+    CHECK(talk.desk.waitStep(Step::Separating).voice == "Maré");
+    talk.desk.holdSeparating = false;
+    CHECK(talk.desk.waitEnd().text == "Mashup adicionado entre “Maré” e “Lume”.");
+
+    // Person opens the mashup picker before the second automatic mashup starts: auto mode must wait.
+    talk.desk.holdSeparating = true;
+    talk.desk.room->chooseMashup();
+    talk.desk.turns();
+    REQUIRE(talk.desk.room->state().mashup);
+    REQUIRE(talk.desk.room->state().mashup->step == Step::Choosing);
+    talk.advance(5s);
+    REQUIRE(talk.desk.room->state().mashup);
+    CHECK(talk.desk.room->state().mashup->step == Step::Choosing);
+
+    // Person closes mashup picker and opens the transition editor: auto mode must still wait.
+    talk.desk.room->cancelMashup();
+    REQUIRE_FALSE(talk.desk.room->editTransition(talk.desk.id("Brisa")));
+    talk.desk.turns();
+    REQUIRE(talk.desk.room->state().editor.has_value());
+    talk.advance(5s);
+    CHECK(talk.desk.room->state().editor.has_value());
+    CHECK_FALSE(talk.desk.room->state().mashup.has_value());
+
+    // Once the transition editor closes, the queued mashup starts cleanly.
+    talk.desk.room->cancelTransition();
+    talk.advance(500ms);
+    CHECK(talk.desk.waitStep(Step::Separating).voice == "Vento");
+    talk.desk.holdSeparating = false;
+    CHECK(talk.desk.waitEnd().text == "Mashup adicionado entre “Vento” e “Brisa”.");
+}
+
+TEST_CASE("Auto mode stays on during agent checks, new conversation, and switching to a ready agent",
+          "[auto_mode][review]")
+{
+    AutoTalk talk({{"Maré", {}}, {"Lume", kFast}, {"Vento", kBaseNear}});
+    REQUIRE_FALSE(talk.enableAutoMode());
+    REQUIRE(talk.agent.texts.size() == 1);
+    talk.acceptLatestPrompt();
+    talk.answer();
+
+    // Re-checking agents must not turn auto mode off while verification is pending.
+    talk.client.checkAgents();
+    talk.advance(1s);
+    CHECK(talk.client.state().autoMode.on);
+    CHECK_FALSE(talk.client.state().autoMode.problem.has_value());
+    talk.agent.settle();
+    CHECK(talk.client.state().autoMode.on);
+
+    // Starting a new conversation keeps auto mode on and resumes on the next trigger.
+    talk.client.newConversation();
+    CHECK(talk.client.state().autoMode.on);
+    talk.desk.add("Brisa", kFastNear);
+    talk.advance(20s);
+    REQUIRE(talk.agent.texts.size() == 2);
+    talk.acceptLatestPrompt();
+    talk.answer();
+
+    // Switching to another ready agent keeps auto mode on and runs future rounds on the new agent.
+    REQUIRE_FALSE(talk.client.chooseAgent(chat::Agent::Codex));
+    CHECK(talk.client.state().autoMode.on);
+    talk.desk.add("Onda", kMid);
+    talk.advance(20s);
+    REQUIRE(talk.agent.texts.size() == 3);
+    CHECK(talk.agent.readers.back() == agent::AgentKind::Codex);
+    talk.acceptLatestPrompt();
+    talk.answer();
+}
+
+TEST_CASE("Destroying Chat without detach removes its CommandBus observer cleanly", "[auto_mode][review]")
+{
+    mashup::Desk desk;
+    desk.add("Maré");
+    desk.add("Lume");
+    DraftSession drafts{
+        desk.bus, [&](const auto &commands, const auto &after) { return desk.room->assemble(commands, after); },
+        [&](const auto &commands, const auto &now) { return room::refit(commands, now, desk.room->held()); }};
+    mcp::RoomTools tools{
+        {drafts, *desk.room, desk.analyses, [] { return StemModelStatus{.state = StemModelStatus::State::Ready}; }}};
+    chat::test::Agent agent;
+    std::chrono::steady_clock::time_point now{};
+    int clockReads = 0;
+
+    {
+        auto client = std::make_unique<chat::Chat>(
+            [&] {
+                ++clockReads;
+                return now;
+            },
+            chat::Preferences{chat::Agent::Claude}, [](const chat::Preferences &) {});
+        agent.onEvent([&](const agent::Event &event) { client->agentSaid(event); });
+        client->attach({drafts, tools, *desk.room, agent, [] {}, [] {}}, desk.bus, desk.clock,
+                       {"http://127.0.0.1:1111/mcp", "first"});
+        agent.settle();
+        REQUIRE_FALSE(client->setAutoMode(true));
+        agent.settle();
+        // Intentionally destroy `client` without calling detach().
+        agent.onEvent([](const agent::Event &) {});
+    }
+
+    const int readsAfterDestroy = clockReads;
+    REQUIRE(desk.bus.execute(AddToQueueCommand{generateId(), "Nova.wav"}).ok);
+    CHECK(clockReads == readsAfterDestroy);
+}
+
+TEST_CASE("With shuffle enabled, auto mode keeps queue order and still adjusts transitions and neighbor mashups",
+          "[auto_mode][review]")
+{
+    AutoTalk talk({{"Maré", {}}, {"Lume", {}}, {"Vento", {}}, {"Brisa", {}}});
+    REQUIRE_FALSE(talk.desk.room->setShuffle(true));
+    talk.desk.turns();
+    const auto shuffledOrder = talk.desk.names();
+    const auto queue = talk.desk.bus.snapshot().queue;
+    REQUIRE(queue.size() == 4);
+
+    REQUIRE_FALSE(talk.enableAutoMode());
+    REQUIRE(talk.agent.texts.size() == 1);
+    talk.acceptLatestPrompt();
+
+    // Order changes are refused while shuffle is on.
+    CHECK(talk.runTool("move_in_queue", {{"songId", queue[3].id}, {"afterId", queue[0].id}}).isError);
+    // Transitions and neighbor mashups still work.
+    talk.use("set_transition", {{"songId", queue[1].id}, {"type", "cut"}});
+    talk.use("make_mashup", {{"voiceId", queue[2].id}, {"baseId", queue[3].id}});
+    talk.answer();
+
+    CHECK(talk.lastTurn().state == State::Done);
+    CHECK(talk.desk.names() == shuffledOrder);
+    REQUIRE(talk.desk.bus.snapshot().queue[1].chosenTransition);
+    CHECK(talk.desk.bus.snapshot().queue[1].chosenTransition->type == TransitionType::Cut);
+    CHECK(talk.desk.waitEnd().text.find("Mashup adicionado entre") != std::string::npos);
+}
