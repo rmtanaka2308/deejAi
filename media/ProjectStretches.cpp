@@ -38,6 +38,9 @@ JobError jobError(StretchErrorCode code)
     case StretchErrorCode::InvalidArgument:
     case StretchErrorCode::RatioOutOfRange:
     case StretchErrorCode::PitchOutOfRange:
+    case StretchErrorCode::StemsMissing:
+    case StretchErrorCode::StemsUnreadable:
+    case StretchErrorCode::NoMemory:
     case StretchErrorCode::InternalError:
         break;
     }

@@ -22,6 +22,7 @@ add_library(deejai_media STATIC
     Sha256.cpp
     SeparatorProgram.cpp
     StemCache.cpp
+    StemMix.cpp
     StemModel.cpp
     StretchCache.cpp
     TimeStretch.cpp
@@ -69,6 +70,7 @@ if(BUILD_TESTING)
         tests/MediaRobustnessTests.cpp
         tests/ReadyStemsTests.cpp
         tests/SeparatorProgramTests.cpp
+        tests/StemMixTests.cpp
         tests/StemTests.cpp
         tests/StretchCacheTests.cpp
         tests/StretchJobTests.cpp
@@ -116,6 +118,7 @@ if(BUILD_TESTING)
     add_test(NAME media.stretch COMMAND media_tests "[stretch]")
     add_test(NAME media.stretchPitch COMMAND media_tests "[stretchPitch]")
     add_test(NAME media.stretchCache COMMAND media_tests "[stretchCache]")
+    add_test(NAME media.stemMix COMMAND media_tests "[stemMix]")
     add_test(NAME media.stretchJobs COMMAND media_tests "[stretchJobs]")
     add_dependencies(media_tests false_separator)
     add_test(NAME media.separatorProgram COMMAND media_tests "[separatorProgram]")

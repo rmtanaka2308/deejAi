@@ -148,6 +148,8 @@ bool WavReader::nextBlock(std::span<const float> &block, std::string &errorMessa
             sample = 0;
             damaged_ = true;
         }
+    if (edit_ && !samples.empty())
+        edit_(frames_ - remaining_, samples);
     block = samples;
     remaining_ -= frames;
     return true;
