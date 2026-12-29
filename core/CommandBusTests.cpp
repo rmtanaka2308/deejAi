@@ -1245,8 +1245,7 @@ TEST_CASE("Trim, split, duplicate, speed and pitch keep stem levels intact at ev
     };
 
     Fixture f;
-    const StemLevels levels{{"drums", {{48000, 0.0}, {144000, kMinVolumeDb}}},
-                            {"vocals", {{96000, -12.0}}}};
+    const StemLevels levels{{"drums", {{48000, 0.0}, {144000, kMinVolumeDb}}}, {"vocals", {{96000, -12.0}}}};
     REQUIRE(f.bus.execute(SetClipStemLevelsCommand{f.clip1, levels}).ok);
 
     // Edits that do not change original sample coordinates or that copy/cut the clip.
@@ -1269,9 +1268,8 @@ TEST_CASE("Trim, split, duplicate, speed and pitch keep stem levels intact at ev
     {
         CHECK(clip.stemLevels == levels);
         // Sample start, midpoint and last sample of each resulting clip.
-        for (const std::int64_t sample :
-             {clip.sourceOffsetSamples, clip.sourceOffsetSamples + clip.lengthSamples / 2,
-              clip.sourceOffsetSamples + clip.lengthSamples - 1})
+        for (const std::int64_t sample : {clip.sourceOffsetSamples, clip.sourceOffsetSamples + clip.lengthSamples / 2,
+                                          clip.sourceOffsetSamples + clip.lengthSamples - 1})
         {
             CHECK(stemDbAt(clip.stemLevels, "drums", sample) == Catch::Approx(stemDbAt(levels, "drums", sample)));
             CHECK(stemDbAt(clip.stemLevels, "vocals", sample) == Catch::Approx(stemDbAt(levels, "vocals", sample)));

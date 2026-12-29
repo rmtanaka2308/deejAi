@@ -476,9 +476,8 @@ std::optional<CommandError> validateClipStemLevels(const StemLevels &levels, std
         if (!isValidStemName(stem))
             return CommandError{ErrorCode::InvalidValue, "Unknown stem name '" + stem + "'"};
         if (points.size() > kMaxStemLevelPointsPerStem)
-            return CommandError{ErrorCode::OutOfRange,
-                                "stemLevels." + stem + " exceeds maximum of " +
-                                    std::to_string(kMaxStemLevelPointsPerStem) + " points"};
+            return CommandError{ErrorCode::OutOfRange, "stemLevels." + stem + " exceeds maximum of " +
+                                                           std::to_string(kMaxStemLevelPointsPerStem) + " points"};
         const StemLevelPoint *previous = nullptr;
         for (const auto &point : points)
         {

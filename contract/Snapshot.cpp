@@ -130,9 +130,8 @@ Clip decodeClip(const Json &v, const std::string &path)
             for (std::size_t i = 0; i < list.array().size(); ++i)
             {
                 const auto &point = list.array()[i];
-                dest.push_back(
-                    {checkedSafeInt64(point["sample"], sp + "[" + std::to_string(i) + "].sample"),
-                     point["db"].number()});
+                dest.push_back({checkedSafeInt64(point["sample"], sp + "[" + std::to_string(i) + "].sample"),
+                                point["db"].number()});
             }
         }
     }

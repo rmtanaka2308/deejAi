@@ -1123,9 +1123,8 @@ TEST_CASE("The stem levels of a clip are saved only when present and invalid one
         CHECK(wire::parse(original)["formatVersion"].number() == 1);
 
         requireAccepted(session.bus(),
-                        setLevels({{"drums",
-                                    wire::Array{wire::Object{{"sample", 0}, {"db", 0}},
-                                                wire::Object{{"sample", 96000}, {"db", -120}}}},
+                        setLevels({{"drums", wire::Array{wire::Object{{"sample", 0}, {"db", 0}},
+                                                         wire::Object{{"sample", 96000}, {"db", -120}}}},
                                    {"vocals", wire::Array{wire::Object{{"sample", 48000}, {"db", -6.5}}}}}));
         saved = session.bus().snapshot();
         REQUIRE(session.saveProject().ok);
