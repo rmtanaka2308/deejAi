@@ -62,7 +62,10 @@ class RoomTools
     // From now on the tools act on this request of the DraftSession. What another one left to do is forgotten.
     void begin(const Id &request, Restrictions restrictions);
     // Not a default argument: GCC and Clang reject one that needs the default values of a nested struct.
-    void begin(const Id &request) { begin(request, Restrictions{}); }
+    void begin(const Id &request)
+    {
+        begin(request, Restrictions{});
+    }
     struct Ending
     {
         // In the words of pending(): what happened, in order, and what could not, for the reason in `error`.
