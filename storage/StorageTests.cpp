@@ -1099,6 +1099,116 @@ TEST_CASE("The pitch of a clip is saved only when it changes the sound", "[stora
     }
 }
 
+TEST_CASE("The stem levels of a clip are saved only when present and invalid ones are refused", "[storage]")
+{
+    TempDir temp;
+    const auto dir = temp.path / "stem-levels";
+    const auto path = dir / utf8ToPath(kProjectFileName);
+    const auto track = generateId(), media = generateId(), clip = generateId();
+    const auto setLevels = [&](wire::Object levels) {
+        return wire::Object{{"kind", "set_clip_stem_levels"}, {"clipId", clip}, {"stemLevels", std::move(levels)}};
+    };
+    std::string original, changed;
+    ProjectSnapshot saved;
+    {
+        ProjectSession session;
+        REQUIRE(session.createProject(dir, {generateId(), "Stems", 48000, 120.0, {4, 4}}).ok);
+        REQUIRE(session.bus().execute(AddTrackCommand{track, "A"}).ok);
+        REQUIRE(session.bus().execute(ImportMediaCommand{media, "media/a.wav", "sha256:a", 480000}).ok);
+        REQUIRE(session.bus().execute(CreateClipCommand{clip, track, media, 4, 1000, 96000, 0, 0}).ok);
+        REQUIRE(session.saveProject().ok);
+        // A project saved before stemLevels existed.
+        original = readRawFile(path);
+        REQUIRE(original.find("stemLevels") == std::string::npos);
+        CHECK(wire::parse(original)["formatVersion"].number() == 1);
+
+        requireAccepted(session.bus(),
+                        setLevels({{"drums",
+                                    wire::Array{wire::Object{{"sample", 0}, {"db", 0}},
+                                                wire::Object{{"sample", 96000}, {"db", -120}}}},
+                                   {"vocals", wire::Array{wire::Object{{"sample", 48000}, {"db", -6.5}}}}}));
+        saved = session.bus().snapshot();
+        REQUIRE(session.saveProject().ok);
+        changed = readRawFile(path);
+        CHECK(changed.find("\"stemLevels\"") != std::string::npos);
+    }
+    {
+        ProjectSession reopened;
+        REQUIRE(reopened.openProject(dir).ok);
+        CHECK(reopened.bus().snapshot() == saved);
+        REQUIRE(reopened.saveProject().ok);
+        CHECK(readRawFile(path) == changed);
+        // Clearing stemLevels writes the exact original project bytes again.
+        requireAccepted(reopened.bus(), setLevels({}));
+        REQUIRE(reopened.saveProject().ok);
+        CHECK(readRawFile(path) == original);
+    }
+
+    const auto withStemLevels = [&](wire::Json levels) {
+        auto root = wire::parse(changed).object();
+        auto tracks = root["tracks"].array();
+        auto t = tracks.at(0).object();
+        auto clips = t["clips"].array();
+        auto c = clips.at(0).object();
+        c["stemLevels"] = std::move(levels);
+        clips[0] = std::move(c);
+        t["clips"] = std::move(clips);
+        tracks[0] = std::move(t);
+        root["tracks"] = std::move(tracks);
+        return wire::encodePretty(root, 2);
+    };
+
+    // Schema violations are rejected with the exact field path.
+    const auto refuseSchema = [&](wire::Json levels, StorageErrorCode code, const std::string &expectedPath) {
+        const auto result = deserializeProject(withStemLevels(std::move(levels)));
+        REQUIRE_FALSE(result.ok);
+        CHECK(result.error->code == code);
+        CHECK(result.error->path == expectedPath);
+    };
+    refuseSchema(wire::Object{{"guitar", wire::Array{wire::Object{{"sample", 0}, {"db", -6}}}}},
+                 StorageErrorCode::UnknownField, "tracks[0].clips[0].stemLevels.guitar");
+    refuseSchema(wire::Object{{"drums", wire::Array{wire::Object{{"sample", -1}, {"db", 0}}}}},
+                 StorageErrorCode::SchemaViolation, "tracks[0].clips[0].stemLevels.drums[0].sample");
+    refuseSchema(wire::Object{{"drums", wire::Array{wire::Object{{"sample", 1.5}, {"db", 0}}}}},
+                 StorageErrorCode::SchemaViolation, "tracks[0].clips[0].stemLevels.drums[0].sample");
+    refuseSchema(wire::Object{{"drums", wire::Array{wire::Object{{"sample", 0}, {"db", -121}}}}},
+                 StorageErrorCode::SchemaViolation, "tracks[0].clips[0].stemLevels.drums[0].db");
+    refuseSchema(wire::Object{{"drums", wire::Array{wire::Object{{"sample", 0}, {"db", 13}}}}},
+                 StorageErrorCode::SchemaViolation, "tracks[0].clips[0].stemLevels.drums[0].db");
+
+    // Semantic violations are refused when opening the project.
+    ProjectSession checker;
+    REQUIRE(checker.openProject(dir).ok);
+    const auto refuseModel = [&](wire::Json levels, const std::string &expectedPath) {
+        writeRawFile(path, withStemLevels(std::move(levels)));
+        const auto result = checker.openProject(dir);
+        REQUIRE_FALSE(result.ok);
+        INFO(result.error->path + ": " + result.error->message);
+        CHECK(result.error->code == StorageErrorCode::ModelValidationFailed);
+        CHECK(result.error->path == expectedPath);
+    };
+    refuseModel(wire::Object{{"drums", wire::Array{wire::Object{{"sample", 480001}, {"db", 0}}}}},
+                "tracks[0].clips[0].stemLevels.drums[0].sample");
+    refuseModel(wire::Object{{"drums", wire::Array{wire::Object{{"sample", 2000}, {"db", -6}},
+                                                   wire::Object{{"sample", 1000}, {"db", 0}}}}},
+                "tracks[0].clips[0].stemLevels.drums[1].sample");
+    refuseModel(wire::Object{{"drums", wire::Array{wire::Object{{"sample", 1000}, {"db", 0}},
+                                                   wire::Object{{"sample", 1000}, {"db", -6}}}}},
+                "tracks[0].clips[0].stemLevels.drums[1].sample");
+
+    // Non-finite dB and sample above 2^53 - 1 are refused before writing JSON.
+    auto badDb = saved, badSample = saved;
+    badDb.tracks[0].clips[0].stemLevels["drums"][0].db = -std::numeric_limits<double>::infinity();
+    badSample.tracks[0].clips[0].stemLevels["drums"][0].sample = std::int64_t{1} << 53;
+    for (const auto &broken : {badDb, badSample})
+    {
+        const auto unwritten = serializeProject(broken);
+        REQUIRE_FALSE(unwritten.ok);
+        CHECK(unwritten.error->code == StorageErrorCode::UnrepresentableValue);
+        CHECK(unwritten.error->path == "tracks[0].clips[0].stemLevels.drums");
+    }
+}
+
 // The test above already opens and saves a media without this field.
 TEST_CASE("What a mashup was made from survives saving and reopening, and a broken recipe is refused", "[storage]")
 {

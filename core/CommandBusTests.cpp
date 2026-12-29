@@ -1147,6 +1147,138 @@ TEST_CASE("Clip pitches out of range change nothing, and a valid one is a step t
     requireUndoRedoRoundTrip(f.bus, before, f.bus.snapshot());
 }
 
+TEST_CASE("Clip stem levels validate, ignore no-ops, and undo and redo", "[command_bus]")
+{
+    Fixture f;
+    const auto before = f.bus.snapshot();
+    const auto startRevision = f.bus.revision();
+    constexpr std::int64_t kMediaDuration = 480000;
+
+    // Invalid clip ids and missing clip.
+    CHECK(f.bus.execute(SetClipStemLevelsCommand{"clip", {{"drums", {{0, -6.0}}}}}).error->code ==
+          ErrorCode::InvalidId);
+    CHECK(f.bus.execute(SetClipStemLevelsCommand{generateId(), {{"drums", {{0, -6.0}}}}}).error->code ==
+          ErrorCode::NotFound);
+
+    const auto checkRejected = [&](const StemLevels &levels, ErrorCode expected) {
+        CHECK(f.bus.execute(SetClipStemLevelsCommand{f.clip1, levels}).error->code == expected);
+        auto broken = before;
+        broken.tracks[0].clips[0].stemLevels = levels;
+        CHECK(CommandBus::fromSnapshot(broken).error->code == expected);
+    };
+
+    // Unknown part name.
+    checkRejected({{"guitar", {{0, -6.0}}}}, ErrorCode::InvalidValue);
+    // Samples outside the media range [0, durationSamples].
+    checkRejected({{"drums", {{-1, 0.0}}}}, ErrorCode::OutOfRange);
+    checkRejected({{"drums", {{kMediaDuration + 1, 0.0}}}}, ErrorCode::OutOfRange);
+    // Out-of-order and duplicate samples.
+    checkRejected({{"drums", {{2000, -6.0}, {1000, 0.0}}}}, ErrorCode::InvalidValue);
+    checkRejected({{"drums", {{1000, 0.0}, {1000, -6.0}}}}, ErrorCode::InvalidValue);
+    // Non-finite and out-of-range dB values.
+    for (const double db : {kNaN, kInf, -kInf, kMinVolumeDb - 1.0, kMaxVolumeDb + 1.0})
+    {
+        CAPTURE(db);
+        checkRejected({{"vocals", {{0, db}}}}, ErrorCode::OutOfRange);
+    }
+    // Too many points in one part.
+    std::vector<StemLevelPoint> tooMany;
+    tooMany.reserve(kMaxStemLevelPointsPerStem + 1);
+    for (std::size_t i = 0; i <= kMaxStemLevelPointsPerStem; ++i)
+        tooMany.push_back({static_cast<std::int64_t>(i), 0.0});
+    checkRejected({{"bass", std::move(tooMany)}}, ErrorCode::OutOfRange);
+
+    CHECK(f.bus.snapshot() == before);
+    CHECK(f.bus.revision() == startRevision);
+    CHECK_FALSE(f.bus.canUndo());
+
+    // Setting empty levels or a part with no points on a clip without stemLevels is a no-op.
+    REQUIRE(f.bus.execute(SetClipStemLevelsCommand{f.clip1, {}}).ok);
+    REQUIRE(f.bus.execute(SetClipStemLevelsCommand{f.clip1, {{"drums", {}}}}).ok);
+    CHECK(f.bus.revision() == startRevision);
+    CHECK_FALSE(f.bus.canUndo());
+
+    // Valid edit including silence (-120 dB), boost (+12 dB) and endpoint at mediaDuration.
+    const StemLevels levels{{"drums", {{0, 0.0}, {96000, kMinVolumeDb}}},
+                            {"vocals", {{48000, kMaxVolumeDb}, {kMediaDuration, -6.5}}}};
+    REQUIRE(f.bus.execute(SetClipStemLevelsCommand{f.clip1, levels}).ok);
+    const auto after = f.bus.snapshot();
+    CHECK(after.tracks[0].clips[0].stemLevels == levels);
+    requireUndoRedoRoundTrip(f.bus, before, after);
+
+    // Repeating the same value (including an omitted empty part) creates no undo step.
+    const auto revAfter = f.bus.revision();
+    auto withEmptyPart = levels;
+    withEmptyPart.emplace("other", std::vector<StemLevelPoint>{});
+    REQUIRE(f.bus.execute(SetClipStemLevelsCommand{f.clip1, withEmptyPart}).ok);
+    CHECK(f.bus.revision() == revAfter);
+    CHECK(f.bus.snapshot() == after);
+
+    // Clearing restores the empty state and is undoable.
+    REQUIRE(f.bus.execute(SetClipStemLevelsCommand{f.clip1, {}}).ok);
+    CHECK(f.bus.snapshot().tracks[0].clips[0].stemLevels.empty());
+    requireUndoRedoRoundTrip(f.bus, after, before);
+}
+
+TEST_CASE("Trim, split, duplicate, speed and pitch keep stem levels intact at every original sample", "[command_bus]")
+{
+    auto stemDbAt = [](const StemLevels &levels, const std::string &stem, std::int64_t sample) -> double {
+        const auto it = levels.find(stem);
+        if (it == levels.end() || it->second.empty())
+            return 0.0;
+        const auto &pts = it->second;
+        if (sample <= pts.front().sample)
+            return pts.front().db;
+        if (sample >= pts.back().sample)
+            return pts.back().db;
+        for (std::size_t i = 1; i < pts.size(); ++i)
+        {
+            if (sample <= pts[i].sample)
+            {
+                const double t = static_cast<double>(sample - pts[i - 1].sample) /
+                                 static_cast<double>(pts[i].sample - pts[i - 1].sample);
+                return pts[i - 1].db + t * (pts[i].db - pts[i - 1].db);
+            }
+        }
+        return pts.back().db;
+    };
+
+    Fixture f;
+    const StemLevels levels{{"drums", {{48000, 0.0}, {144000, kMinVolumeDb}}},
+                            {"vocals", {{96000, -12.0}}}};
+    REQUIRE(f.bus.execute(SetClipStemLevelsCommand{f.clip1, levels}).ok);
+
+    // Edits that do not change original sample coordinates or that copy/cut the clip.
+    REQUIRE(f.bus.execute(SetProjectTempoCommand{90.0}).ok);
+    REQUIRE(f.bus.execute(MoveClipCommand{f.clip1, f.trackA, 8.0}).ok);
+    REQUIRE(f.bus.execute(SetClipSpeedCommand{f.clip1, 1.25}).ok);
+    REQUIRE(f.bus.execute(SetClipPitchCommand{f.clip1, -1}).ok);
+    REQUIRE(f.bus.execute(TrimClipCommand{f.clip1, 8.0, 24000, 144000}).ok);
+    const auto copyId = generateId();
+    const auto rightId = generateId();
+    REQUIRE(f.bus.execute(DuplicateClipCommand{f.clip1, copyId, 24.0, f.trackB}).ok);
+    REQUIRE(f.bus.execute(SplitClipCommand{f.clip1, rightId, 9.0}).ok);
+
+    const auto snap = f.bus.snapshot();
+    std::vector<Clip> clips;
+    for (const auto &track : snap.tracks)
+        clips.insert(clips.end(), track.clips.begin(), track.clips.end());
+    REQUIRE(clips.size() == 3);
+    for (const auto &clip : clips)
+    {
+        CHECK(clip.stemLevels == levels);
+        // Sample start, midpoint and last sample of each resulting clip.
+        for (const std::int64_t sample :
+             {clip.sourceOffsetSamples, clip.sourceOffsetSamples + clip.lengthSamples / 2,
+              clip.sourceOffsetSamples + clip.lengthSamples - 1})
+        {
+            CHECK(stemDbAt(clip.stemLevels, "drums", sample) == Catch::Approx(stemDbAt(levels, "drums", sample)));
+            CHECK(stemDbAt(clip.stemLevels, "vocals", sample) == Catch::Approx(stemDbAt(levels, "vocals", sample)));
+            CHECK(stemDbAt(clip.stemLevels, "bass", sample) == 0.0);
+        }
+    }
+}
+
 TEST_CASE("Fades may fill a stretched clip, whatever its edges round to", "[command_bus]")
 {
     Fixture f;
