@@ -110,6 +110,7 @@ Cada requisito tem um código (RF-xx) para que agentes de código e tarefas poss
 | RF-39 | Mudar tudo à mão, sem IA, com sugestões no estilo de um autocompletar: aparecem apagadas no lugar da edição, e a pessoa aceita com uma tecla ou clique, ou ignora. Fase 1: próxima música e transição. Fase 2: loops, pontos e trocas. Fase 3A: cortes e emendas na linha do tempo. | 1, 2 e 3A |
 | RF-40 | Sugerir mashups: achar na biblioteca pares em que a voz de uma música cabe sobre a base de outra, explicar o motivo em poucas palavras e tocar uma prévia curta. A pessoa escolhe, troca a base ou a voz e monta à mão ou pelo chat. | 3B |
 | RF-41 | Sala com ouvintes: o criador mostra um QR code, e cada ouvinte entra pelo navegador do celular. Ele vê o que toca e a fila, sugere músicas e vota nas sugestões. O criador aceita ou recusa cada uma. Só o criador adiciona, remove e muda a ordem. | 1C |
+| RF-42 | Modificar cada transição por partes: predefinição, duração, volume, EQ, filtro, efeitos, loop e alinhamento das batidas, vendo as curvas sobre as ondas das duas músicas e ouvindo ali mesmo (ver “Editor de transição”). | A definir |
 
 ## Requisitos não funcionais
 
@@ -327,6 +328,25 @@ Pela roda de Camelot, combinam: o mesmo número e letra, um número acima ou aba
 | Filtro | Passa-alta em A subindo até sumir enquanto B entra | 8 a 16 batidas |
 | Troca por stems | Entra a bateria de B, depois baixo, depois voz, enquanto A sai na ordem inversa | 16 a 32 batidas |
 
+**Editor de transição (RF-42)**
+
+O dono do projeto pediu em 29/12/2026, a partir da tela de um app de celular, que as transições possam ser modificadas assim. A entrega é iterativa. Os nomes entre aspas são os da tela de referência, que mostra só uma opção de cada parte; a lista completa e os textos em português estão em aberto.
+
+| Parte | O que a pessoa muda | Na referência |
+| --- | --- | --- |
+| Predefinição | Preenche as outras partes de uma vez | “Auto” (escolhida), “Fade”, “Rise”, “Blend” e outras fora da tela |
+| Duração | Quantos compassos as duas músicas soam juntas | “8 bars” (32 batidas em 4/4) |
+| Volume | Como uma sai e a outra entra | “Cut in fade out”: B entra de uma vez e A some aos poucos |
+| EQ | Quando os graves passam de uma para a outra | “Center bass swap”: a troca é no meio |
+| Filtro | Filtro ao longo da passagem | “High pass filter in”: passa-alta em B, que se abre até o meio |
+| Efeitos | Efeito durante a passagem | “None” |
+| Loop | Repetição de um trecho durante a passagem | “None” |
+| Alinhar batidas | Liga ou desliga | Ligado |
+
+- **Desenho:** as ondas das duas músicas, uma em cima da outra, com a área da passagem destacada, a grade de compassos, a posição que toca e as curvas de volume, EQ e filtro por cima, cada uma na cor da sua linha na lista.
+- **Ouvir e salvar:** um botão toca e para a passagem no próprio editor. Salvar só fica disponível quando algo mudou, e Fechar sai sem salvar.
+- **O que falta decidir na técnica:** hoje o projeto guarda só o tipo e as batidas ([ADR 0009](adr/0009-transicao-entre-musicas.md) e [ADR 0013](adr/0013-escolha-de-transicao.md)). Guardar cada parte muda o formato salvo e pede um ADR novo.
+
 **Quando a análise não tem certeza.** A confiança de cada valor decide o que o app arrisca. Com batida duvidosa, a Sala não sobrepõe as músicas: usa uma troca curta, sem tentar alinhar. Música sem batida marcada, ou que muda de velocidade, entra nesse caso.
 
 **Velocidades diferentes (sugestão, a ajustar ouvindo)**
@@ -410,7 +430,7 @@ O silêncio só é aceito no quarto caso.
 
 **Erros.** Arquivo que não abre sai da fila com um aviso, e a música continua.
 
-**Tela.** O que toca agora, o que vem a seguir, a fila, tocar, pausar, “próxima”, tocar uma música da fila, 👍, 👎 e o chat. Clicar em uma transição abre o tipo e a duração dela, para mudar à mão. Nada de faixas, clipes ou mixer à vista. O desenho precisa da aprovação do dono do projeto.
+**Tela.** O que toca agora, o que vem a seguir, a fila, tocar, pausar, “próxima”, tocar uma música da fila, 👍, 👎 e o chat. Clicar em uma transição abre o tipo e a duração dela, para mudar à mão, e vai abrir também as outras partes do editor de transição (RF-42). Nada de faixas, clipes ou mixer à vista. O desenho precisa da aprovação do dono do projeto.
 
 ## Mudar à mão, com sugestões
 
