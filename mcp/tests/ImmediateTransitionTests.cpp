@@ -243,8 +243,7 @@ TEST_CASE("play_next and play_song accept a transition type and optional beats w
     }
 }
 
-TEST_CASE("An immediate transition that does not fit now changes nothing and says what fits",
-          "[immediate_transition]")
+TEST_CASE("An immediate transition that does not fit now changes nothing and says what fits", "[immediate_transition]")
 {
     SECTION("play_next refuses a type that does not fit distant tempos")
     {
@@ -389,7 +388,7 @@ TEST_CASE("If the song advances before apply and the chosen transition no longer
 
         const auto done = ai.apply();
         CHECK((done.answer.outcome == Outcome::Refused || done.ending.error.has_value()));
-        const auto text = done.ending.error ? done.ending.error->message
+        const auto text = done.ending.error   ? done.ending.error->message
                           : done.answer.error ? done.answer.error->message
                                               : std::string{};
         INFO(text);

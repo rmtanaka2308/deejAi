@@ -3068,7 +3068,7 @@ struct Room::Impl
     }
 
     std::optional<PlacedSong> songOfReadOnly(const QueueEntry &entry, const ProjectSnapshot &from,
-                                               const Timeline &mix) const
+                                             const Timeline &mix) const
     {
         if (const auto placed = std::ranges::find(mix.songs, entry.id, &PlacedSong::entryId); placed != mix.songs.end())
             return *placed;
@@ -3167,9 +3167,8 @@ struct Room::Impl
             if (!target)
                 return refused("Não foi possível trocar de música agora. Tente de novo.");
             const auto resolved = resolveImmediate(from, *target, mix, requested, when);
-            return std::holds_alternative<CommandError>(resolved)
-                       ? std::optional(std::get<CommandError>(resolved))
-                       : std::nullopt;
+            return std::holds_alternative<CommandError>(resolved) ? std::optional(std::get<CommandError>(resolved))
+                                                                  : std::nullopt;
         }
 
         const auto &songId = *check.song;
@@ -3207,9 +3206,8 @@ struct Room::Impl
             return refused("Nenhuma música está tocando ainda para fazer essa transição. Cabem: cut (sem beats).");
         }
         const auto resolved = resolveImmediate(songs[current], *target, mix, requested, when);
-        return std::holds_alternative<CommandError>(resolved)
-                   ? std::optional(std::get<CommandError>(resolved))
-                   : std::nullopt;
+        return std::holds_alternative<CommandError>(resolved) ? std::optional(std::get<CommandError>(resolved))
+                                                              : std::nullopt;
     }
 
     std::optional<CommandError> skip(SongChange how, const std::optional<ImmediateTransition> &requested = {})

@@ -109,8 +109,8 @@ struct Clock final : Transport
 struct Stage
 {
     juce::ScopedJuceInitialiser_GUI gui;
-    juce::File folder = juce::File::getSpecialLocation(juce::File::tempDirectory)
-                            .getChildFile("deejai-imm-" + juce::Uuid().toString());
+    juce::File folder =
+        juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("deejai-imm-" + juce::Uuid().toString());
     CommandBus bus;
     Clock clock;
     std::map<Id, std::shared_ptr<const media::AudioAnalysis>> analysesByMedia;
@@ -189,9 +189,8 @@ struct Stage
                 const auto sample = std::llround(center) + i;
                 const double seconds = (static_cast<double>(sample) - center) / rate;
                 if (sample >= 0 && sample < std::ssize(audio))
-                    audio[static_cast<std::size_t>(sample)] +=
-                        static_cast<float>(pulseLevel * std::exp(-seconds * seconds / 1.8e-5) *
-                                           std::sin(turn * pulsePitch * seconds));
+                    audio[static_cast<std::size_t>(sample)] += static_cast<float>(
+                        pulseLevel * std::exp(-seconds * seconds / 1.8e-5) * std::sin(turn * pulsePitch * seconds));
             }
         const auto file = folder.getChildFile(name + ".wav");
         writeWav(file, audio);
@@ -199,10 +198,10 @@ struct Stage
         const auto mediaId = generateId(), entryId = generateId();
         analysesByMedia[mediaId] = std::make_shared<const media::AudioAnalysis>(std::move(analysis));
         namesByMedia[mediaId] = name + ".wav";
-        REQUIRE(bus.executeGroup(
-                       "Add", {ImportMediaCommand{mediaId, name + ".wav", "sha256:" + name,
-                                                  static_cast<std::int64_t>(audio.size()), name},
-                               AddToQueueCommand{entryId, name + ".wav"}, LinkQueueEntryCommand{entryId, mediaId}})
+        REQUIRE(bus.executeGroup("Add",
+                                 {ImportMediaCommand{mediaId, name + ".wav", "sha256:" + name,
+                                                     static_cast<std::int64_t>(audio.size()), name},
+                                  AddToQueueCommand{entryId, name + ".wav"}, LinkQueueEntryCommand{entryId, mediaId}})
                     .ok);
         turns();
     }
@@ -260,19 +259,21 @@ struct Stage
                 if (clip.speed != 1.0 && !stretched.contains({clip.mediaId, clip.speed}))
                 {
                     const auto src = pathOf(folder.getChildFile(namesByMedia.at(clip.mediaId)));
-                    const auto result = media::prepareStretchedWav({.sourcePath = src,
-                                                                    .cacheDirectory = pathOf(folder.getChildFile("cache")),
-                                                                    .speedRatio = clip.speed,
-                                                                    .maxCacheBytes = 1 << 30});
+                    const auto result =
+                        media::prepareStretchedWav({.sourcePath = src,
+                                                    .cacheDirectory = pathOf(folder.getChildFile("cache")),
+                                                    .speedRatio = clip.speed,
+                                                    .maxCacheBytes = 1 << 30});
                     REQUIRE(result.status == media::StretchStatus::Ok);
                     stretched[{clip.mediaId, clip.speed}] = result.file;
                 }
-        PlaybackEngine engine(
-            [this](const std::string &path) { return pathOf(folder.getChildFile(path)); }, 256,
-            [this](const Id &mediaId, double speed) -> std::optional<StretchedFile> {
-                const auto it = stretched.find({mediaId, speed});
-                return it == stretched.end() ? std::nullopt : std::optional(StretchedFile{it->second->path, it->second});
-            });
+        PlaybackEngine engine([this](const std::string &path) { return pathOf(folder.getChildFile(path)); }, 256,
+                              [this](const Id &mediaId, double speed) -> std::optional<StretchedFile> {
+                                  const auto it = stretched.find({mediaId, speed});
+                                  return it == stretched.end()
+                                             ? std::nullopt
+                                             : std::optional(StretchedFile{it->second->path, it->second});
+                              });
         engine.apply(project);
         return {from, engine.render(from, static_cast<int>(to - from))[0]};
     }
