@@ -33,6 +33,9 @@ export type ClipStretch = {
   speed: ClipSpeed
 }
 
+/** How many semitones above the original a clip plays, for the same time. Negative is lower. */
+export type ClipPitch = number
+
 /** Beats in each bar: the upper number of the time signature. */
 export type Numerator = number
 
@@ -274,6 +277,15 @@ export type SetClipSpeedCommand = {
   speed: ClipSpeed
 }
 
+/** Sets how many semitones a clip is moved up or down, without changing how long it is heard. Stored, but not heard yet: the clip still plays at its original pitch. */
+export type SetClipPitchCommand = {
+  kind: "set_clip_pitch"
+  /** Id of the clip. */
+  clipId: string
+  /** How many semitones above the original it plays, for the same time, from -2 to 2. 0 is the original pitch. */
+  pitchSemitones: ClipPitch
+}
+
 /** Sets the fixed volume of a track, bus or master. A volume curve adds to it. */
 export type SetVolumeCommand = {
   kind: "set_volume"
@@ -512,7 +524,7 @@ export type SetTimeSignatureCommand = {
 }
 
 /** An edit of the project. Each one can be undone. */
-export type Command = AddTrackCommand | RemoveTrackCommand | RenameTrackCommand | ReorderTrackCommand | ImportMediaCommand | CreateClipCommand | MoveClipCommand | SplitClipCommand | TrimClipCommand | DuplicateClipCommand | DeleteClipCommand | SetClipFadesCommand | SetClipSpeedCommand | SetVolumeCommand | SetPanCommand | SetMuteCommand | SetSoloCommand | AddBusCommand | RemoveBusCommand | RouteTrackCommand | RouteBusCommand | AddEffectCommand | RemoveEffectCommand | ReorderEffectCommand | SetEffectParamsCommand | AddAutomationPointsCommand | ClearAutomationCommand | SetTransitionInfoCommand | RemoveTransitionInfoCommand | AddToQueueCommand | MoveInQueueCommand | RemoveFromQueueCommand | LinkQueueEntryCommand | SetQueueShuffleCommand | SetQueueFixedCommand | SetChosenTransitionCommand | SetProjectTempoCommand | SetTimeSignatureCommand
+export type Command = AddTrackCommand | RemoveTrackCommand | RenameTrackCommand | ReorderTrackCommand | ImportMediaCommand | CreateClipCommand | MoveClipCommand | SplitClipCommand | TrimClipCommand | DuplicateClipCommand | DeleteClipCommand | SetClipFadesCommand | SetClipSpeedCommand | SetClipPitchCommand | SetVolumeCommand | SetPanCommand | SetMuteCommand | SetSoloCommand | AddBusCommand | RemoveBusCommand | RouteTrackCommand | RouteBusCommand | AddEffectCommand | RemoveEffectCommand | ReorderEffectCommand | SetEffectParamsCommand | AddAutomationPointsCommand | ClearAutomationCommand | SetTransitionInfoCommand | RemoveTransitionInfoCommand | AddToQueueCommand | MoveInQueueCommand | RemoveFromQueueCommand | LinkQueueEntryCommand | SetQueueShuffleCommand | SetQueueFixedCommand | SetChosenTransitionCommand | SetProjectTempoCommand | SetTimeSignatureCommand
 
 /** Runs one command, as one undo step. */
 export type ExecuteRequest = {
@@ -1191,6 +1203,8 @@ export type Clip = {
   fadeOutBeats: number
   /** Speed of the clip. Absent at the original speed. */
   stretch?: ClipStretch
+  /** Semitones above the original. Absent at the original pitch. Stored, but not heard yet. */
+  pitchSemitones?: ClipPitch
 }
 
 /** A channel that groups tracks and other buses. Stored, but not heard yet. */

@@ -1125,6 +1125,28 @@ TEST_CASE("Clip speeds that are not finite or are out of range change nothing", 
     requireUndoRedoRoundTrip(f.bus, before, f.bus.snapshot());
 }
 
+TEST_CASE("Clip pitches out of range change nothing, and a valid one is a step to undo", "[command_bus]")
+{
+    Fixture f;
+    const auto before = f.bus.snapshot();
+    for (const int semitones :
+         {std::numeric_limits<int>::min(), kMinClipPitchSemitones - 1, kMaxClipPitchSemitones + 1})
+    {
+        CAPTURE(semitones);
+        CHECK(f.bus.execute(SetClipPitchCommand{f.clip1, semitones}).error->code == ErrorCode::OutOfRange);
+        auto broken = before;
+        broken.tracks[0].clips[0].pitchSemitones = semitones;
+        CHECK(CommandBus::fromSnapshot(broken).error->code == ErrorCode::OutOfRange);
+    }
+    CHECK(f.bus.execute(SetClipPitchCommand{"clip", 1}).error->code == ErrorCode::InvalidId);
+    CHECK(f.bus.execute(SetClipPitchCommand{generateId(), 1}).error->code == ErrorCode::NotFound);
+    CHECK(f.bus.snapshot() == before);
+
+    REQUIRE(f.bus.execute(SetClipPitchCommand{f.clip1, kMinClipPitchSemitones}).ok);
+    CHECK(f.bus.snapshot().tracks[0].clips[0].pitchSemitones == kMinClipPitchSemitones);
+    requireUndoRedoRoundTrip(f.bus, before, f.bus.snapshot());
+}
+
 TEST_CASE("Fades may fill a stretched clip, whatever its edges round to", "[command_bus]")
 {
     Fixture f;

@@ -457,6 +457,13 @@ std::optional<CommandError> validateClipSpeed(double speed)
     return std::nullopt;
 }
 
+std::optional<CommandError> validateClipPitch(int semitones)
+{
+    if (semitones < kMinClipPitchSemitones || semitones > kMaxClipPitchSemitones)
+        return CommandError{ErrorCode::OutOfRange, "pitchSemitones must be within [-2, 2]"};
+    return std::nullopt;
+}
+
 // `durationOf` is empty for a song that the project does not have. That is no reason to refuse, because the mashup
 // plays without its songs.
 template <class DurationOf>
@@ -992,6 +999,7 @@ ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const Cre
     clip.setProperty(kFadeInBeats, quantizeDouble(cmd.fadeInBeats), nullptr);
     clip.setProperty(kFadeOutBeats, quantizeDouble(cmd.fadeOutBeats), nullptr);
     clip.setProperty(kSpeed, speed, nullptr);
+    clip.setProperty(kPitchSemitones, 0, nullptr);
 
     track.getChildWithName(kClips).appendChild(clip, um);
     return ExecutionOutcome::mutated({cmd.trackId, cmd.id});
@@ -1251,6 +1259,26 @@ ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const Set
 
     notifyMutate(beforeMutate);
     loc.clip.setProperty(kSpeed, speed, um);
+    return ExecutionOutcome::mutated({toStdString(loc.track[kId]), cmd.clipId});
+}
+
+ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const SetClipPitchCommand &cmd,
+                         const BeforeMutate &beforeMutate)
+{
+    if (!isValidUuid(cmd.clipId))
+        return ExecutionOutcome::failure(ErrorCode::InvalidId, "clipId must be a canonical lowercase UUID");
+    if (auto err = validateClipPitch(cmd.pitchSemitones))
+        return ExecutionOutcome::failure(err->code, std::move(err->message));
+
+    auto loc = findClip(root, cmd.clipId);
+    if (!loc.clip.isValid())
+        return ExecutionOutcome::failure(ErrorCode::NotFound, "Clip not found");
+
+    if (readClip(loc.clip).pitchSemitones == cmd.pitchSemitones)
+        return ExecutionOutcome::noOp();
+
+    notifyMutate(beforeMutate);
+    loc.clip.setProperty(kPitchSemitones, cmd.pitchSemitones, um);
     return ExecutionOutcome::mutated({toStdString(loc.track[kId]), cmd.clipId});
 }
 
@@ -2161,6 +2189,8 @@ std::optional<CommandError> validateProjectSnapshot(const ProjectSnapshot &snaps
             if (!std::isfinite(clip.fadeOutBeats) || clip.fadeOutBeats < 0.0)
                 return CommandError{ErrorCode::InvalidValue, "fadeOutBeats must be a finite non-negative number"};
             if (auto err = validateClipSpeed(clip.speed))
+                return err;
+            if (auto err = validateClipPitch(clip.pitchSemitones))
                 return err;
         }
     }

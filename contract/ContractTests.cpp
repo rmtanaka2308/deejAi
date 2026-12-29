@@ -346,6 +346,75 @@ TEST_CASE("A stretched clip ends where it stops being heard", "[clip_speed]")
     CHECK(song.clips()[1]["lengthSamples"].number() == 9600);
 }
 
+TEST_CASE("A clip keeps its own pitch until a command asks for another", "[clip_pitch]")
+{
+    SongProject song;
+    song.edit(song.createClip(4, 1000, 96000));
+    // Absent at the original pitch, as the speed is.
+    CHECK_FALSE(song.clips().at(0).has("pitchSemitones"));
+    const auto setPitch = [&](int semitones) {
+        return Object{{"kind", "set_clip_pitch"}, {"clipId", song.clip}, {"pitchSemitones", semitones}};
+    };
+    song.edit(setPitch(1));
+
+    // No other edit changes it, and the copies and the parts of the clip have it too.
+    song.edit({{"kind", "set_project_tempo"}, {"bpm", 90}});
+    song.edit({{"kind", "move_clip"}, {"clipId", song.clip}, {"targetTrackId", song.track}, {"startBeat", 8}});
+    song.edit({{"kind", "trim_clip"},
+               {"clipId", song.clip},
+               {"startBeat", 8},
+               {"sourceOffsetSamples", 2000},
+               {"lengthSamples", 64000}});
+    song.edit({{"kind", "set_clip_speed"}, {"clipId", song.clip}, {"speed", 1.25}});
+    song.edit({{"kind", "duplicate_clip"}, {"clipId", song.clip}, {"newClipId", generateId()}, {"startBeat", 32}});
+    song.edit({{"kind", "split_clip"}, {"clipId", song.clip}, {"rightClipId", generateId()}, {"splitBeat", 9}});
+    auto expected = song.clips();
+    REQUIRE(expected.size() == 3);
+    for (const auto &clip : expected)
+        CHECK(clip["pitchSemitones"].number() == 1);
+
+    // Only the pitch of that clip changes. Both ends of the range are valid, and 0 is the same as no field.
+    const auto changed = std::ranges::find(expected, song.clip, [](const Json &clip) { return clip["id"].str(); });
+    REQUIRE(changed != expected.end());
+    for (const int semitones : {-2, -1, 2, 0})
+    {
+        CAPTURE(semitones);
+        song.edit(setPitch(semitones));
+        auto clip = changed->object();
+        clip.erase("pitchSemitones");
+        if (semitones != 0)
+            clip.emplace("pitchSemitones", semitones);
+        *changed = clip;
+        CHECK(encode(song.clips()) == encode(expected));
+        const auto revision = song.bus->revision();
+        success(*song.bus, execute(setPitch(semitones)));
+        CHECK(song.bus->revision() == revision);
+    }
+}
+
+TEST_CASE("An invalid clip pitch is refused and changes nothing", "[clip_pitch]")
+{
+    SongProject song;
+    song.edit(song.createClip(0, 0, 96000));
+    const auto setPitch = [&](const Id &clip, Json semitones) {
+        return Object{{"kind", "set_clip_pitch"}, {"clipId", clip}, {"pitchSemitones", std::move(semitones)}};
+    };
+    for (const double semitones : {-3.0, 3.0, 1e9})
+        rejected(*song.bus, execute(setPitch(song.clip, semitones)), "OutOfRange", "command.pitchSemitones");
+    // Whole semitones only: it is what the preparation of the audio accepts.
+    for (const Json &semitones : {Json{0.5}, Json{"1"}, Json{}})
+        rejected(*song.bus, execute(setPitch(song.clip, semitones)), "WrongType", "command.pitchSemitones");
+    rejected(*song.bus, execute({{"kind", "set_clip_pitch"}, {"clipId", song.clip}}), "MissingField",
+             "command.pitchSemitones");
+    rejected(*song.bus, execute(setPitch(generateId(), 1)), "NotFound", "command");
+    // One wrong command takes back the whole group.
+    rejected(*song.bus,
+             encode(Object{{"op", "executeGroup"},
+                           {"label", "Pitches"},
+                           {"commands", Array{setPitch(song.clip, 1), setPitch(song.clip, 3)}}}),
+             "OutOfRange", "commands[1].pitchSemitones");
+}
+
 // What a clip plays: `count` frames of the song at that speed, from frame `from`, starting on output sample `at`.
 // stretchWav() puts source frame n on the frame nearest to n / speed, and the engine starts a clip on the nearest
 // sample. The parts of a clip sound like the whole when these pieces continue each other.
@@ -943,6 +1012,7 @@ TEST_CASE("Every wire edit matches the typed edit, including undo and redo")
          {{"clipId", clip}, {"startBeat", 3}, {"sourceOffsetSamples", 37}, {"lengthSamples", 72000}}},
         {SetClipFadesCommand{clip, 0.1, 0.3}, {{"clipId", clip}, {"fadeInBeats", 0.1}, {"fadeOutBeats", 0.3}}},
         {SetClipSpeedCommand{clip, 1.25}, {{"clipId", clip}, {"speed", 1.25}}},
+        {SetClipPitchCommand{clip, -2}, {{"clipId", clip}, {"pitchSemitones", -2}}},
         {DuplicateClipCommand{clip, copy, 9, a},
          {{"clipId", clip}, {"newClipId", copy}, {"startBeat", 9}, {"targetTrackId", a}}},
         {DuplicateClipCommand{clip, sameTrackCopy, 12},
@@ -1068,6 +1138,7 @@ TEST_CASE("The schema covers the entire bus and uses its limits")
     limits("Pan", kMinPan, kMaxPan);
     limits("Bpm", kMinBpm, kMaxBpm);
     limits("ClipSpeed", kMinClipSpeed, kMaxClipSpeed);
+    limits("ClipPitch", kMinClipPitchSemitones, kMaxClipPitchSemitones);
     limits("VoiceSemitones", -kMaxVoiceSemitones, kMaxVoiceSemitones);
     limits("MashupVolumeDb", -kMaxMashupVolumeDb, kMaxMashupVolumeDb);
     limits("Numerator", kMinTimeSignatureNumerator, kMaxTimeSignatureNumerator);

@@ -125,6 +125,8 @@ Command decode(const Json &c)
         return SetClipFadesCommand{c["clipId"].str(), c["fadeInBeats"].number(), c["fadeOutBeats"].number()};
     if (kind == "set_clip_speed")
         return SetClipSpeedCommand{c["clipId"].str(), c["speed"].number()};
+    if (kind == "set_clip_pitch")
+        return SetClipPitchCommand{c["clipId"].str(), static_cast<int>(c["pitchSemitones"].number())};
     if (kind == "set_volume")
         return SetVolumeCommand{c["targetId"].str(), c["volumeDb"].number()};
     if (kind == "set_pan")

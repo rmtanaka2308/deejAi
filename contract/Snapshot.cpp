@@ -116,6 +116,8 @@ Clip decodeClip(const Json &v, const std::string &path)
     // Optional in the file. A missing field means the original speed.
     if (v.has("stretch"))
         c.speed = v["stretch"]["speed"].number();
+    if (v.has("pitchSemitones"))
+        c.pitchSemitones = checkedInt(v["pitchSemitones"], path + ".pitchSemitones");
     return c;
 }
 
@@ -148,6 +150,8 @@ Object item(const Clip &c)
                 {"fadeOutBeats", c.fadeOutBeats}};
     if (c.speed != 1.0)
         clip.emplace("stretch", Object{{"speed", c.speed}});
+    if (c.pitchSemitones != 0)
+        clip.emplace("pitchSemitones", c.pitchSemitones);
     return clip;
 }
 Object item(const Effect &e)

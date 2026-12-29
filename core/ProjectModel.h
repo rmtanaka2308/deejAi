@@ -29,6 +29,8 @@ inline constexpr double kMinClipSpeed = 2.0 / 3.0;
 inline constexpr double kMaxClipSpeed = 3.0 / 2.0;
 // Up and down, the same way.
 inline constexpr int kMaxVoiceSemitones = 2;
+inline constexpr int kMinClipPitchSemitones = -kMaxVoiceSemitones;
+inline constexpr int kMaxClipPitchSemitones = kMaxVoiceSemitones;
 // Louder and quieter. More than the volume of a track, because a quiet song can go over a loud one.
 inline constexpr double kMaxMashupVolumeDb = 120.0;
 // Fixed quantization grid for all doubles stored in the model so distinct
@@ -125,6 +127,8 @@ struct Clip
     // How many times faster than the original the clip plays, at the same pitch. The length and the
     // offset stay in samples of the original: heardRange() in ClipTime.h says how long it is heard.
     double speed = 1.0;
+    // How many semitones above the original the clip plays, for the same time. Stored, but not heard yet.
+    int pitchSemitones = 0;
 
     bool operator==(const Clip &) const = default;
 };
