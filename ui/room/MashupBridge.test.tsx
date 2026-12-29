@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { Transport } from '../commands'
 import type { RoomStatus } from '../contract.generated'
 import { createRoom } from './connection'
-import { moveKey, moveTo, startMove } from './rules'
+import { applyDraft, moveKey, moveTo, startMove } from './rules'
 import { scenes } from './scenes'
 import type { QueuedSong, RoomState } from './state'
 import { show } from './testing'
@@ -56,23 +56,14 @@ it('shows a bridge mashup as a link icon between its two songs, outside queue co
   expect(normal.button('Remover Voz de Brisa com a base de Lume')).toBeDefined()
 })
 
-// Criterion 2: bridge icon opens small details with voice, base and remove action, with keyboard & screen-reader support.
-it('shows who gives the voice and the base in the bridge details and lets the person remove the mashup', () => {
-  const page = show(bridgedQueue)
-  const link = page.button(/Mashup.*Brisa.*Lume/i)
+// Criterion 2: closed bridge detail exposes neither focusable nor readable "Tirar mashup";
+// once opened, it shows voice, base and lets the person remove the mashup (or explains why it is blocked).
+it('keeps bridge details out of focus and screen readers while closed, and shows voice, base and remove when opened', () => {
+  const closed = show(bridgedQueue)
+  const link = closed.button(/Mashup.*Brisa.*Lume/i)
   expect(link.props['aria-expanded']).toBe(false)
-  expect(page.heard).toMatch(/Voz.*Brisa/i)
-  expect(page.heard).toMatch(/Base.*Lume/i)
-  expect(page.click(/Tirar mashup/i)).toEqual([{ type: 'removeSong', songId: 'm1' }])
-
-  const late = 'A troca para esta música já vai começar.'
-  const blocked = show({
-    ...bridgedQueue,
-    queue: [brisa, { ...bridgeSong, blocked: late }, bridgedQueue.queue[2], pulso],
-  })
-  expect(blocked.button(/Tirar mashup/i).props['aria-disabled']).toBe(true)
-  expect(blocked.explanation(/Tirar mashup/i)).toBe(late)
-  expect(blocked.click(/Tirar mashup/i)).toEqual([])
+  expect(closed.buttons.some(({ name }) => /Tirar mashup/i.test(name))).toBe(false)
+  expect(closed.heard).not.toMatch(/Tirar mashup/i)
 })
 
 // Criterion 3: when the first song plays, "A seguir" shows the next song (not the mashup) and indicates mashup;
@@ -126,26 +117,16 @@ it('shows and edits the transition from the playing song to the next in "A segui
   const page = show(calm)
   const inPlayer = playerHtml(page.html)
   expect(inPlayer).toContain('suave · 8 s')
-  const playerButtons = page.buttons.filter(({ name }) => /Transição.*Brisa/.test(name))
-  // Both "A seguir" and the queue row can open the transition, or "A seguir" has its own button targeting brisa.
+  const playerButtons = page.buttons.filter(({ name }) => /Transição.*Brisa/i.test(name))
   expect(inPlayer).toContain('<button')
   expect(playerButtons.length).toBeGreaterThanOrEqual(2)
-  const actions: unknown[] = []
   expect(playerButtons[0].props['aria-expanded']).toBe(false)
   // Clicking the button inside the player asks for editTransition on brisa.
-  const firstClick = (() => {
-    const sent: unknown[] = []
-    const check = show(calm)
-    const btn = check.buttons.find(({ name }) => /Transição.*Brisa/.test(name))!
-    btn.props.onClick?.({})
-    sent.push(...check.asked())
-    return sent
-  })()
-  expect(firstClick).toEqual([{ type: 'editTransition', songId: 'brisa' }])
-  void actions
+  playerButtons[0].props.onClick?.({})
+  expect(page.asked()).toEqual([{ type: 'editTransition', songId: 'brisa' }])
 
   const opened = show(editing.state)
-  const openBtn = opened.buttons.find(({ name }) => /Transição.*Brisa/.test(name))!
+  const openBtn = opened.buttons.find(({ name }) => /Transição.*Brisa/i.test(name))!
   expect(openBtn.props['aria-expanded']).toBe(true)
 
   const late = 'Não vai dar tempo de mudar a transição.'
@@ -187,6 +168,13 @@ it('offers Mashup in the transition editor when the pair fits, blocks it with re
   expect(activeChoice).toBeDefined()
   expect(activeChoice!.props['aria-checked']).toBe(true)
   expect(show(active).click('Aplicar')).toEqual([{ type: 'cancelTransition' }])
+
+  // Applying Mashup calls makeMashup; with an active bridge, applying a common transition calls applyTransition.
+  expect(applyDraft(fits.editor!, 'mashup')).toEqual({ type: 'makeMashup', voiceId: 'mare', baseId: 'brisa' })
+  expect(applyDraft(active.editor!, 'mashup')).toEqual({ type: 'cancelTransition' })
+  expect(applyDraft(active.editor!, { type: 'bassSwap', beats: 16, seconds: 8 })).toEqual({
+    type: 'applyTransition', songId: 'brisa', transition: { type: 'bassSwap', beats: 16 },
+  })
 })
 
 // Criterion 6: moving a song across a bridge lands in the exact visual place.

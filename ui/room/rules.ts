@@ -58,12 +58,19 @@ const silence = -120
 export const volumeAt = (place: number) => place <= 0 ? silence : 60 * Math.log10(place / 100)
 export const volumePlace = (volumeDb: number) => volumeDb <= silence ? 0 : Math.round(100 * 10 ** (volumeDb / 60))
 
-/** The queue as it would be after the move, and the 1-based place of the song in it. */
+/** Songs shown as rows of the queue, without bridge mashups that only link two neighbors. */
+export const visibleQueue = (queue: QueuedSong[]) => queue.filter(s => !s.bridge)
+
+/** The next song after the current one, skipping a bridge mashup that joins them. */
+export const nextSongOf = (queue: QueuedSong[]) => queue[0]?.bridge ? queue[1] : queue[0]
+
+/** The queue as it would be after the move, and the 1-based visible place of the song in it. */
 export function preview(queue: QueuedSong[], { songId, afterId }: Move) {
   const songs = queue.filter(s => s.id !== songId)
   const index = songs.findIndex(s => s.id === afterId) + 1
   songs.splice(index, 0, ...queue.filter(s => s.id === songId))
-  return { songs, place: index + 1 }
+  const place = visibleQueue(songs).findIndex(s => s.id === songId) + 1
+  return { songs, place: place || index + 1 }
 }
 
 /** Where a song is now, as the start of a move. */
@@ -71,14 +78,19 @@ export function startMove(queue: QueuedSong[], songId: string): Move {
   return { songId, afterId: queue[queue.findIndex(s => s.id === songId) - 1]?.id }
 }
 
-/** The first place a song can go to, counted among the others. Nothing goes before a transition about to start. */
+/** The first place a song can go to, counted among the other visible songs. Nothing goes before a transition about to start. */
 export const firstFree = (queue: QueuedSong[], songId: string) =>
-  queue.filter(s => s.id !== songId).map(s => !!s.blocked).lastIndexOf(true) + 1
+  queue.filter(s => !s.bridge && s.id !== songId).map(s => !!s.blocked).lastIndexOf(true) + 1
 
-/** The move to a place counted among the other songs, or to the closest one that is free. */
+/** The move to a place counted among the other visible songs, or to the closest one that is free. */
 export function moveTo(queue: QueuedSong[], songId: string, index: number): Move {
-  const others = queue.filter(s => s.id !== songId)
-  return { songId, afterId: others[Math.min(Math.max(index, firstFree(queue, songId)), others.length) - 1]?.id }
+  const others = queue.filter(s => !s.bridge && s.id !== songId)
+  const target = Math.min(Math.max(index, firstFree(queue, songId)), others.length)
+  const home = startMove(queue, songId)
+  // Returning to its own visual spot keeps any adjacent bridge intact instead of splitting it.
+  if (queue.some(s => s.id === songId) && preview(queue, home).place - 1 === target) return home
+  if (target === 0) return { songId, afterId: queue[0]?.bridge && queue[0].blocked ? queue[0].id : undefined }
+  return { songId, afterId: others[target - 1]?.id }
 }
 
 /** The move after the queue changes. If the song before the place left, the closest one before it that stayed counts. */
@@ -86,7 +98,8 @@ export function keepPlace(before: QueuedSong[], after: QueuedSong[], move: Move)
   const stayed = (id?: string) => after.some(s => s.id === id)
   if (!move.afterId || stayed(move.afterId)) return move
   const { songs, place } = preview(before, move)
-  const afterId = songs.slice(0, place - 1).reverse().find(s => stayed(s.id))?.id
+  const visible = visibleQueue(songs)
+  const afterId = visible.slice(0, place - 1).reverse().find(s => stayed(s.id))?.id
   return moveTo(after, move.songId, preview(after, { songId: move.songId, afterId }).place - 1)
 }
 
@@ -94,9 +107,10 @@ export function moveKey({ key }: Key, move: Move, queue: QueuedSong[]): MoveStep
   const name = queue.find(s => s.id === move.songId)?.name
   const { place } = preview(queue, move)
   const from = startMove(queue, move.songId)
+  const count = visibleQueue(queue).length
   if (key === 'ArrowUp' || key === 'ArrowDown') {
     const next = moveTo(queue, move.songId, place - 1 + (key === 'ArrowUp' ? -1 : 1))
-    return { move: next, say: `${name}, posição ${preview(queue, next).place} de ${queue.length}.` }
+    return { move: next, say: `${name}, posição ${preview(queue, next).place} de ${count}.` }
   }
   if (key === 'Escape') return { say: `${name} voltou para a posição ${preview(queue, from).place}.` }
   if (key !== 'Enter') return
@@ -137,10 +151,17 @@ export function changeType(editor: Editor, type: TransitionType, picked?: Transi
   return { type, ...durations.find(d => d.beats === usual) ?? durations[0] ?? { beats: 0, seconds: 0 } }
 }
 
+export type EditorDraft = Transition | 'mashup'
+
 /** What the Apply button asks for. Without a change there is no edit, or undo would have a step that does nothing. */
-export function applyDraft({ songId, transition }: Editor, { type, beats }: Transition): RoomAction {
-  if (type === transition.type && beats === transition.beats) return { type: 'cancelTransition' }
-  return { type: 'applyTransition', songId, transition: { type, beats } }
+export function applyDraft({ songId, transition, mashup }: Editor, draft: EditorDraft): RoomAction {
+  if (draft === 'mashup') {
+    if (mashup?.bridgeId) return { type: 'cancelTransition' }
+    return { type: 'makeMashup', voiceId: mashup!.voiceId, baseId: songId }
+  }
+  if (!mashup?.bridgeId && draft.type === transition.type && draft.beats === transition.beats)
+    return { type: 'cancelTransition' }
+  return { type: 'applyTransition', songId, transition: { type: draft.type, beats: draft.beats } }
 }
 
 /** Every song of the Sala, in the order in which they play. */

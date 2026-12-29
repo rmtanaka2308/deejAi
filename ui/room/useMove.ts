@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FocusEvent, type KeyboardEvent, type PointerEvent } from 'react'
-import { editKey, firstFree, keepPlace, moveKey, moveTo, preview, startMove, type Key, type Move } from './rules'
+import { editKey, firstFree, keepPlace, moveKey, moveTo, preview, startMove, visibleQueue, type Key, type Move } from './rules'
 import type { QueuedSong, RoomAction, Suggestion } from './state'
 import { useDrag } from './useDrag'
 import { useSlide } from './useSlide'
@@ -108,7 +108,7 @@ export function useMove(
         if (song.blocked) return say(song.blocked)
         const from = startMove(queue, song.id)
         change(from, false)
-        return say(`Movendo ${song.name}, posição ${preview(queue, from).place} de ${queue.length}. ` + (suggestion
+        return say(`Movendo ${song.name}, posição ${preview(queue, from).place} de ${visibleQueue(queue).length}. ` + (suggestion
           ? 'Use as setas para cima e para baixo e Enter para confirmar. Tab aceita a sugestão e Esc a dispensa.'
           : 'Use as setas para cima e para baixo, Enter para confirmar e Esc para cancelar.'))
       }

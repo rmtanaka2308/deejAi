@@ -3,7 +3,7 @@
 // scenes.html?testar=chat only one of its parts.
 // It answers a few actions with made-up results, so the focus and the keys can be tried without the engine.
 // `npm run build` starts from index.html and never sees this file.
-import { StrictMode, useCallback, useReducer, useState } from 'react'
+import { StrictMode, useCallback, useEffect, useReducer, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { answerChat } from '../chat/demo'
 import { chatScenes } from '../chat/scenes'
@@ -51,7 +51,10 @@ function edit(state: RoomState, action: RoomAction): RoomState | undefined {
   if (action.type === 'applyTransition') {
     const { type, beats } = action.transition
     const seconds = choices[type].durations.find(d => d.beats === beats)?.seconds ?? 0
-    return change(action.songId, { type, beats, seconds })
+    const bridgeId = editor?.mashup?.bridgeId
+    const nextQueue = bridgeId ? queue.filter(s => s.id !== bridgeId) : queue
+    return done(nextQueue.map(s => s.id === action.songId ? { ...s, transition: { type, beats, seconds }, transitionBlocked: undefined } : s),
+      `Transição mudada para ${longTransition({ type, beats, seconds })}.`)
   }
   if (action.type !== 'acceptSuggestion') return
   if (editor?.suggestion) return change(editor.songId, editor.suggestion.transition)
@@ -74,16 +77,20 @@ function look(state: RoomState, action: RoomAction): Partial<RoomState> | undefi
     case 'cancelTransition': return { editor: undefined }
     case 'editTransition': {
       const place = queue.findIndex(s => s.id === action.songId)
+      const bridge = queue[place - 1]?.bridge ? queue[place - 1] : undefined
       const { transition } = queue[place]
-      return transition && { editor: { songId: action.songId, from: queue[place - 1]?.name ?? playback?.song.name ?? '', transition,
-        choices, orderWaits: true, suggestion: transition.type === 'bassSwap' ? undefined : offered } }
+      const fromSong = bridge ? queue[place - 2] ?? playback?.song : queue[place - 1] ?? playback?.song
+      const active = transition ?? { type: 'crossfade' as const, beats: 16, seconds: 8 }
+      return (transition || bridge) && { editor: { songId: action.songId, from: fromSong?.name ?? '', transition: active,
+        choices, orderWaits: true, suggestion: bridge || active.type === 'bassSwap' ? undefined : offered,
+        mashup: fromSong ? { voiceId: fromSong.id, ...bridge ? { bridgeId: bridge.id } : { reason: 'Mesmo ritmo e tom.' } } : undefined } }
     }
     case 'setOrderWaits': return { editor: editor && { ...editor, orderWaits: action.on } }
     case 'setShuffle': return { shuffle: action.on || undefined, automaticOrder: !action.on || undefined }
     case 'chooseMashup': return { mashup: scenes.mashup.state.mashup, notices: [] }
     case 'makeMashup': {
       const name = (id: string) => songsOf(state).find(song => song.id === id)!.name
-      return { mashup: { ...scenes.separating.state.mashup, voice: name(action.voiceId), base: name(action.baseId) } }
+      return { editor: undefined, mashup: { ...scenes.separating.state.mashup, voice: name(action.voiceId), base: name(action.baseId) } }
     }
     case 'cancelMashup': return { mashup: undefined, notices: state.mashup?.kind === 'making'
       ? [{ id: 'mashup', tone: 'info', text: 'Separação cancelada', actions: ['retry', 'dismiss'] }] : [] }
@@ -128,6 +135,14 @@ function Gallery() {
   const [asking, setAsking] = useState(first === 'closing')
   const [{ state }, send] = useReducer(answer, { state: roomOf(first), past: [], future: [] })
   const [chat, setChat] = useState(chatOf(first))
+  useEffect(() => {
+    if (!search.has('abrir')) return
+    const timer = setTimeout(() => {
+      const btn = document.querySelector<HTMLElement>('.bridge-icon, .bridge-pill')
+      if (btn?.getAttribute('aria-expanded') === 'false') btn.click()
+    }, 50)
+    return () => clearTimeout(timer)
+  }, [scene])
   const act = useCallback((action: RoomAction) => {
     setLast(JSON.stringify(action))
     send(action)

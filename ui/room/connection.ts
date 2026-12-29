@@ -29,7 +29,7 @@ function reuse<T>(old: unknown, next: T): T {
 }
 
 function place(
-  { state, song, startSample, endSample, changeSample, mix }: NonNullable<RoomStatus['playback']>, sampleRate: number, sound?: Sound,
+  { state, song, startSample, endSample, changeSample, mix, bridge }: NonNullable<RoomStatus['playback']>, sampleRate: number, sound?: Sound,
 ): Playback {
   const seconds = (from: number, to: number) => sound ? Math.max(0, to - from) / sound.sampleRate : 0
   const now = sound?.sample ?? 0
@@ -45,6 +45,7 @@ function place(
       elapsed: Math.min(total, seconds(mix.startSample, now)), total,
     }
   }
+  if (bridge) playback.bridge = bridge
   return playback
 }
 
@@ -280,8 +281,9 @@ export function createRoom(transport: Transport, beforeSeparating?: BeforeSepara
         // Not before, so the focus goes from the button that tried again to the work.
         if (isFirst) refusal = undefined
         draw()
-        // The queue is back while the person waits, so the choice is over.
+        // The queue is back while the person waits, so the choice or editor is over.
         if (isFirst && status?.mashup) void ask({ type: 'cancelMashup' })
+        if (isFirst && status?.editor) void ask({ type: 'cancelTransition' })
       }, mine.stop.signal)
     } catch { problem = { failed: errorMessage('InternalError') } }
     const left = !!mine.work && [voiceId, baseId].some(id => nameOf(id) === undefined)

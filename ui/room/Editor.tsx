@@ -1,15 +1,16 @@
-import { Check, createLucideIcon, X } from 'lucide-react'
+import { AudioLines, Check, createLucideIcon, Layers, Mic, X } from 'lucide-react'
 import { useId, useLayoutEffect, useRef, useState, type MouseEvent } from 'react'
 import { IconButton } from './IconButton'
 import { Picture, room, start } from './Picture'
 import { Radios } from './Radios'
-import { applyDraft, changeType, closest, editKey } from './rules'
+import { applyDraft, changeType, closest, editKey, type EditorDraft } from './rules'
 import type { QueuedSong, RoomAction, RoomState, Transition, TransitionType } from './state'
 import { SuggestionKind } from './Suggestion'
-import { orderWaits, seconds, transitions, typeTip } from './texts'
+import { mashupChoice, mashupTip, orderWaits, seconds, transitions, typeTip } from './texts'
 import { transitionIcons } from './TransitionIcons'
 
 const types = Object.keys(transitions) as TransitionType[]
+type ChoiceType = TransitionType | 'mashup'
 
 /** The library has none of these, so they follow its lines: the same rows of the queue, held or being arranged. */
 const rows = ['M3 5h8', 'M3 12h8', 'M3 19h8'].map((d): ['path', Record<string, string>] => ['path', { d, key: d }])
@@ -32,7 +33,7 @@ export function Editor({ editor, song, automaticOrder, act, say }: {
   editor: NonNullable<RoomState['editor']>, song: QueuedSong, automaticOrder?: boolean
   act: (action: RoomAction) => void, say: (text: string) => void
 }) {
-  const { from, transition, choices } = editor
+  const { from, transition, choices, mashup } = editor
   const id = useId()
   const section = useRef<HTMLElement>(null)
   // Tipo comes before Duração.
@@ -40,18 +41,27 @@ export function Editor({ editor, song, automaticOrder, act, say }: {
   const [inside, setInside] = useState(true)
   const [onWaits, setOnWaits] = useState(false)
   // Missing until the first change by hand.
-  const [asked, setAsked] = useState<Transition>()
+  const [asked, setAsked] = useState<EditorDraft>()
   // The last duration chosen by hand. Going through the types with the arrows does not change it.
   const [picked, setPicked] = useState<Transition>()
+  const isMashup = asked === 'mashup' || (!asked && !!mashup?.bridgeId)
   // The durations that fit can change while the music plays.
-  const draft = closest(editor, asked ?? transition)
-  const { durations, reason, blocked } = choices[draft.type]
-  const suggestion = song.blocked ? undefined : editor.suggestion
+  const draft = closest(editor, asked && asked !== 'mashup' ? asked : transition)
+  const { durations, reason, blocked } = isMashup ? { durations: [], reason: undefined, blocked: mashup?.blocked } : choices[draft.type]
+  const suggestion = song.blocked || mashup?.bridgeId ? undefined : editor.suggestion
   const places = placesOf(durations), chosen = durations.findIndex(({ beats }) => beats === draft.beats)
-  const written = song.blocked ?? blocked ?? reason
+  const mashupNote = isMashup
+    ? (mashup?.bridgeId ? `Voz de ${from} sobre a base de ${song.name}. Escolha outra transição acima para tirar o mashup.`
+      : mashup?.reason ? `${mashupChoice.help} ${mashup.reason}` : mashupChoice.help)
+    : undefined
+  const written = song.blocked ?? blocked ?? (isMashup ? mashupNote : reason)
   const help = written && id + 'why'
 
-  function pickType(type: TransitionType) {
+  function pickType(type: ChoiceType) {
+    if (type === 'mashup') {
+      setAsked('mashup')
+      return
+    }
     const next = changeType(editor, type, picked)
     setAsked(next)
     // The type says the rest by itself, when it gets the focus.
@@ -92,19 +102,33 @@ export function Editor({ editor, song, automaticOrder, act, say }: {
       onKeyDown={event => { if (event.key === 'Tab') event.stopPropagation() }}>
       {editor.orderWaits && <span className="dot" />}</IconButton>}
     <div className="kind">
-      <Radios label="Tipo" className="types" value={draft.type} pick={pickType} describedBy={help} options={types.map(type => {
-        const Icon = transitionIcons[type], { blocked } = choices[type]
-        return { value: type, name: transitions[type].name, help: transitions[type].help, tip: typeTip(type, blocked), blocked, children: <Icon /> }
-      })} />
-      <strong aria-hidden="true">{transitions[draft.type].name}</strong>
+      <Radios label="Tipo" className="types" value={isMashup ? 'mashup' : draft.type} pick={pickType} describedBy={help} options={[
+        ...types.map(type => {
+          const Icon = transitionIcons[type], { blocked } = choices[type]
+          return { value: type as ChoiceType, name: transitions[type].name, help: transitions[type].help, tip: typeTip(type, blocked), blocked, children: <Icon /> }
+        }),
+        ...mashup ? [{
+          value: 'mashup' as ChoiceType,
+          name: mashupChoice.name,
+          help: mashup.reason ? `${mashupChoice.help} ${mashup.reason}` : mashupChoice.help,
+          tip: mashupTip(mashup),
+          blocked: mashup.blocked,
+          children: <Layers />,
+        }] : [],
+      ]} />
+      <strong aria-hidden="true">{isMashup ? mashupChoice.name : transitions[draft.type].name}</strong>
     </div>
     <div>
-      <div className="stage">
-        <Picture type={draft.type} length={places[chosen] ?? 1} />
+      <div className={isMashup ? 'stage mashup-stage' : 'stage'}>
+        {isMashup ? <div className="mashup-visual" aria-hidden="true">
+          <span className="part"><Mic />Voz</span>
+          <Layers className="accent" />
+          <span className="part"><AudioLines />Base</span>
+        </div> : <Picture type={draft.type} length={places[chosen] ?? 1} />}
         <span aria-hidden="true">{from}</span><span aria-hidden="true">{song.name}</span>
-        {reason && <span className="wall" />}
+        {!isMashup && reason && <span className="wall" />}
       </div>
-      <div className="axis">
+      <div className={isMashup ? 'axis full' : 'axis'}>
         {durations.length > 0 && <Radios label="Duração" className="stops" value={draft.beats} pick={pickDuration} describedBy={help}
           options={durations.map(({ beats, seconds: length }, i) => ({ value: beats, name: seconds(length),
             style: { left: start + room * places[i] + '%' }, children: length + ' s' }))} />}
@@ -113,7 +137,7 @@ export function Editor({ editor, song, automaticOrder, act, say }: {
     </div>
     <div className="finish">
       <IconButton icon={Check} name="Aplicar" className="icon primary" blocked={song.blocked ?? blocked}
-        onClick={() => act(applyDraft(editor, draft))} />
+        onClick={() => act(applyDraft(editor, isMashup ? 'mashup' : draft))} />
       <IconButton icon={X} name="Cancelar" className="icon framed" onClick={() => act({ type: 'cancelTransition' })} />
     </div>
     {suggestion && Suggested && <div className="offer" role="group" aria-label="Sugestão de transição">

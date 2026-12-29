@@ -1396,7 +1396,8 @@ TEST_CASE("The open editor tells whether a mashup fits, why it does not, or whic
     };
     CHECK_FALSE(read()["editor"].has("mashup"));
 
-    room.current.editor->mashup = room::TransitionEditor::Mashup{"s1", std::nullopt, "Mesmo ritmo e tom.", std::nullopt};
+    room.current.editor->mashup =
+        room::TransitionEditor::Mashup{"s1", std::nullopt, "Mesmo ritmo e tom.", std::nullopt};
     CHECK(encode(read()["editor"]["mashup"]) == R"({"reason":"Mesmo ritmo e tom.","voiceId":"s1"})");
 
     room.current.editor->mashup =

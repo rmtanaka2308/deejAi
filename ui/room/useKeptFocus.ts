@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, type FocusEvent } from 'react'
+import { visibleQueue } from './rules'
 import type { QueuedSong } from './state'
 
 const isFocusLost = () => !document.activeElement || document.activeElement === document.body
@@ -22,9 +23,10 @@ export function useKeptFocus(queue: QueuedSong[]) {
     // The work of a mashup ended, so another one can start.
     if (gone.closest('.job')) return ref.current?.querySelector<HTMLElement>('.mashup')?.focus()
     const id = gone.closest('[data-song]')?.getAttribute('data-song')
-    const place = (songs: QueuedSong[]) => songs.findIndex(s => s.id === id)
+    const place = (songs: QueuedSong[]) => visibleQueue(songs).findIndex(s => s.id === id)
     // The row of the same song, or the one that took its place.
-    const row = ref.current?.querySelectorAll<HTMLElement>('li[data-song]')[place(now) < 0 ? Math.min(place(last), now.length - 1) : place(now)]
+    const visibleNow = visibleQueue(now)
+    const row = ref.current?.querySelectorAll<HTMLElement>('li[data-song]')[place(now) < 0 ? Math.min(place(last), visibleNow.length - 1) : place(now)]
     // The same kind of control. The one that plays never takes the place of another, or the next Enter would change songs.
     const kind = ['[data-remove]', '[data-play]'].find(kind => gone.matches(kind)) ?? '[aria-expanded]'
     const chosen = '[role="radio"][aria-checked="true"]'

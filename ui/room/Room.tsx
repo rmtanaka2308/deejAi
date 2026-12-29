@@ -78,7 +78,7 @@ export function Room({ state, act, levels }: { state: RoomState, act: (action: R
       <p>Arraste arquivos ou uma pasta para cá. A Sala {automaticOrder && 'escolhe a ordem e '}mistura as músicas.</p>
       <div className="row"><AddSongs act={act} /></div>
     </section> : <>
-      <Player playback={playback} queue={queue} blocked={blocked} output={output} shuffle={shuffle} levels={levels} coming={coming} change={change} act={act} />
+      <Player playback={playback} queue={queue} blocked={blocked} output={output} shuffle={shuffle} editorSongId={editor?.songId} levels={levels} coming={coming} change={change} act={act} />
       {mashup?.kind === 'choosing' ? <section className="queue" aria-label="Fila">
         <Notices notices={notices} canUndo={canUndo} act={act} />
         <MashupChoice pairs={mashup.pairs} mashups={mashup.mashups} songs={songs} act={act} say={say} />

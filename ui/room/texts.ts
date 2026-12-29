@@ -1,5 +1,5 @@
 import { megabytes } from '../stemModel'
-import type { CurrentTransition, MashupWork, TransitionType } from './state'
+import type { CurrentTransition, MashupWork, RoomState, TransitionType } from './state'
 
 /** `name` stands alone. `short` goes after the word "Transição" in the queue. In the order of the editor. */
 export const transitions: Record<TransitionType, { name: string, short: string, help: string }> = {
@@ -22,6 +22,18 @@ export const transitions: Record<TransitionType, { name: string, short: string, 
 export function typeTip(type: TransitionType, blocked?: string) {
   const { name, help } = transitions[type]
   return blocked ? `${name} não está disponível. ${blocked}` : `${name}: ${help[0].toLowerCase()}${help.slice(1)}`
+}
+
+export const mashupChoice = {
+  name: 'Mashup',
+  short: 'mashup',
+  help: 'Voz da música atual sobre a base da próxima.',
+}
+
+export function mashupTip(mashup: NonNullable<NonNullable<RoomState['editor']>['mashup']>) {
+  if (mashup.blocked) return `Mashup não está disponível. ${mashup.blocked}`
+  const base = `Mashup: ${mashupChoice.help[0].toLowerCase()}${mashupChoice.help.slice(1)}`
+  return mashup.reason && !mashup.bridgeId ? `${base} ${mashup.reason}` : base
 }
 
 export const suggestionsOff = 'Sugestões desligadas. A fila continua em ordem automática.'
