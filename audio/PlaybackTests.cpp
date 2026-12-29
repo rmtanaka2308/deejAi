@@ -2587,13 +2587,17 @@ TEST_CASE_METHOD(Fixture, "Incremental edits and rebuilds agree after command se
     run(SetQueueShuffleCommand{true});
     run(SetChosenTransitionCommand{entry, ChosenTransition{TransitionType::BassSwap, 16, entry2}});
     run(RemoveFromQueueCommand{entry2});
+    // Stored for the prepared files. The playback does not use them yet (ADR 0016).
+    run(SetClipPitchCommand{first, 1});
+    run(SetClipStemLevelsCommand{first, {{"vocals", {{0, -120}}}}});
     const auto mixed = engine.render(0, 24000);
     for (int channel = 0; channel < 2; ++channel)
         for (int i = 0; i < 24000; ++i)
             if (!(std::abs(dry[channel][i] - mixed[channel][i]) <= tolerance))
             {
                 CAPTURE(channel, i);
-                FAIL("Routing, pan, mute, solo, effects, a transition or the queue changed playback");
+                FAIL("Routing, pan, mute, solo, effects, a transition, the queue, the pitch or the stems changed "
+                     "playback");
             }
     // The comparisons below cover playback without it again.
     run(RemoveTransitionInfoCommand{transition});

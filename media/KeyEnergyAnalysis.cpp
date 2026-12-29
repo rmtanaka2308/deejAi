@@ -1,4 +1,5 @@
 #include "KeyEnergyAnalysis.h"
+#include "FftwMutex.h"
 
 #include <algorithm>
 #include <array>
@@ -37,9 +38,7 @@ double squareSum(std::span<const float> samples)
 void analyzePitch(KeyEnergyAnalysis &result, std::span<const float> mono, std::size_t rate,
                   const AnalysisControl &control)
 {
-    // libkeyfinder 2.2.8 locks FFTW plan creation but not destruction.
-    static std::mutex planMutex;
-    const std::lock_guard lock(planMutex);
+    const std::lock_guard lock(detail::fftwMutex);
     KeyFinder::KeyFinder finder;
     std::vector<double> total(BANDS);
     std::array<std::size_t, KeyFinder::SILENCE> counts{};

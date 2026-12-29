@@ -1,6 +1,7 @@
 // Acceptance tests for F1-16, part 3B, and for the bars of the Sala (RF-30): the project's songs are analyzed in the
 // background and read by the contract.
 // Except for assembling the session, they only use requests and answers in JSON.
+#include "AnalysisCache.h"
 #include "AudioAnalysis.h"
 #include "CommandBridge.h"
 #include "ImportJob.h"
@@ -535,6 +536,23 @@ TEST_CASE("Opening a project finds its analyses in the cache, and a changed file
         media = session.import(writeSong(temp.path() / "song.wav", song(12, 120)));
         summary = encode(session.settled(media, "ready")["summary"]);
         saved = session.bus->snapshot();
+    }
+    SECTION("The current format is ready to use")
+    {
+    }
+    SECTION("The previous format only needs the new harmony pass")
+    {
+        const auto cache = folder / "cache" / "analise";
+        const auto entry = fs::directory_iterator(cache)->path();
+        const auto analysis = media::detail::loadAnalysis(cache, entry.stem().string(), rate, 12 * rate);
+        REQUIRE(analysis);
+        REQUIRE_FALSE(analysis->harmony.empty());
+        std::ofstream(entry, std::ios::binary)
+            << media::detail::encodeAnalysis(*analysis, media::detail::preHarmonyVersion());
+        CHECK_FALSE(media::detail::loadAnalysis(cache, entry.stem().string(), rate, 12 * rate));
+        Session upgraded(folder, missingModel, &saved);
+        CHECK(encode(upgraded.settled(media, "ready")["summary"]) == summary);
+        CHECK(media::detail::loadAnalysis(cache, entry.stem().string(), rate, 12 * rate) == analysis);
     }
     // Without a model, only the cache can answer.
     Session session(folder, missingModel, &saved);

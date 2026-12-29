@@ -18,9 +18,9 @@ namespace
 {
 // Raise this when a change in the rules for beats, tempo, grid, key, energy or loudness changes any result, or when a
 // new version of a library does. The test "Changing a result requires a new cache version" fails until you do.
-#define DEEJAI_ANALYSIS_RULES "2"
+#define DEEJAI_ANALYSIS_RULES "3"
 
-// Ten hours of music take about 4 MB.
+// Includes twelve floating-point weights per bar.
 constexpr std::uint64_t maxFileBytes = 64U << 20;
 
 template <class File, class Analysis, class Version> void describe(File &file, Analysis &analysis, Version &version)
@@ -34,7 +34,7 @@ template <class File, class Analysis, class Version> void describe(File &file, A
         file.text("]");
     };
     const auto block = [&](auto &value) { pair(value.startSample, value.endSample); };
-    auto &[sha256, sampleRate, durationSamples, beats, grid, keyEnergy, loudness] = analysis;
+    auto &[sha256, sampleRate, durationSamples, beats, grid, keyEnergy, loudness, harmony] = analysis;
 
     file.text("{\n  \"formatVersion\": ");
     file.number(version.format);
@@ -80,6 +80,27 @@ template <class File, class Analysis, class Version> void describe(File &file, A
     file.optional(loudness.integratedLufs, number);
     file.text(",\n  \"peakDbfs\": ");
     file.number(loudness.peakDbfs);
+    if (version.format == 2)
+        return;
+    file.text(",\n  \"harmony\": ");
+    file.list(harmony, [&](auto &bar) {
+        file.text("[");
+        file.number(bar.startSample);
+        for (auto &weight : bar.chroma)
+        {
+            file.text(", ");
+            file.number(weight);
+        }
+        file.text(", ");
+        file.optional(bar.chord, [&](auto &chord) {
+            file.text("[");
+            file.enumerator(chord.root);
+            file.text(", ");
+            file.enumerator(chord.mode);
+            file.text("]");
+        });
+        file.text("]");
+    });
 }
 
 // The last sample where the model can place a beat. Its frames are 20 ms apart and resampling can round the length
@@ -128,9 +149,36 @@ bool energyCovers(const std::vector<EnergyPoint> &energy, std::int64_t durationS
 }
 
 // The checksum already catches a damaged file. This catches a whole one that no analysis could have written.
-bool isPossible(const AudioAnalysis &analysis)
+bool validHarmony(const AudioAnalysis &analysis)
 {
-    const auto &[sha256, sampleRate, durationSamples, beats, grid, keyEnergy, loudness] = analysis;
+    const auto &starts = analysis.beats.downbeats;
+    std::size_t i = 0;
+    for (const auto &bar : analysis.harmony)
+    {
+        if (i >= starts.size() || bar.startSample != starts[i++] || bar.startSample >= analysis.durationSamples)
+            return false;
+        double sum = 0;
+        for (double weight : bar.chroma)
+        {
+            if (!(weight >= 0 && weight <= 1))
+                return false;
+            sum += weight;
+        }
+        if (sum != 0 && std::abs(sum - 1) > 1e-9)
+            return false;
+        if (const auto &chord = bar.chord;
+            chord && (sum == 0 || chord->root < PitchClass::C || chord->root > PitchClass::B ||
+                      chord->mode < Mode::Major || chord->mode > Mode::Minor))
+            return false;
+    }
+    return i == starts.size() || starts[i] >= analysis.durationSamples;
+}
+
+bool isPossible(const AudioAnalysis &analysis, bool legacy)
+{
+    const auto &[sha256, sampleRate, durationSamples, beats, grid, keyEnergy, loudness, harmony] = analysis;
+    if (!legacy && !validHarmony(analysis))
+        return false;
     // A corrected hit can follow the last frame, and an unchanged frame can round past the end.
     const auto last = std::max(durationSamples - 1, lastModelFrame(durationSamples, sampleRate));
     if (!increasesWithin(beats.beats, last) || !increasesWithin(beats.downbeats, last) ||
@@ -180,7 +228,12 @@ template <class Action> bool succeeds(Action action) noexcept
 
 CacheVersion currentCacheVersion()
 {
-    return {2, "beat model " DEEJAI_BEAT_MODEL_SHA256 ", rules " DEEJAI_ANALYSIS_RULES};
+    return {3, "beat model " DEEJAI_BEAT_MODEL_SHA256 ", rules " DEEJAI_ANALYSIS_RULES};
+}
+
+CacheVersion preHarmonyVersion()
+{
+    return {2, "beat model " DEEJAI_BEAT_MODEL_SHA256 ", rules 2"};
 }
 
 std::string encodeAnalysis(const AudioAnalysis &analysis, const CacheVersion &version)
@@ -196,7 +249,7 @@ std::string encodeAnalysis(const AudioAnalysis &analysis, const CacheVersion &ve
 }
 
 std::optional<AudioAnalysis> loadAnalysis(const std::filesystem::path &directory, const std::string &audioSha256,
-                                          int sampleRate, std::int64_t durationSamples)
+                                          int sampleRate, std::int64_t durationSamples, bool *needsHarmony)
 {
     std::optional<AudioAnalysis> result;
     const bool found = succeeds([&] {
@@ -207,9 +260,15 @@ std::optional<AudioAnalysis> loadAnalysis(const std::filesystem::path &directory
         CacheVersion version;
         describe(file, result.emplace(), version);
         // Writing it again must give the same bytes, which checks the versions, the checksum and the end of the file.
-        return file.ok && encodeAnalysis(*result, currentCacheVersion()) == *text &&
-               result->audioSha256 == audioSha256 && result->sampleRate == sampleRate &&
-               result->durationSamples == durationSamples && isPossible(*result);
+        // Only rules 3 added harmony without changing any other field.
+        constexpr bool canUpgrade = std::string_view(DEEJAI_ANALYSIS_RULES) == "3";
+        const bool legacy = canUpgrade && needsHarmony && version.format == 2;
+        if (needsHarmony)
+            *needsHarmony = legacy;
+        const auto expected = legacy ? preHarmonyVersion() : currentCacheVersion();
+        return file.ok && encodeAnalysis(*result, expected) == *text && result->audioSha256 == audioSha256 &&
+               result->sampleRate == sampleRate && result->durationSamples == durationSamples &&
+               isPossible(*result, legacy);
     });
     if (!found)
         result.reset();

@@ -2,12 +2,14 @@
 
 #include "AnalysisControl.h"
 #include "BeatGrid.h"
+#include "ChordAnalysis.h"
 #include "Loudness.h"
 
 #include <cstdint>
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace deejai::media
 {
@@ -21,6 +23,7 @@ struct AudioAnalysis
     BeatGrid grid;
     KeyEnergyAnalysis keyEnergy;
     Loudness loudness;
+    std::vector<BarHarmony> harmony{};
     bool operator==(const AudioAnalysis &) const = default;
 };
 

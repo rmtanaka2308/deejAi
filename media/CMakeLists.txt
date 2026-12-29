@@ -1,4 +1,5 @@
 find_package(FFMPEG REQUIRED)
+find_package(FFTW3 CONFIG REQUIRED)
 find_package(KeyFinder CONFIG REQUIRED)
 find_library(ONNXRUNTIME_LIBRARY NAMES onnxruntime REQUIRED)
 find_path(ONNXRUNTIME_INCLUDE_DIR onnxruntime_cxx_api.h REQUIRED)
@@ -11,6 +12,7 @@ add_library(deejai_media STATIC
     BeatGrid.cpp
     CacheFiles.cpp
     ChildProgram.cpp
+    ChordAnalysis.cpp
     FlacWriter.cpp
     KeyEnergyAnalysis.cpp
     LogMel.cpp
@@ -39,7 +41,7 @@ add_library(deejai_media STATIC
 target_include_directories(deejai_media PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_include_directories(deejai_media PRIVATE ${FFMPEG_INCLUDE_DIRS} ${ONNXRUNTIME_INCLUDE_DIR})
 target_link_directories(deejai_media PRIVATE ${FFMPEG_LIBRARY_DIRS})
-target_link_libraries(deejai_media PUBLIC core PRIVATE deejai_signalsmith ${FFMPEG_LIBRARIES} "${ONNXRUNTIME_LIBRARY}" KeyFinder::keyfinder)
+target_link_libraries(deejai_media PUBLIC core PRIVATE deejai_signalsmith ${FFMPEG_LIBRARIES} "${ONNXRUNTIME_LIBRARY}" KeyFinder::keyfinder FFTW3::fftw3)
 # Names the model in the cache of analyses, so another model never reuses them.
 target_compile_definitions(deejai_media PRIVATE DEEJAI_BEAT_MODEL_SHA256="${beat_hash}")
 

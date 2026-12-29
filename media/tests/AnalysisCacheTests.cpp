@@ -81,6 +81,8 @@ AudioAnalysis syntheticAnalysis()
         analysis.keyEnergy.energy.push_back({(i - 1) * std::int64_t{rate} / 2, -20 - 1.0 / (3 * i)});
     }
     analysis.keyEnergy.key = MusicalKey{PitchClass::FSharp, Mode::Minor};
+    for (auto start : analysis.beats.downbeats)
+        analysis.harmony.push_back({start, {}, {}});
     analysis.keyEnergy.sectionAgreement = 2.0 / 3;
     analysis.loudness = {-41.0 / 3, -1.0 / 3};
     analysis.grid = buildBeatGrid(analysis.beats, analysis.keyEnergy.energy, analysis.durationSamples, rate);
@@ -126,7 +128,7 @@ TEST_CASE("Changing a result requires a new cache version", "[analysis]")
                   keyEnergy.energy.size(), energy, *loudness.integratedLufs, loudness.peakDbfs);
     INFO("The analysis gives another result, but the caches of the users still have the old one. Raise "
          "DEEJAI_ANALYSIS_RULES in AnalysisCache.cpp first, and only then update the line below.");
-    CHECK(std::string(summary.data()) == "rules 2: 124.00 BPM, beats 68/111918, bar starts 17/26745, share 0.99, "
+    CHECK(std::string(summary.data()) == "rules 3: 124.00 BPM, beats 68/111918, bar starts 17/26745, share 0.99, "
                                          "blocks 8, key 8A 1.00, energy 66/-1426.0, loudness -17.8, peak 0.1");
 }
 
@@ -144,6 +146,7 @@ TEST_CASE("The cache gives back exactly what was saved", "[analysis]")
         analysis.keyEnergy.key.reset();
         analysis.keyEnergy.sectionAgreement.reset();
         analysis.beats.downbeats.clear();
+        analysis.harmony.clear();
     }
     SECTION("Without a loudness, but with a peak")
     {
@@ -462,6 +465,7 @@ TEST_CASE("A damaged sample counts as silence, as in the time stretch", "[analys
     CHECK(damaged.beats == silent.beats);
     CHECK(damaged.grid == silent.grid);
     CHECK(damaged.keyEnergy == silent.keyEnergy);
+    CHECK(damaged.harmony == silent.harmony);
 }
 
 TEST_CASE("Progress reaches 1 only on success, and exceptions from callbacks do not escape", "[analysis]")

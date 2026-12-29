@@ -107,7 +107,11 @@ A conta é a da norma [ITU-R BS.1770-4](https://www.itu.int/rec/R-REC-BS.1770-4-
 
 ## Análise completa e cache (`AudioAnalysis.h`)
 
-`analyzeAudio` recebe o WAV que `decodeToWav` gravou e devolve batidas, grade com confiança, tom, energia e volume. É o mesmo resultado de chamar `analyzeBeats`, `analyzeKeyEnergy` e `buildBeatGrid` separados, com a média dos canais quando o WAV é estéreo, e `LoudnessMeter` com os canais como estão no arquivo. O volume sai da mesma leitura que junta os canais. O resultado fica em um arquivo, então a segunda vez não roda o modelo. Roda em segundo plano e nunca na thread de áudio.
+`analyzeAudio` recebe o WAV que `decodeToWav` gravou e devolve batidas, grade com confiança, tom, energia, volume e harmonia por compasso. É o mesmo resultado de chamar `analyzeBeats`, `analyzeKeyEnergy`, `buildBeatGrid` e `analyzeChords` separados, com a média dos canais quando o WAV é estéreo, e `LoudnessMeter` com os canais como estão no arquivo. O volume sai da mesma leitura que junta os canais. O resultado fica em um arquivo, então a segunda vez não roda o modelo. Roda em segundo plano e nunca na thread de áudio.
+
+**Acordes por compasso.** Cada primeiro tempo dentro do WAV inicia um trecho até o próximo ou até o fim do áudio. A introdução anterior à primeira marca fica de fora. Sem marcas, a lista fica vazia. Em cada trecho, a FFTW mede os picos de frequência entre 65 e 2.000 Hz. O perfil `chroma` reúne a força relativa das 12 notas, de Dó a Si, somando as oitavas. No silêncio, todos os valores são zero.
+
+O campo `chord` só indica uma tríade maior ou menor quando suas três notas somam pelo menos 60% da energia dos picos, cada uma responde por pelo menos 8% e a vantagem sobre a segunda opção chega a 6 pontos percentuais. São limites conservadores para evitar adivinhar um acorde com notas ausentes ou ambíguas. O tom global não participa da escolha. Mesmo sem acorde, o perfil fica disponível.
 
 **Quando o cache vale.** Cada música tem um arquivo `<SHA-256 do WAV>.json` na pasta recebida em `cacheDirectory`. Como o nome vem do conteúdo:
 
@@ -133,8 +137,8 @@ A última marca pode estar depois do último passo de 20 ms se a correção enco
 **Versão.** O arquivo diz qual modelo e quais regras o fizeram:
 
 - o modelo entra pelo SHA-256 fixado em `cmake/BeatModel.cmake`, então trocá-lo já invalida o cache. `analyzeBeats` lê o arquivo do modelo uma vez, confere esses bytes e executa os mesmos bytes, então trocar o arquivo no meio da análise não muda o resultado. Qualquer outro arquivo é recusado com `ModelUnavailable`;
-- as regras de batida, grade, tom, energia e volume são o número `DEEJAI_ANALYSIS_RULES`, em `AnalysisCache.cpp`. **Ao mudar uma regra que altera algum resultado, suba esse número.** O teste "Changing a result requires a new cache version" analisa uma música fixa e falha quando o resultado muda. Ele cobre uma música só: uma mudança que não a afeta passa sem aviso. A grade tem uma proteção a mais, porque é recalculada na leitura;
-- os campos do arquivo são o `formatVersion`. Suba-o ao criar, tirar ou mudar um campo: a versão 2 trouxe o volume e o pico.
+- as regras de batida, grade, tom, energia, volume e harmonia são o número `DEEJAI_ANALYSIS_RULES`, em `AnalysisCache.cpp`. **Ao mudar uma regra que altera algum resultado, suba esse número.** O teste "Changing a result requires a new cache version" analisa uma música fixa e falha quando o resultado muda. Ele cobre uma música só: uma mudança que não a afeta passa sem aviso. A grade tem uma proteção a mais, porque é recalculada na leitura;
+- os campos do arquivo são o `formatVersion`. Suba-o ao criar, tirar ou mudar um campo: a versão 2 trouxe o volume e o pico. A versão 3 acrescenta a harmonia. Ao abrir um projeto com cache válido da versão 2, regras 2 e o mesmo modelo, o trabalho em segundo plano relê o WAV e calcula só a harmonia. Se o conteúdo mudou entre as leituras, refaz a análise completa.
 
 **Onde ficam o modelo e o ONNX Runtime.** O app procura `models/beat_this_final0.onnx` ao lado do próprio executável, e o build copia o modelo para lá. O vcpkg copia `onnxruntime.dll` 1.32 para a pasta de todo executável que usa a análise. A cópia ao lado do programa é a que o Windows carrega, e não a 1.17 que o Windows 11 traz em `System32`; com uma versão incompatível, a análise responde `ModelUnavailable`. O teste `app.analysis` roda só esses três arquivos fora da pasta de build, em um caminho com acento. No Linux, a biblioteca ainda vem da pasta de build.
 
