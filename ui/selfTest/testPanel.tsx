@@ -39,6 +39,15 @@ export async function testPanel(expect: Expect) {
     'Pausar is round', `${width} x ${height}`)
   expect(!button(screen.player, 'Repetir'), 'there is no Repetir button before it works', 'one')
 
+  // What comes next leaves during a change, and the bars behind the words must not jump then (#554).
+  const tall = ([['one song', { playback, queue }], ['a change', scenes.mixing.state], ['a mashup next', scenes.bridgeNext.state],
+    ['a mashup', scenes.bridgePlaying.state]] as const).map(([when, state]) => {
+    screen.show(state)
+    return { when, height: Math.round(box(screen.player).height) }
+  })
+  expect(tall.every(({ height }) => height === tall[0].height), 'the panel keeps its height, whatever plays', tall)
+  screen.show({ playback, queue })
+
   // Going back, also while the songs change. The engine chooses the song.
   for (const [when, state] of [['while a song plays', { playback }], ['during a change', scenes.mixing.state]] as const) {
     screen.show(state)
@@ -55,7 +64,7 @@ export async function testPanel(expect: Expect) {
     const got = found.join(' ').replace(/\s+/g, ' ').trim()
     expect(got === wanted, `the player only writes "${wanted}"`, got)
   }
-  written({ playback }, 'Maré Nina Sul · 120 BPM A seguir Brisa · Lia Vale 02:24 04:00')
+  written({ playback }, 'Maré Nina Sul · 120 BPM A seguir Brisa · Lia Vale Transição · suave · 8 s 02:24 04:00')
   written(scenes.mixing.state, 'Maré → Lume Nina Sul → Caio Luz 00:10 00:16')
   for (const [what, element, wanted] of [
     ['what Voltar ao começo is, because it does not wait', button(screen.player, 'Voltar ao começo')!, 'Voltar ao começo'],
