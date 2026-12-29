@@ -84,8 +84,8 @@
 .room .stack { display: grid; gap: var(--space-sm); }
 .room .grow { flex: 1; min-width: min(24ch, 100%); }
 .room .push { margin-left: auto; }
-.room .auto-mode { flex: 1 1 28rem; min-width: 0; }
-.room .auto-mode .name { flex: 1 1 16rem; }
+.room .auto-mode { flex: 1 1 calc(28 * var(--space-lg)); min-width: 0; }
+.room .auto-mode .name { flex: 1 1 calc(16 * var(--space-lg)); }
 .room .auto-mode button[aria-pressed] { display: inline-flex; gap: var(--space-sm); align-items: center; }
 .room .auto-mode button[aria-pressed="true"] { color: var(--action); border-color: var(--action); }
 .room .empty .auto-mode { max-width: 64ch; margin-top: var(--space-md); }
