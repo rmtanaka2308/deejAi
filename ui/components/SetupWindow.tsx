@@ -20,6 +20,7 @@ export type Setup = ReturnType<typeof useSetup>
  */
 export function useSetup(chat: ChatState | undefined, act: ChatAct, onTalk: () => void) {
   const [view, setView] = useState(closed)
+  const fromRoom = useRef<HTMLButtonElement>(null)
   /** The person asked for something, and the app does not know yet whether the AI is ready. */
   const [waiting, setWaiting] = useState(false)
   const [missed, setMissed] = useState(false)
@@ -84,14 +85,20 @@ export function useSetup(chat: ChatState | undefined, act: ChatAct, onTalk: () =
     openSettings: useCallback(() => setView({ settings: true }), []),
     solve: (agent: ChatAgentKind) => { setMissed(false); setView({ settings: true, guide: { agent, from: 'settings' } }) },
     pick: (agent: ChatAgentKind) => { setMissed(false); setView({ settings: false, guide: { agent, from: 'choice' } }) },
+    fromRoom,
     /** Before anything that needs an AI. Who only wants to connect already sees the window. */
-    connect: () => unsure ? setWaiting(true) : openGuide(target),
+    connect: (button?: HTMLButtonElement) => {
+      fromRoom.current = button ?? null
+      if (unsure) setWaiting(true)
+      else openGuide(target)
+    },
     openGuide,
     giveUp: () => setWaiting(false),
     close: () => setView(closed),
     back: () => setView(({ settings, guide }) => guide?.from === 'settings' ? { settings }
       : guide?.from === 'choice' ? { settings, guide: { from: 'chat' } } : closed),
     talk() {
+      fromRoom.current = null
       if (agent && agent !== chat?.agent) void act({ kind: 'chooseAgent', agent })
       onTalk()
       setView(closed)
@@ -168,7 +175,17 @@ export function SetupWindow({ setup, agents, returnTo }: { setup: Setup, agents:
   return <Dialog open={isOpen} disablePointerDismissal onOpenChange={(open, { reason }) => {
     if (!open) (reason === 'escape-key' ? back : close)()
   }}>
-    <DialogContent ref={popup} initialFocus={() => first() ?? true} finalFocus={() => returnTo() ?? true}>
+    <DialogContent ref={popup} initialFocus={() => first() ?? true} finalFocus={() => {
+      const button = setup.fromRoom.current
+      setup.fromRoom.current = null
+      return button?.isConnected ? button : returnTo() ?? true
+    }} onKeyDownCapture={event => {
+      // As in the model list, Escape goes back one level even if a button's tooltip is open.
+      if (event.key !== 'Escape' || event.nativeEvent.isComposing) return
+      event.preventDefault()
+      event.stopPropagation()
+      back()
+    }}>
       {isOpen && <><div className="flex items-center gap-2 border-b border-border py-3 pr-3 pl-6 narrow:pl-4">
         {guide && guide.from !== 'chat' && <IconButton icon={ArrowLeft} name="Voltar" onClick={back} />}
         <DialogTitle>{agent && <Mark agent={agent} />}<span className="min-w-0">{title}</span></DialogTitle>

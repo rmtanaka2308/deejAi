@@ -139,10 +139,15 @@ async function testAutomatic(expect: Expect) {
   try {
     const connect = button(disconnected.place, 'Conectar IA')!
     expect(!disconnected.isOpen && !!connect, 'an empty Sala also offers to connect', disconnected.place.innerText)
+    focusOn(connect)
     flushSync(() => connect.click())
     await soon(() => !!document.querySelector('[role="dialog"]')?.contains(document.activeElement))
     expect(!!document.querySelector('[role="dialog"]')?.contains(document.activeElement),
       'the setup guide takes focus', document.activeElement?.outerHTML.slice(0, 100))
+    disconnected.key('Escape')
+    await soon(() => !document.querySelector('[role="dialog"]') && document.activeElement === connect)
+    expect(!document.querySelector('[role="dialog"]') && document.activeElement === connect,
+      'Esc returns to the connection button in the Sala', document.activeElement?.outerHTML.slice(0, 100))
   } finally { disconnected.close() }
 }
 

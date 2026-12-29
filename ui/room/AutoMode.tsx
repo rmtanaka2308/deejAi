@@ -12,7 +12,7 @@ export const Automatic = createContext<{
   connected: boolean
   failed?: string
   act: ChatAct
-  connect: () => void
+  connect: (button: HTMLButtonElement) => void
   choose: (action: ChatProblemAction) => void
 } | undefined>(undefined)
 
@@ -42,7 +42,7 @@ export function AutoMode({ shuffle }: { shuffle?: boolean }) {
       {refused && !reason && ' Não foi possível mudar o modo. Tente de novo.'}
     </div>
     {problem && (!connected
-      ? <button type="button" onClick={connect}>Conectar IA</button>
+      ? <button type="button" aria-haspopup="dialog" onClick={event => connect(event.currentTarget)}>Conectar IA</button>
       : <>
         {actions.includes('switchAgent') && <button type="button" onClick={() => choose('switchAgent')}>Trocar de agente</button>}
         {actions.includes('chooseModel') && <button type="button" onClick={() => choose('chooseModel')}>Trocar de modelo</button>}
