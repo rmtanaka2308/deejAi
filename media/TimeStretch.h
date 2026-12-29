@@ -37,6 +37,10 @@ enum class StretchErrorCode
     SourceChanged,        // another program changed the source while it was being read; only the cache checks this
     OutputAlreadyExists,
     WriteFailed,
+    // Only the cache gives these three.
+    StemsMissing,    // the volume of a part changes where there are no stems
+    StemsUnreadable, // damaged, deleted or of another song
+    NoMemory,
     InternalError,
 };
 

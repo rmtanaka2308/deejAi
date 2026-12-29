@@ -1,5 +1,7 @@
 #pragma once
 
+#include "ProjectModel.h"
+#include "StemCache.h"
 #include "TimeStretch.h"
 
 #include <cstdint>
@@ -18,8 +20,8 @@ struct StretchCacheOptions
     // Created when missing. Anyone may delete it at any time: what is missing is made again.
     std::filesystem::path cacheDirectory;
 
-    // The same as in StretchOptions. At a ratio of 1 with its own pitch, play the source itself: a copy of it would
-    // only take space.
+    // The same as in StretchOptions. At a ratio of 1 with its own pitch and all its parts at 0 dB, play the source
+    // itself: a copy of it would only take space.
     double speedRatio = 1.0;
     int projectSampleRate = 48000;
 
@@ -35,6 +37,14 @@ struct StretchCacheOptions
 
     // The same as in StretchOptions.
     int pitchSemitones = 0;
+
+    // The volume of each part along the song, as in Clip::stemLevels, in samples of the source. When every part stays
+    // at 0 dB, the file is the same as without them.
+    StemLevels stemLevels{};
+
+    // Of the source, with at least all that is not at 0 dB. Only read to make a file, so one that is ready is found
+    // without them. The cache does not tell apart the stems of two versions of the separator.
+    std::shared_ptr<const CachedStems> stems = nullptr;
 };
 
 struct CachedStretch
@@ -61,9 +71,9 @@ struct StretchCacheResult
     std::uint64_t cacheBytes = 0;
 };
 
-// Gives the path of an imported song at another speed or pitch, stretching it only when the cache does not have it
-// whole. Then deletes the files used the longest ago until the rest fits in the limit. Calls may overlap, on the same
-// folder and even for the same song. Never throws: an exception from a callback ends the preparation with
+// Gives the path of an imported song at another speed, pitch or volume of its parts, making it only when the cache does
+// not have it whole. Then deletes the files used the longest ago until the rest fits in the limit. Calls may overlap,
+// on the same folder and even for the same song. Never throws: an exception from a callback ends the preparation with
 // InternalError. Must never be called on the audio thread.
 StretchCacheResult prepareStretchedWav(const StretchCacheOptions &options);
 } // namespace deejai::media

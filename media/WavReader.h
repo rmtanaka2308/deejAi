@@ -34,6 +34,14 @@ class WavReader
     {
     }
 
+    // Receives the samples of each block that is read, interleaved, with the position of the first frame in the song,
+    // and may change them before anyone else sees them. The sink still gets the bytes of the file. May throw to stop
+    // the reading.
+    void setEdit(std::function<void(std::int64_t, std::span<float>)> edit)
+    {
+        edit_ = std::move(edit);
+    }
+
     // blockFrames is how much is read from the disk at a time.
     WavOpenStatus open(const std::filesystem::path &path, std::size_t blockFrames, std::string &errorMessage);
 
@@ -83,6 +91,7 @@ class WavReader
     bool skip(std::uint64_t size, std::string &errorMessage);
 
     ByteSink sink_;
+    std::function<void(std::int64_t, std::span<float>)> edit_;
     SourceFile file_;
     std::uint64_t position_ = 0; // never past the size that the file had when it was opened
     bool diskFailed_ = false;

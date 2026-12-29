@@ -1,5 +1,6 @@
 #include "CacheFiles.h"
 #include "PlatformFile.h"
+#include "StemMix.h"
 #include "StretchCacheInternal.h"
 #include "TimeStretchInternal.h"
 #include "WavReader.h"
@@ -9,6 +10,7 @@
 #include <cmath>
 #include <exception>
 #include <mutex>
+#include <new>
 #include <optional>
 #include <regex>
 #include <span>
@@ -44,9 +46,15 @@ class Control
     {
     }
 
-    void poll() const
+    // After the first yes, nobody is asked again.
+    bool cancelled()
     {
-        if (options_.isCancelled && options_.isCancelled())
+        return cancelled_ = cancelled_ || (options_.isCancelled && options_.isCancelled());
+    }
+
+    void poll()
+    {
+        if (cancelled())
             throw Cancelled{};
     }
 
@@ -60,12 +68,13 @@ class Control
 
   private:
     const StretchCacheOptions &options_;
+    bool cancelled_ = false;
     double progress_ = 0;
 };
 
-// deejai-stretch-<song, speed, rate, version and pitch>-<checksum of the file>.wav. With the checksum in the name, a
-// file and what proves that it is whole appear together, and no index can get out of step. The number at the end is
-// only used when a damaged file cannot be deleted and holds the name.
+// deejai-stretch-<song, speed, rate, version, pitch and parts>-<checksum of the file>.wav. With the checksum in the
+// name, a file and what proves that it is whole appear together, and no index can get out of step. The number at the
+// end is only used when a damaged file cannot be deleted and holds the name.
 const std::regex &stretchedName()
 {
     static const std::regex pattern("deejai-stretch-([0-9a-f]{32})-([0-9a-f]{32})(-[0-9]+)?\\.wav");
@@ -153,7 +162,7 @@ class Preparation
                     {},
                     options_.speedRatio,
                     options_.projectSampleRate,
-                    [this](double fraction) { control_.report(std::lerp(0.05, 0.98, fraction)); },
+                    [this](double fraction) { control_.report(std::lerp(stretchStart_, 0.98, fraction)); },
                     [this] {
                         control_.poll();
                         return false;
@@ -161,6 +170,9 @@ class Preparation
                     options_.pitchSemitones};
         if (const auto problem = detail::findRequestProblem(stretch_))
             throw Failure{problem->code, problem->message};
+        if (const auto problem = detail::findLevelsProblem(options_.stemLevels))
+            throw Failure{Code::InvalidArgument, *problem};
+        levels_ = detail::withoutUnchanged(options_.stemLevels);
         control_.poll();
 
         const auto folder = detail::toNativeLongPath(options_.cacheDirectory);
@@ -195,6 +207,11 @@ class Preparation
         // Only when it changes the sound, so that everything prepared before the pitch existed is still found.
         if (options_.pitchSemitones != 0)
             text += " pitch " + std::to_string(options_.pitchSemitones);
+        // The same for the parts. The stems have no say in it, not even the version of the separator: a file that is
+        // ready must still be found after the person deletes the stems, or the song would be separated again, which
+        // takes minutes. The price is that a better separator does not improve the files that already exist.
+        if (!levels_.empty())
+            text += " " + detail::describeLevels(levels_);
         ContentHash hash;
         hash.update(text.data(), text.size());
         return hash.hexDigest();
@@ -264,6 +281,19 @@ class Preparation
         });
         if (const auto problem = detail::openStretchSource(reader, stretch_, detail::StretchHooks{}.readBlockFrames))
             throw Failure{problem->code, problem->message};
+        std::optional<detail::StemMix> parts;
+        if (!levels_.empty())
+        {
+            parts.emplace(levels_, options_.stems, reader.sampleRate(), reader.channels(), reader.frames());
+            constexpr double prepared = 0.35;
+            const bool isReady = parts->prepare(
+                folder_, [&](double fraction) { control_.report(std::lerp(stretchStart_, prepared, fraction)); },
+                [&] { return control_.cancelled(); });
+            if (!isReady)
+                throw Cancelled{};
+            stretchStart_ = prepared;
+            reader.setEdit([&](std::int64_t first, std::span<float> block) { parts->apply(first, block); });
+        }
 
         std::string message;
         // Deletes its temporary file on every way out except a successful publish. The hash in the name tells a file
@@ -299,6 +329,9 @@ class Preparation
     const detail::StretchCacheHooks &hooks_;
     Control control_;
     StretchOptions stretch_;
+    StemLevels levels_;
+    // How far the work is when the stretch starts.
+    double stretchStart_ = 0.05;
     fs::path folder_; // canonical
     std::string key_;
 };
@@ -326,6 +359,14 @@ StretchCacheResult detail::prepareStretchedWavWithHooks(const StretchCacheOption
     catch (const Failure &failure)
     {
         return failed(failure.code, failure.message);
+    }
+    catch (const StretchError &error)
+    {
+        return failed(error.code, error.message);
+    }
+    catch (const std::bad_alloc &)
+    {
+        return failed(Code::NoMemory, "Out of memory while preparing the song");
     }
     catch (const std::exception &error)
     {
