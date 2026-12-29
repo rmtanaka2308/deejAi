@@ -1,0 +1,29 @@
+Motivo (#562): um nó do grafo podia ser processado duas vezes no mesmo bloco. processNextFreeNode() lê
+numNodesQueued e só depois retira um nó da fila. Se o sistema para um worker entre as duas coisas, ele
+continua já no bloco seguinte e retira o primeiro nó enquanto resetProcessQueue() ainda enche a fila.
+Ao terminá-lo, zera numInputsToBeProcessed do nó que depende dele e fica com esse nó. O laço, que
+procurava nós com esse contador em 0, encontrava o mesmo nó e o colocava na fila de novo. Daí vinham a
+asserção de retainCount, a contagem errada para sempre e, em release, o efeito aplicado duas vezes, com
+duas threads no mesmo nó. Agora o laço olha numInputs, que não muda: só enfileira nós sem entradas.
+Não depende de trocar o grafo nem do patch 0003.
+Teste: "A worker that is late from the previous block does not make a node be processed twice", em
+tracktion.patches.
+
+--- a/modules/tracktion_graph/tracktion_graph/tracktion_LockFreeMultiThreadedNodePlayer.cpp
++++ b/modules/tracktion_graph/tracktion_graph/tracktion_LockFreeMultiThreadedNodePlayer.cpp
+@@ -382,10 +382,13 @@ void LockFreeMultiThreadedNodePlayer::resetProcessQueue (PreparedNode& preparedN
+ 
+     size_t numNodesJustQueued = 0;
+ 
+-    // Make sure the counters are reset for all nodes before queueing any
++    // Make sure the counters are reset for all nodes before queueing any.
++    // N.B. This can't check numInputsToBeProcessed as a pool thread that was paused in
++    // processNextFreeNode since the previous block can already be processing the first Nodes
++    // queued here. It would get the counter of an output to 0 and that would be queued twice
+     for (auto& playbackNode : preparedNode.playbackNodes)
+     {
+-        if (playbackNode->numInputsToBeProcessed.load (std::memory_order_acquire) == 0)
++        if (playbackNode->numInputs == 0)
+         {
+             jassert (! playbackNode->hasBeenQueued);
+             playbackNode->hasBeenQueued = true;
