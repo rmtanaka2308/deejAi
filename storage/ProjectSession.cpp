@@ -1377,6 +1377,21 @@ struct ProjectSession::Loaded
 
 namespace
 {
+// The songs that a save brings have an id for a name, or a temporary one until they are whole. Only for a folder
+// without projeto.json.
+bool hasUnfinishedSave(const std::filesystem::path &dir)
+{
+    std::error_code ec;
+    const auto media = toNativeLongPath(dir / utf8ToPath(kMediaDirName));
+    for (std::filesystem::directory_iterator it(media, ec), end; !ec && it != end; it.increment(ec))
+    {
+        const auto name = tryPathToUtf8(it->path().filename());
+        if (name && (isOwnedMediaTempFileName(*name) || isValidUuid(pathToUtf8(it->path().stem()))))
+            return true;
+    }
+    return false;
+}
+
 // Leaves everything in the folder as it is, because the project may not take the place of the open one after all.
 ProjectSession::LoadResult loadApart(const std::filesystem::path &dir,
                                      const std::optional<std::filesystem::path> &openDir, bool canLock)
@@ -1393,7 +1408,10 @@ ProjectSession::LoadResult loadApart(const std::filesystem::path &dir,
     auto error = std::move(payload.error).value_or(StorageError{});
     // Nothing went wrong with the disk.
     if (error.code == StorageErrorCode::IoError && !pathExistsLong(file, ec) && !ec)
-        error = {StorageErrorCode::InvalidPath, pathToUtf8(dir), "There is no project in this folder"};
+        error =
+            hasUnfinishedSave(dir)
+                ? StorageError{StorageErrorCode::UnfinishedSave, pathToUtf8(dir), "A save stopped before its end"}
+                : StorageError{StorageErrorCode::InvalidPath, pathToUtf8(dir), "There is no project in this folder"};
     return {{}, std::move(error)};
 }
 } // namespace

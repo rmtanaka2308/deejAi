@@ -42,6 +42,10 @@ std::string explainOpening(const StorageError &error)
     {
     case StorageErrorCode::InvalidPath:
         return "Esta pasta não tem um projeto do deejAi.";
+    case StorageErrorCode::UnfinishedSave:
+        return "Esta mixagem não terminou de ser salva: falta o arquivo que guarda os nomes e a ordem das músicas. "
+               "Abra a mixagem original e salve de novo em outra pasta. Se o deejAi fechou no meio, abra o programa de "
+               "novo e aceite recuperar a mixagem.";
     case StorageErrorCode::UnsupportedFormatVersion:
         return "Este projeto é de uma versão mais nova. Atualize o deejAi.";
     case StorageErrorCode::AlreadyOpen:
