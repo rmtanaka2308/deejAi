@@ -1,5 +1,5 @@
 import { Layers, Pause, Play, Shuffle, SkipBack, SkipForward } from 'lucide-react'
-import { use, useEffect, useId, useRef } from 'react'
+import { use, useEffect, useId, useLayoutEffect, useRef } from 'react'
 import { Action } from './Action'
 import { createBars, type Scene } from './bars'
 import { BridgeLink, type BridgeEntry } from './BridgeLink'
@@ -8,7 +8,7 @@ import { IconButton } from './IconButton'
 import { MashupNow } from './Mashup'
 import { nextSongOf, seekWaits, visibleQueue } from './rules'
 import { clock, longTransition, mashupOf, mashupStep, seconds, shortTransition } from './texts'
-import type { Playback, RoomAction, RoomState } from './state'
+import type { MashupWork, Playback, RoomAction, RoomState } from './state'
 import { songColors } from './songColors'
 import { Volume } from './Volume'
 import { useSeek } from './useSeek'
@@ -58,12 +58,23 @@ function Now({ playback, color }: { playback: Playback, color: ReturnType<typeof
 /** The job can belong to any pair. Only confirmed bridges belong under "A seguir". */
 function PlayerMashupWork({ act }: { act: (action: RoomAction) => void }) {
   const work = use(MashupNow)
-  if (!work) return null
+  return work && <PlayerWork work={work} act={act} />
+}
+
+function PlayerWork({ work, act }: { work: MashupWork, act: (action: RoomAction) => void }) {
+  const task = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const leaving = task.current!
+    // Cancelar leaves with the work. Without a new place for the focus, the next Space would pause the music.
+    return () => {
+      if (leaving.contains(document.activeElement)) leaving.closest('.room')?.querySelector<HTMLElement>('.mashup')?.focus()
+    }
+  }, [])
   const percent = Math.round(work.progress * 100)
   const step = mashupStep(work)
   const pair = mashupOf(work.voice, work.base)
   const title = `Mashup · ${step}`
-  return <div className="mashup-task" role="group" aria-label={`${title}. ${pair} (${percent}%)`}>
+  return <div ref={task} className="mashup-task" role="group" aria-label={`${title}. ${pair} (${percent}%)`}>
     <span className="bridge-now"><Layers aria-hidden="true" />{title}</span>
     <small className="name">{pair}</small>
     <div className="row next-mashup-progress">

@@ -88,11 +88,22 @@ export async function testMashup(expect: Expect) {
   // The person pressed a button that left. The same key again must not throw minutes of work away.
   press(' ')
   asks([{ type: 'pause' }], 'pressing Space when the work starts')
-  expect(document.activeElement!.contains(find('Cancelar') ?? null) && document.activeElement !== document.body,
+  // The player has a Cancelar of its own.
+  const inQueue = () => button(screen.place.querySelector('.job')!, 'Cancelar')!
+  expect(document.activeElement!.contains(inQueue()) && document.activeElement !== document.body,
     'the focus goes to the work', document.activeElement!.tagName)
-  enter(find('Cancelar')!)
+  enter(inQueue())
   screen.show({ mashup: undefined })
   expect(document.activeElement !== document.body, 'the focus stays in the queue when the work ends', 'nowhere')
+  screen.show({ mashup: working })
+  enter(button(screen.player, 'Cancelar')!)
+  screen.show({ mashup: undefined })
+  focusIs('Mashup', 'when the work ends with the focus on the Cancelar of the player')
+  // Who was not there keeps the focus.
+  screen.show({ mashup: working })
+  ;(document.activeElement as HTMLElement).blur()
+  screen.show({ mashup: undefined })
+  expect(document.activeElement === document.body, 'the end of the work does not take the focus from elsewhere', document.activeElement!.outerHTML.slice(0, 120))
   screen.close()
 
   // Long names, with and without spaces. The suggestions are in one column and in two.
