@@ -11,12 +11,19 @@ import { show } from './testing'
 
 const busy = 'Espere a separação terminar ou cancele para escolher outro par.'
 
-/** The songs of a list of the panel: which one is chosen, and which ones cannot be. */
+/** The song options of a list of the panel (excluding the empty placeholder): which one is chosen, and which ones cannot be. */
 function list(html: string, name: string) {
   const select = new RegExp(`<select[^>]*aria-label="${name}"[^]*?</select>`).exec(html)?.[0] ?? ''
-  const songs = [...select.matchAll(/<option([^>]*)>([^<]*)/g)].map(([, about, song]) => ({ about, song }))
+  const songs = [...select.matchAll(/<option([^>]*)>([^<]*)/g)]
+    .map(([, about, song]) => ({ about, song }))
+    .filter(({ about }) => !about.includes('value=""'))
   const those = (word: string) => songs.filter(({ about }) => about.includes(word)).map(({ song }) => song)
   return { songs: songs.map(({ song }) => song), chosen: those('selected'), blocked: those('disabled') }
+}
+
+/** The group of a side (Voz or Base) in the mashup panel. */
+function group(html: string, name: 'Voz' | 'Base') {
+  return new RegExp(`<div[^>]*aria-label="${name}"[^]*?<\/select>`).exec(html)?.[0] ?? ''
 }
 
 // Where it is: Icons.test.tsx.
@@ -30,13 +37,20 @@ it('has one button that opens the choice, and waits while a mashup is made', () 
   }
 })
 
-it('offers every song of the Sala for each part, with the best pair already chosen, in the place of the queue', () => {
+it('offers shortcuts for Tocando agora and Próxima in both Voz and Base, removes both from options, and shows the chosen pair', () => {
   const page = show(scenes.mashup.state)
   expect(page.text).toContain('Mashup Voz de uma música sobre a base de outra')
-  // In the order in which they play.
-  const songs = ['Cais', 'Maré', 'Brisa', 'Lume', 'Pulso']
-  expect(list(page.html, 'Escolher voz')).toEqual({ songs, chosen: ['Maré'], blocked: ['Lume'] })
-  expect(list(page.html, 'Escolher base')).toEqual({ songs, chosen: ['Lume'], blocked: ['Maré'] })
+  // Tocando agora (Maré) and Próxima (Brisa) are offered as shortcuts in both selectors and removed from the <select> options.
+  const remaining = ['Cais', 'Lume', 'Pulso']
+  expect(list(page.html, 'Escolher voz')).toEqual({ songs: remaining, chosen: [], blocked: ['Lume'] })
+  expect(list(page.html, 'Escolher base')).toEqual({ songs: remaining, chosen: ['Lume'], blocked: [] })
+  expect(group(page.html, 'Voz')).toContain('Maré')
+  expect(group(page.html, 'Base')).toContain('Lume')
+  expect(page.button('Voz: tocando agora, Maré').props).toMatchObject({ 'aria-pressed': true })
+  expect(page.button('Voz: próxima, Brisa').props).toMatchObject({ 'aria-pressed': false })
+  expect(page.button('Base: tocando agora, Maré').props).toMatchObject({ 'aria-disabled': true })
+  expect(page.button('Base: próxima, Brisa').props).toMatchObject({ 'aria-pressed': false })
+  expect(page.explanation('Base: tocando agora, Maré')).toBe('Esta música já está escolhida na voz.')
   expect(page.click('Aceitar mashup')).toEqual([{ type: 'makeMashup', voiceId: 'mare', baseId: 'lume' }])
   expect(page.click('Voltar à fila')).toEqual([{ type: 'cancelMashup' }])
   expect(page.names).not.toContain('Remover Brisa')
@@ -48,14 +62,95 @@ it('offers every song of the Sala for each part, with the best pair already chos
     .toEqual(['Escolher Brisa sobre Pulso', 'Escolher Lume sobre Maré', 'Escolher Pulso sobre Cais'])
 })
 
-it('leaves out of the lists the songs that are mashups already', () => {
+it('leaves out of the lists and blocks in shortcuts the songs that are mashups already', () => {
   const choosing = (mashups: string[]): RoomState => ({ ...scenes.mashup.state, mashup: { kind: 'choosing', pairs: [], mashups } })
   const page = show(choosing(['cais', 'brisa']))
-  for (const side of ['Escolher voz', 'Escolher base']) expect(list(page.html, side).songs).toEqual(['Maré', 'Lume', 'Pulso'])
+  // Maré is the Tocando agora shortcut, Cais and Brisa are mashups, so only Lume and Pulso remain in the selects.
+  for (const side of ['Escolher voz', 'Escolher base']) expect(list(page.html, side).songs).toEqual(['Lume', 'Pulso'])
+  expect(page.button('Voz: tocando agora, Maré').props).toMatchObject({ 'aria-pressed': true })
+  expect(page.button('Voz: próxima').props).toMatchObject({ 'aria-disabled': true })
+  expect(page.button('Base: próxima').props).toMatchObject({ 'aria-disabled': true })
+  expect(page.explanation('Voz: próxima')).toBe('A próxima música já é um mashup.')
   expect(page.click('Aceitar mashup')).toEqual([{ type: 'makeMashup', voiceId: 'mare', baseId: 'lume' }])
-  // With nothing else to choose, the engine says why.
-  expect(show(choosing(['cais', 'mare', 'brisa', 'lume', 'pulso'])).click('Aceitar mashup'))
-    .toEqual([{ type: 'makeMashup', voiceId: 'cais', baseId: 'mare' }])
+  // With nothing else to choose, shortcuts never select a mashup, while the engine still says why.
+  const allMashups = show(choosing(['cais', 'mare', 'brisa', 'lume', 'pulso']))
+  for (const side of ['Voz', 'Base'] as const) {
+    expect(allMashups.button(`${side}: tocando agora`).props).toMatchObject({ 'aria-disabled': true })
+    expect(allMashups.button(`${side}: próxima`).props).toMatchObject({ 'aria-disabled': true })
+  }
+  expect(allMashups.click('Aceitar mashup')).toEqual([{ type: 'makeMashup', voiceId: 'cais', baseId: 'mare' }])
+})
+
+it('handles bridge mashups, transitions, missing songs and duplicates in shortcuts', () => {
+  const choose = { kind: 'choosing' as const, pairs: [] }
+  // Bridge playing now: never selectable as a source; Próxima (Brisa) stays available and removed from selects.
+  const bridgePlaying = show({ ...scenes.bridgePlaying.state, mashup: choose })
+  expect(bridgePlaying.button('Voz: tocando agora').props).toMatchObject({ 'aria-disabled': true })
+  expect(bridgePlaying.button('Base: tocando agora').props).toMatchObject({ 'aria-disabled': true })
+  expect(bridgePlaying.explanation('Voz: tocando agora')).toBe('A música tocando agora já é um mashup.')
+  expect(bridgePlaying.button('Voz: próxima, Brisa').props).toMatchObject({ 'aria-pressed': true })
+  expect(list(bridgePlaying.html, 'Escolher voz').songs).toEqual(['Lume', 'Pulso'])
+  expect(list(bridgePlaying.html, 'Escolher base').songs).toEqual(['Lume', 'Pulso'])
+
+  // Bridge right after current song: Próxima skips the bridge and points to Brisa; bridge is excluded from selects.
+  const bridgeNext = show({ ...scenes.bridgeNext.state, mashup: choose })
+  expect(bridgeNext.button('Voz: tocando agora, Maré').props).toMatchObject({ 'aria-pressed': true })
+  expect(bridgeNext.button('Base: próxima, Brisa').props).toMatchObject({ 'aria-pressed': true })
+  expect(list(bridgeNext.html, 'Escolher voz').songs).toEqual(['Lume', 'Pulso'])
+  expect(list(bridgeNext.html, 'Escolher base').songs).toEqual(['Lume', 'Pulso'])
+
+  // During a transition, Tocando agora follows the incoming song (mix.to), matching the rest of Room.tsx.
+  // Default pair is (Maré, Lume), so Base holds Tocando agora (Lume) and Voz blocks Lume while Próxima (Brisa) stays open.
+  const mixing = show({ ...scenes.mixing.state, mashup: choose })
+  expect(mixing.button('Base: tocando agora, Lume').props).toMatchObject({ 'aria-pressed': true })
+  expect(mixing.button('Voz: tocando agora, Lume').props).toMatchObject({ 'aria-disabled': true })
+  expect(mixing.explanation('Voz: tocando agora, Lume')).toBe('Esta música já está escolhida na base.')
+  expect(mixing.button('Voz: próxima, Brisa').props).toMatchObject({ 'aria-disabled': undefined })
+  expect(list(mixing.html, 'Escolher voz').songs).toEqual(['Maré', 'Pulso'])
+
+  // Empty queue: Próxima is blocked in both selectors.
+  const emptyQueue = show({ ...scenes.mashup.state, queue: [], mashup: choose })
+  expect(emptyQueue.button('Voz: próxima').props).toMatchObject({ 'aria-disabled': true })
+  expect(emptyQueue.button('Base: próxima').props).toMatchObject({ 'aria-disabled': true })
+  expect(emptyQueue.explanation('Base: próxima')).toBe('Não há próxima música na fila.')
+
+  // Missing playback: Tocando agora is blocked in both selectors.
+  const noPlayback = show({ ...scenes.mashup.state, playback: undefined, mashup: choose })
+  expect(noPlayback.button('Voz: tocando agora').props).toMatchObject({ 'aria-disabled': true })
+  expect(noPlayback.button('Base: tocando agora').props).toMatchObject({ 'aria-disabled': true })
+  expect(noPlayback.explanation('Voz: tocando agora')).toBe('Nenhuma música está tocando agora.')
+
+  // Same song appearing as both current and next does not duplicate the shortcut target or the options.
+  // Default pair is (Cais, Maré), so Base holds Tocando agora (Maré) and Voz blocks Maré as already chosen.
+  const duplicate = show({
+    ...scenes.mashup.state,
+    queue: [{ ...scenes.mashup.state.playback!.song, ready: true }, ...scenes.mashup.state.queue],
+    mashup: choose,
+  })
+  expect(duplicate.button('Base: tocando agora, Maré').props).toMatchObject({ 'aria-pressed': true })
+  expect(duplicate.button('Voz: tocando agora, Maré').props).toMatchObject({ 'aria-disabled': true })
+  expect(duplicate.button('Voz: próxima').props).toMatchObject({ 'aria-disabled': true })
+  expect(duplicate.button('Base: próxima').props).toMatchObject({ 'aria-disabled': true })
+  expect(duplicate.explanation('Voz: próxima')).toBe('É a mesma música que está tocando agora.')
+  expect(list(duplicate.html, 'Escolher voz').songs).toEqual(['Cais', 'Brisa', 'Lume', 'Pulso'])
+  expect(list(duplicate.html, 'Escolher base').songs).toEqual(['Cais', 'Brisa', 'Lume', 'Pulso'])
+})
+
+it('keeps both shortcuts working when only the current and next songs exist', () => {
+  const twoOnly: RoomState = {
+    ...scenes.mashupAlone.state,
+    played: undefined,
+    queue: [scenes.mashupAlone.state.queue[0]],
+  }
+  const page = show(twoOnly)
+  expect(list(page.html, 'Escolher voz').songs).toEqual([])
+  expect(list(page.html, 'Escolher base').songs).toEqual([])
+  expect(page.html).toContain('Nenhuma outra música')
+  expect(page.button('Voz: tocando agora, Maré').props).toMatchObject({ 'aria-pressed': true })
+  expect(page.button('Voz: próxima, Brisa').props).toMatchObject({ 'aria-disabled': true })
+  expect(page.button('Base: tocando agora, Maré').props).toMatchObject({ 'aria-disabled': true })
+  expect(page.button('Base: próxima, Brisa').props).toMatchObject({ 'aria-pressed': true })
+  expect(page.click('Aceitar mashup')).toEqual([{ type: 'makeMashup', voiceId: 'mare', baseId: 'brisa' }])
 })
 
 it('says when no two songs fit, and still lets the person try any two', () => {
