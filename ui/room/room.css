@@ -521,6 +521,12 @@
   color: var(--text-primary);
   min-height: 0;
 }
+.lyrics-panel.standalone {
+  width: 100%;
+  max-width: none;
+  height: 100dvh;
+  border-right: 0;
+}
 .lyrics-header {
   display: flex;
   align-items: flex-start;
@@ -576,6 +582,11 @@
 .lyrics-line.active {
   color: var(--action);
   font-weight: var(--weight-strong);
+}
+.lyrics-line.lyrics-next-song {
+  margin-top: var(--space-md);
+  padding-top: var(--space-md);
+  border-top: 1px solid var(--border-control);
 }
 .lyrics-plain {
   white-space: pre-wrap;
