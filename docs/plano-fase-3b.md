@@ -3,6 +3,7 @@
 - Estado: em andamento ([ADR 0015](adr/0015-stems-com-demucs.md) aceito em 27/12/2026: Demucs com download sob demanda, a opção 4)
 - Data: 2026-12-27
 - Issue mãe: #149
+- [Plano de correções da Sala e do DJ automático](plano-dj-mashups.md) atualizado em 29/12/2026. A primeira entrega cobre a duplicação de mashups entre a música atual e a próxima.
 
 **Entrega da fase ([engenharia.md](engenharia.md)):** o app sugere um par, e a voz de uma música toca sobre a batida de outra, no tempo e no tom.
 

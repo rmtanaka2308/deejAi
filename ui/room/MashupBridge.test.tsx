@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { Transport } from '../commands'
 import type { RoomStatus } from '../contract.generated'
 import { createRoom } from './connection'
-import { applyDraft, moveKey, moveTo, startMove } from './rules'
+import { announcement, applyDraft, moveKey, moveTo, startMove } from './rules'
 import { scenes } from './scenes'
 import type { QueuedSong, RoomState } from './state'
 import { show } from './testing'
@@ -201,6 +201,115 @@ it('moves songs by keyboard and pointer to the visual place across a bridge', ()
   expect(moveTo(queue, 'brisa', 1)).toEqual({ songId: 'brisa', afterId: 'lume' })
   // Confirming lume without moving is a no-op even though raw queue has m1 before it.
   expect(moveKey({ key: 'Enter' }, startMove(queue, 'lume'), queue)?.action).toBeUndefined()
+})
+
+// Acceptance tests for #593 (P0 RF-40): clear and accessible states for preparing (with cancel), ready, playing, and failed,
+// including "A seguir" and the queue without duplicate cards, using only real contract state (no name matching).
+it('shows active mashup preparation with progress and cancel separately from "A seguir", without duplicating queue cards', () => {
+  for (const [state, step, percent] of [
+    [scenes.downloading.state, 'Baixando o modelo · 84 MB', 42],
+    [scenes.separating.state, 'Separando as músicas', 42],
+    [scenes.building.state, 'Montando o mashup', 93],
+  ] as const) {
+    const page = show(state)
+    const inPlayer = playerHtml(page.html)
+    // Uses real pair names from MashupWork (Maré/Lume), even though next song in queue is Brisa.
+    expect(inPlayer.indexOf('class="mashup-task"')).toBeGreaterThan(inPlayer.indexOf('class="progress"'))
+    expect(page.player).toContain(`Mashup · ${step}`)
+    expect(page.player).toContain('Voz de Maré com a base de Lume')
+    expect(page.player).toContain(`${percent}%`)
+    expect(inPlayer).toMatch(new RegExp(`<progress[^>]*value="${percent}"[^>]*max="100"`))
+    expect(page.click('Cancelar mashup: Voz de Maré com a base de Lume')).toEqual([{ type: 'cancelMashup' }])
+    // Queue keeps the single existing MashupProgress Cancelar button and no duplicate song row.
+    expect(page.click('Cancelar')).toEqual([{ type: 'cancelMashup' }])
+    const songRows = page.html.match(/<li[^>]*data-song="[^"]*"/g) ?? []
+    expect(songRows).toHaveLength(3)
+    expect(page.text).toContain('Fila · 3')
+    // Single live region invariant.
+    expect(page.html.match(/aria-live|role="(status|alert)"/g)).toHaveLength(1)
+  }
+
+  // When a bridge is already ready in "A seguir" AND another mashup is being made, both real states appear.
+  const both: RoomState = {
+    ...scenes.bridgeNext.state,
+    mashup: { kind: 'making', voice: 'Brisa', base: 'Lume', step: 'separating', progress: 0.55 },
+  }
+  const page = show(both)
+  expect(page.player).toContain('Mashup · pronto')
+  expect(page.player).toContain('Mashup · Separando as músicas')
+  expect(page.player).toContain('Voz de Brisa com a base de Lume')
+  expect(page.player).toContain('55%')
+  expect(page.click('Cancelar mashup: Voz de Brisa com a base de Lume')).toEqual([{ type: 'cancelMashup' }])
+  expect(page.text).toContain('Fila · 3')
+})
+
+it('shows ready and preparing bridge states visibly in "A seguir" and in the queue without duplicate rows', () => {
+  const readyInNext = show(scenes.bridgeNext.state)
+  expect(readyInNext.player).toContain('Mashup · pronto')
+  expect(readyInNext.button(/Mashup pronto entre Maré e Brisa/i).props['data-tip'])
+    .toBe('Mashup pronto: voz de Maré sobre a base de Brisa')
+  // Bridge at queue[0] stays out of queue rows so it is never duplicated.
+  expect(readyInNext.html.match(/<li[^>]*data-song="[^"]*"/g) ?? []).toHaveLength(3)
+  expect(readyInNext.html).not.toContain('class="bridge-link"')
+
+  const readyInQueue = show(bridgedQueue)
+  expect(readyInQueue.text).toContain('Mashup · pronto')
+  expect(readyInQueue.button(/Mashup pronto entre Brisa e Lume/i).props['data-tip'])
+    .toBe('Mashup pronto: voz de Brisa sobre a base de Lume')
+  expect(readyInQueue.html.match(/<li[^>]*data-song="[^"]*"/g) ?? []).toHaveLength(3)
+
+  // Preparing bridge (ready: false) reflects real reading progress when available.
+  const readingBridge: RoomState = {
+    ...scenes.bridgeNext.state,
+    queue: [
+      { ...scenes.bridgeNext.state.queue[0], ready: false, reading: { progress: 0.65 } },
+      ...scenes.bridgeNext.state.queue.slice(1),
+    ],
+  }
+  const preparingNext = show(readingBridge)
+  expect(preparingNext.player).toContain('Mashup · preparando · 65%')
+  expect(preparingNext.button(/Mashup preparando entre Maré e Brisa · 65%/i).props['data-tip'])
+    .toBe('Mashup preparando: voz de Maré sobre a base de Brisa · 65%')
+
+  const preparingInQueue: RoomState = {
+    ...bridgedQueue,
+    queue: [
+      brisa,
+      { ...bridgeSong, ready: false, reading: {} },
+      ...bridgedQueue.queue.slice(2),
+    ],
+  }
+  expect(show(preparingInQueue).text).toContain('Mashup · preparando')
+  expect(show(preparingInQueue).button(/Mashup preparando entre Brisa e Lume/i)).toBeDefined()
+})
+
+it('shows clear playing, paused, stopped and mixing states when a bridge mashup is in the player', () => {
+  const { bridgePlaying } = scenes
+  expect(show(bridgePlaying.state).player).toContain('Mashup · tocando')
+  expect(show({ ...bridgePlaying.state, playback: { ...bridgePlaying.state.playback, state: 'paused' } }).player)
+    .toContain('Mashup · em pausa')
+  expect(show({ ...bridgePlaying.state, playback: { ...bridgePlaying.state.playback, state: 'stopped', position: 0 } }).player)
+    .toContain('Mashup · pronto')
+  const mixingOut: RoomState = {
+    ...bridgePlaying.state,
+    playback: {
+      ...bridgePlaying.state.playback,
+      mix: { to: lume, transition: { type: 'crossfade', beats: 16, seconds: 8 }, elapsed: 2, total: 8 },
+    },
+  }
+  expect(show(mixingOut).player).toContain('Mashup · trocando')
+  expect(show({ ...mixingOut, playback: { ...mixingOut.playback!, state: 'paused' } }).player)
+    .toContain('Mashup · em pausa')
+})
+
+it('surfaces mashup failure through notices with retry and dismiss, without phantom cards', () => {
+  const failed = show(scenes.mashupFailed.state)
+  expect(failed.text).toContain('Não foi possível separar as músicas.')
+  expect(failed.click('Tentar de novo')).toEqual([{ type: 'retryNotice', noticeId: 'mashup' }])
+  expect(failed.click('Dispensar')).toEqual([{ type: 'dismissNotice', noticeId: 'mashup' }])
+  expect(announcement(scenes.separating.state, scenes.mashupFailed.state)).toContain('Não foi possível separar as músicas.')
+  expect(failed.player).not.toMatch(/Mashup/i)
+  expect(failed.html.match(/<li[^>]*data-song="[^"]*"/g) ?? []).toHaveLength(3)
 })
 
 describeConnection()

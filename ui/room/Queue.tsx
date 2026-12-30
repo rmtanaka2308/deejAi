@@ -63,9 +63,9 @@ function Cells({ song, place, incomingBridge, moving, editing, coming, help, cha
     {!song.ready ? <Ring reading={song.reading} />
       : incomingBridge ? <Action className="bridge-change" blocked={bridgeBlocked} reasonId={blocked ? help : undefined}
         quiet={!!incomingBridge.blocked && !blocked} data-tip={incomingBridge.blocked}
-        aria-label={`Transição · mashup, para ${name}`} aria-expanded={editing}
+        aria-label={`Transição · mashup${incomingBridge.ready ? '' : ', preparando'}, para ${name}`} aria-expanded={editing}
         onClick={() => act(editing ? { type: 'cancelTransition' } : { type: 'editTransition', songId: id })}>
-        <Layers aria-hidden="true" />Transição · mashup</Action>
+        <Layers aria-hidden="true" />Transição · mashup{incomingBridge.ready ? '' : ' · preparando'}</Action>
       : !transition ? <small>{transitionBlocked ?? 'Preparando transição…'}</small>
       : <Action blocked={blocked} reasonId={help} aria-label={`Transição · ${shortTransition(transition)}, para ${name}`}
         aria-expanded={editing} onClick={() => act(editing ? { type: 'cancelTransition' } : { type: 'editTransition', songId: id })}>
