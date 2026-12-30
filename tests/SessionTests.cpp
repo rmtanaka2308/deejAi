@@ -4813,6 +4813,34 @@ TEST_CASE("Whatever changes in the queue around a mashup, nothing is missing or 
     undo();
 }
 
+// What the person did when they heard the same passage twice (#595).
+TEST_CASE("Separating a pending bridge leaves the three original songs in playback order", "[bridge]")
+{
+    Bridging session;
+    session.addSteps("Maré", {.volumeDb = -3});
+    session.addSteps("Lume", {.beats = 88, .volumeDb = -6});
+    session.addSteps("Farol", {.beats = 72});
+    session.settle(3);
+    const auto voice = session.place("Maré"), base = session.place("Lume"), other = session.place("Farol");
+    session.separator->hold = true;
+    session.start();
+    session.waitStep("separating");
+    REQUIRE_FALSE(session.room->move(other, voice));
+    session.separator->hold = false;
+    CHECK(session.waitEnd()["text"].str().find("não estão mais em seguida") != std::string::npos);
+    session.ready(3);
+    session.requireMix({"Maré", "Farol", "Lume"});
+
+    // A fresh request after restoring the pair must still play each passage once.
+    REQUIRE_FALSE(session.room->move(other, base));
+    session.ready(3);
+    session.bridge();
+    session.ready(4);
+    session.requireMix({"Maré", bridgeName, "Lume", "Farol"});
+    session.checkVoiceGoesOn();
+    session.checkBaseGoesOn();
+}
+
 TEST_CASE("Somebody sings in the whole mashup, even when the loudest part of the song has no voice", "[bridge]")
 {
     const bool sings = GENERATE(true, false);

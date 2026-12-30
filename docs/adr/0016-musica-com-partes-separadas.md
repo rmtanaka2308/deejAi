@@ -171,6 +171,7 @@ Depois de ouvir a primeira versão, ele pediu que o mashup ligue as duas música
 | Volume da voz | Igualado ao da base | O que ela tinha em A, para não mudar no meio da frase |
 | Trocas com as vizinhas | As comuns | Nenhuma: A sai onde a voz começa, e B entra onde a base terminou |
 | Se ficar pronto tarde demais | Entra no fim da fila | Fica fora da fila, e o app diz por quê |
+| Se A e B se separarem durante o preparo | Não muda nada | Fica fora da fila, e o app avisa (decisão de 29/12/2026) |
 
 A mudança de 1 ou 2 semitons na voz continua aceita, com preferência para os pares sem mudança.
 
@@ -192,7 +193,7 @@ A mudança de 1 ou 2 semitons na voz continua aceita, com preferência para os p
 
 **A continua tocando durante o preparo.** Quando ela passa do trecho escolhido, o app procura outro mais adiante. Se não há, para ali mesmo e avisa. Com o arquivo já sendo montado, a conferência fica para a hora de ele entrar na fila. Essa montagem não espera a análise de outras músicas, que levaria mais do que o tempo que falta. Um pedido feito com A já terminada não tem o que ligar, então o mashup vai para o fim da fila.
 
-**Se algo entrar entre A e B durante o preparo,** o mashup vira um comum, no fim da fila, com as partes que já foram separadas.
+**Se A e B deixarem de ser vizinhas durante o preparo,** o mashup fica fora da fila, e o app avisa. A fila não muda, e o que já foi separado serve para outro pedido. O dono do projeto decidiu isso em 29/12/2026 (#595), no lugar da regra anterior, em que ele ia para o fim da fila: ali parecia uma música avulsa e levou a pessoa a ouvir a mesma passagem duas vezes. A ordem automática e o aleatório mantêm A e B juntas nesse tempo, então só um pedido as separa.
 
 **O que foi considerado:** guardar na fila ou no clipe o ponto em que A sai e o ponto em que B entra. Cada edição da fila teria de acertar esses pontos, e um esquecimento deixaria um buraco ou um trecho repetido. Eles saem da receita, que já vai junto com a mídia.
 

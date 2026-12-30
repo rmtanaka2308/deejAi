@@ -441,7 +441,7 @@ TEST_CASE("A mashup between two songs in a row goes in there, and each part is a
     CHECK(work.bus.snapshot().queue.size() == 2);
 }
 
-TEST_CASE("A mashup whose two songs come apart is a song like any other, at the end of the queue", "[mashups]")
+TEST_CASE("A mashup whose two songs come apart stays out of the queue and explains why", "[mashups]")
 {
     const bool whileBuilding = GENERATE(false, true);
     CAPTURE(whileBuilding);
@@ -457,17 +457,14 @@ TEST_CASE("A mashup whose two songs come apart is a song like any other, at the 
     if (!whileBuilding)
         work.gap.reset();
     const auto end = work.waitForEnd();
-    CHECK(end.text == "Mashup adicionado ao fim da fila.");
+    CHECK(end.tone == Notice::Tone::Error);
+    CHECK(end.text == "“Maré” e “Lume” não estão mais em seguida. O mashup ficou fora da fila.");
+    CHECK_FALSE(end.again);
     const auto project = work.bus.snapshot();
-    CHECK(namesOf(project.queue) == std::vector<std::string>{"Maré.wav", "Lume.wav", "Mashup.wav"});
-    REQUIRE(project.media.back().mashup);
-    CHECK_FALSE(project.media.back().mashup->bridge);
-    // Before it is made, the voice still gets the volume of any mashup. The parts stay, because they are separated.
-    REQUIRE(asked.size() == 1);
-    CHECK(asked[0].volumes.has_value() == whileBuilding);
-    CHECK(asked[0].voice.startSample == project.media.back().mashup->voice.startSample);
-    CHECK(work.asked.at(work.voice.mediaId).size() == 1);
-    CHECK(work.asked.at(work.base.mediaId).size() == 1);
+    CHECK(namesOf(project.queue) == std::vector<std::string>{"Maré.wav", "Lume.wav"});
+    CHECK(project.media.size() == 2);
+    CHECK(work.files().empty());
+    CHECK(asked.size() == (whileBuilding ? 1u : 0u));
 }
 
 TEST_CASE("A mashup that is late for its first song stays out, and tells it as soon as it is known", "[mashups]")
@@ -726,7 +723,7 @@ TEST_CASE("The new song still enters the queue when nobody follows its mashup an
     CHECK(work.ends.empty());
     const auto project = work.bus.snapshot();
     CHECK(namesOf(project.queue) == std::vector<std::string>{"Maré.wav", "Lume.wav", "Mashup.wav"});
-    CHECK_FALSE(project.media.back().mashup->bridge);
+    CHECK(project.media.back().mashup->bridge);
 }
 
 TEST_CASE("The choice shows the best pairs of all, and opens only when no mashup is being made", "[mashups]")

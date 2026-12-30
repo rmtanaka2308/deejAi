@@ -51,8 +51,11 @@ class Mashups
         double volumeDb = 0;
         bool operator==(const Song &) const = default;
     };
+    struct Recipe;
     // Between these two entries. Absent when the second one is not right after the first one.
     using GapBetween = std::function<std::optional<MashupGap>(const Id &voice, const Id &base)>;
+    // Why the queue has no place for another mashup of the pair of this recipe, in words for the person.
+    using WhyRepeated = std::function<std::optional<std::string>(const Recipe &)>;
     // Two songs in a row of the queue, by their places in it.
     struct Neighbours
     {
@@ -82,7 +85,8 @@ class Mashups
         std::optional<Recipe> again{};
     };
 
-    Mashups(MashupTools tools, JobManager &jobs, const CommandBus &bus, GapBetween gapBetween = {});
+    Mashups(MashupTools tools, JobManager &jobs, const CommandBus &bus, GapBetween gapBetween = {},
+            WhyRepeated whyRepeated = {});
     // The one that is being made stops, because it belongs to the project that is open.
     ~Mashups();
     Mashups(const Mashups &) = delete;
@@ -116,6 +120,13 @@ class Mashups
     bool isMaking() const
     {
         return making_.has_value();
+    }
+    // The two songs that the mashup on its way joins, by their places in the queue. The app keeps them in a row (#595).
+    std::optional<std::pair<Id, Id>> joining() const
+    {
+        if (!making_ || !making_->recipe.isBridge)
+            return {};
+        return std::pair{making_->recipe.voice.entry, making_->recipe.base.entry};
     }
     // Between cancel() and that end.
     bool isStopping() const
@@ -162,8 +173,6 @@ class Mashups
         // The progress when the work that goes on started, because separating something more never takes it back.
         double before = 0;
         bool stopping = false;
-        // Once it is in the queue.
-        bool isBetween = false;
     };
 
     std::optional<MashupGap> gapOf(const Recipe &recipe) const;
@@ -191,6 +200,7 @@ class Mashups
     JobManager &jobs_;
     const CommandBus &bus_;
     const GapBetween gapBetween_;
+    const WhyRepeated whyRepeated_;
     // A job may outlive this object, and what it still has to ask here goes with it.
     const std::shared_ptr<const void> alive_ = std::make_shared<int>();
     std::optional<Choice> choice_;
