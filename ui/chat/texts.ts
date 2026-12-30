@@ -1,17 +1,20 @@
-import type { ChatAgent, ChatChange, ChatEffort, ChatPiece, ChatTurn } from '../contract.generated'
+import type { ChatAgent, ChatAgentKind, ChatChange, ChatEffort, ChatPiece, ChatTurn } from '../contract.generated'
 import { spokenAnswer } from './markdown'
 import type { ChatState } from './state'
 
-export const agentNames = { claude: 'Claude Code', codex: 'Codex' }
+export const agentNames: Record<ChatAgentKind, string> = { claude: 'Claude Code', codex: 'Codex', openrouter: 'OpenRouter' }
 export const effortNames: Record<ChatEffort, string> = { low: 'Baixo', medium: 'Médio', high: 'Alto', xhigh: 'Muito alto', max: 'Máximo' }
 export const usualModel = 'Modelo padrão'
+export const openRouterDefaultModel = 'openrouter/free'
 /** The model that answers the next request, as far as the app knows: the program may tell no name of the default. */
 export const modelInUse = ({ models, model }: ChatAgent) =>
   model ? models?.find(({ id }) => id === model.id) ?? model : models?.find(({ isDefault }) => isDefault)
 /** The same for who hears the screen. */
 export function modelSpoken(agent: ChatAgent) {
   const { effort, modelProblem } = agent
-  return `Modelo: ${modelInUse(agent)?.name ?? 'padrão'}${modelProblem ? ', não disponível' : effort ? ', esforço ' + effortNames[effort].toLowerCase() : ''}`
+  const isOpenRouter = agent.agent === 'openrouter'
+  const name = modelInUse(agent)?.name ?? (isOpenRouter ? openRouterDefaultModel : 'padrão')
+  return `Modelo: ${name}${modelProblem ? ', não disponível' : !isOpenRouter && effort ? ', esforço ' + effortNames[effort].toLowerCase() : ''}`
 }
 export const pieceText = (piece: ChatPiece) => piece.kind === 'text' ? piece.text : '@' + piece.name
 

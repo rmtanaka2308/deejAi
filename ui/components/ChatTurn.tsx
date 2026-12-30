@@ -2,7 +2,7 @@ import { ArrowRight, Ban, Check, Clock, Hourglass, LoaderCircle, MessageCircleQu
 import { memo, useId, type ReactNode } from 'react'
 import type { ChatAct } from '../chat/state'
 import { conflictTexts, isShort, outcome, pieceText, timeSpoken, timeText } from '../chat/texts'
-import type { ChatOperation, ChatProblemAction, ChatTurn as Turn } from '../contract.generated'
+import type { ChatAgentKind, ChatOperation, ChatProblemAction, ChatTurn as Turn } from '../contract.generated'
 import { Button } from './Button'
 import { ChatAnswer } from './ChatAnswer'
 import { IconButton } from './IconButton'
@@ -57,8 +57,8 @@ function Titled({ id, title, children }: { id: string, title: string, children: 
  * A request, the answer and what can be done about it. `last`: only the last request can still be sent again. `day` draws
  * the texts again when another day starts, because they say today and tomorrow.
  */
-export const ChatTurn = memo(function ChatTurn({ turn, last, act, onChoose, onEnter }: {
-  turn: Turn, last: boolean, day: string, act: ChatAct, onChoose: (action: ChatProblemAction) => void, onEnter: () => void
+export const ChatTurn = memo(function ChatTurn({ agent, turn, last, act, onChoose, onEnter }: {
+  agent?: ChatAgentKind, turn: Turn, last: boolean, day: string, act: ChatAct, onChoose: (action: ChatProblemAction) => void, onEnter: () => void
 }) {
   const { id: turnId, request, state, answer, changes, heard, proposalId, undoBlocked, problem, retrying, timeLeft } = turn
   const id = useId()
@@ -98,7 +98,7 @@ export const ChatTurn = memo(function ChatTurn({ turn, last, act, onChoose, onEn
       </>}
       {state === 'done' && changes.length > 0 && <IconButton icon={Undo2} name={turn.automatic ? 'Desfazer rodada' : 'Desfazer pedido'} variant="cliOutline" blocked={undoBlocked}
         onClick={() => act({ kind: 'undo', turnId })} />}
-      {last && problem?.code === 'not_logged_in' && <Button variant="cli" onClick={onEnter}>Entrar</Button>}
+      {last && problem?.code === 'not_logged_in' && <Button variant="cli" onClick={onEnter}>{agent === 'openrouter' ? 'Configurar' : 'Entrar'}</Button>}
       {last && actions.map(action => <Button key={action} variant={action === 'applyRest' ? 'cli' : 'cliOutline'}
         aria-describedby={started && (action === 'applyRest' || action === 'sendAgain') ? id + action : undefined} onClick={() => {
         const operation = solve[action]

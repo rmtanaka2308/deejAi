@@ -1,6 +1,6 @@
 import { ArrowLeft, CircleCheck, Download, KeyRound, LoaderCircle, LockKeyhole, RotateCw, TriangleAlert, X, type LucideIcon } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { isKnown, missedText, solutions, stateText, stepOf, type SetupStep } from '../chat/setup'
+import { isKnown, missedText, solutionText, stateText, stepOf, type SetupStep } from '../chat/setup'
 import type { ChatAct, ChatState } from '../chat/state'
 import { agentNames } from '../chat/texts'
 import type { ChatAgent, ChatAgentKind } from '../contract.generated'
@@ -121,7 +121,7 @@ function Settings({ setup: { latest, checking, problem, check, solve }, agents, 
   if (problem) return <div className={body}><p>{problem}</p></div>
   // The one that is locked stays so, whatever the check says.
   const rows = agents.map((status, i) => stepOf(latest[i]) === 'locked' ? latest[i] : status)
-  const first = rows.find(status => solutions[stepOf(status)])?.agent
+  const first = rows.find(status => solutionText(status))?.agent
   return <div className={body}><section aria-label="Assistente IA" className="flex flex-col gap-2">
     <div className="flex items-center justify-between"><h3 className="font-semibold">Assistente IA</h3>
       <span className={'inline-flex ' + (checking ? '[&_svg]:[animation:turn_var(--motion-turn)]' : '')}>
@@ -130,13 +130,15 @@ function Settings({ setup: { latest, checking, problem, check, solve }, agents, 
           void check(true)
         }} /></span></div>
     <ul className="flex list-none flex-col rounded-lg border border-border bg-background">{rows.map(status => {
-      const { agent } = status, step = stepOf(status), [Icon, look] = looks[step], name = agentNames[agent]
+      const { agent } = status, step = stepOf(status), name = agentNames[agent]
+      const [Icon, look] = looks[agent === 'openrouter' && (step === 'missing' || step === 'outdated') ? 'error' : step]
+      const action = solutionText(status)
       return <li key={agent} className="flex items-center gap-3 border-border px-3 py-3 not-first:border-t">
         <Mark agent={agent} />
         <span className="min-w-0 flex-1"><strong className="block font-semibold">{name}</strong>
           <span className={'flex items-center gap-1 text-sm [&_svg]:size-4 [&_svg]:shrink-0 ' + look}><Icon />{stateText(status)}</span></span>
-        {solutions[step] && <Button variant="outline" data-agent={agent} data-first={agent === first || undefined} aria-label={`${solutions[step]} ${name}`}
-          onClick={() => solve(agent)}>{solutions[step]}</Button>}
+        {action && <Button variant="outline" data-agent={agent} data-first={agent === first || undefined} aria-label={`${action} ${name}`}
+          onClick={() => solve(agent)}>{action}</Button>}
       </li>
     })}</ul>
   </section></div>
@@ -159,7 +161,7 @@ export function SetupWindow({ setup, agents, returnTo }: { setup: Setup, agents:
     // When the window opens, it gives the focus by itself.
     if (screen && before.screen) first()?.focus()
     if (screen && before.screen && agent && agent === before.agent)
-      say(step === 'ready' ? agentNames[agent] + ' pronto.' : step === 'login' ? 'Instalado. Agora entre na conta.' : '')
+      say(step === 'ready' ? agentNames[agent] + ' pronto.' : step === 'login' ? (agent === 'openrouter' ? 'Configure OPENROUTER_API_KEY.' : 'Instalado. Agora entre na conta.') : '')
     if (!screen) setSpoken('')
     last.current = { screen, agent }
   }, [screen])
@@ -171,6 +173,7 @@ export function SetupWindow({ setup, agents, returnTo }: { setup: Setup, agents:
 
   const name = agent && agentNames[agent]
   const title = !guide ? 'Configurações' : !name ? 'Qual IA você quer usar?'
+    : agent === 'openrouter' ? (step === 'login' || step === 'missing' || step === 'outdated' ? 'Configurar ' + name : name)
     : step === 'missing' ? 'Instalar o ' + name : step === 'login' ? 'Entrar no ' + name : step === 'outdated' ? 'Atualizar o ' + name : name
   return <Dialog open={isOpen} disablePointerDismissal onOpenChange={(open, { reason }) => {
     if (!open) (reason === 'escape-key' ? back : close)()

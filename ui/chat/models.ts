@@ -2,7 +2,9 @@
 import type { ChatAgentKind, ChatModel } from '../contract.generated'
 import { plain } from './draft'
 import type { ChatState } from './state'
-import { agentNames, usualModel } from './texts'
+import { agentNames, openRouterDefaultModel, usualModel } from './texts'
+
+export const isFreeOpenRouterModelId = (id: string) => id === openRouterDefaultModel || id.endsWith(':free')
 
 export type ModelRow = {
   agent: ChatAgentKind
@@ -20,6 +22,12 @@ export function modelRows({ agents, agent: chosen }: ChatState, tab: ChatAgentKi
   const all = agents.filter(({ agent, ready }) => ready && (words.length || agent === tab)).flatMap(({ agent, models, model }): ModelRow[] => {
     const row = ({ id, name, isDefault, isOld }: ChatModel): ModelRow =>
       ({ agent, id: isDefault ? undefined : id, name, isDefault, isOld, isChosen: agent === chosen && (model ? model.id === id : isDefault) })
+    if (agent === 'openrouter') {
+      const freeModels = models?.filter(({ id }) => isFreeOpenRouterModelId(id)) ?? []
+      if (freeModels.length) return freeModels.map(row)
+      const fallback: ModelRow = { agent, name: openRouterDefaultModel, isDefault: true, isOld: false, isChosen: agent === chosen && !model }
+      return model && isFreeOpenRouterModelId(model.id) ? [{ ...fallback, ...model, isDefault: false, isChosen: agent === chosen }, fallback] : [fallback]
+    }
     if (models?.length) return models.map(row)
     // The program did not tell its models. What was chosen before still counts.
     const usual = { agent, name: usualModel, isDefault: false, isOld: false, isChosen: agent === chosen && !model }
