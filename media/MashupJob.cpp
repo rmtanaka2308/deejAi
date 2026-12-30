@@ -93,6 +93,7 @@ JobManager::Preparation prepareMashupJob(MashupOptions mashup, MashupRecipe reci
         if (work.error)
             return writeError();
         auto options = mashup;
+        options.bridge = recipe.bridge;
         options.outputPath = file;
         options.onProgress = [&](double fraction) { context.setProgress(fraction * kMade); };
         options.isCancelled = [&] { return context.cancelRequested(); };

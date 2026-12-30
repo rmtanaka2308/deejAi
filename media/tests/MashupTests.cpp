@@ -679,6 +679,46 @@ TEST_CASE("The mashup starts and ends without a click, and the first beat keeps 
     }
 }
 
+TEST_CASE("A bridge softens sustained changes independently and keeps the shared parts in time", "[mashup]")
+{
+    const bool hitIn = GENERATE(false, true);
+    const bool hitOut = !hitIn;
+    CAPTURE(hitIn);
+    // One short accent and one sustained note. X continues at the entrance and Y at the exit.
+    const Sound voice = [=](double t) { return (hitOut && t > 3.985 ? 0.6 : 0.2) * std::cos(tau * 400 * t); };
+    const Sound base = [=](double t) { return (hitIn && t < 2.015 ? 0.6 : 0.2) * std::cos(tau * 200 * t); };
+    Songs songs(voice, base, {.seconds = 5});
+    songs.cut(1, 2, 3);
+    songs.options.volumes = MashupVolumes{};
+    songs.options.bridge = true;
+    const auto heard = apart(renderAndRead(songs.options).interleaved);
+    double error = 0;
+    for (int i = 0; i < rate / 10; ++i)
+    {
+        const auto first = static_cast<std::size_t>(2 * i);
+        const auto last = heard.size() - 2 - first;
+        const double t = double(i) / rate;
+        // The other clip in the room supplies the complement of the 5 ms file fade.
+        const double gain = std::min(1.0, t / 0.005);
+        error = std::max({error, std::abs(heard[first] - gain * voice(1 + t)),
+                          std::abs(heard[last + 1] - gain * base(5 - t - 1.0 / rate))});
+    }
+    CHECK(error < 0.0001); // Allows for 16-bit stems, but not a single sample of drift.
+    const auto relative = [&](int channel, int ms) {
+        const int count = rate / 200;
+        const int offset = ms * rate / 1000;
+        const int start = channel == 1 ? offset : 3 * rate - offset - count;
+        return measureRmsAmplitude(heard, 2, channel, start, count) * std::numbers::sqrt2 / 0.2;
+    };
+    // At 5-10 ms an accent keeps its triple amplitude. A held note is still rising away from the edge.
+    CHECK(relative(hitIn ? 1 : 0, 5) > 2.99);
+    const int held = hitIn ? 0 : 1;
+    CHECK(relative(held, 5) > 0.1);
+    CHECK(relative(held, 5) < 0.6);
+    CHECK(relative(held, 15) > relative(held, 5));
+    CHECK(relative(held, 40) > 0.99);
+}
+
 TEST_CASE("The file carries its title, with accents, to whoever imports it", "[mashup]")
 {
     struct Case
