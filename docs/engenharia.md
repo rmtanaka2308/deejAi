@@ -99,7 +99,7 @@ Cada requisito tem um código (RF-xx) para que agentes de código e tarefas poss
 | RF-28 | Modo sala: o app é o DJ por padrão; só o criador pode assumir pelo modo Ao vivo e devolver. | 4 |
 | RF-29 | Referências no chat: a pessoa seleciona um ou mais trechos da música e eles aparecem no chat, onde podem ser ouvidos com um clique e citados no pedido. Com `@`, ela cita outros objetos do projeto (faixa, clipe, efeito, marcador, mídia). Na fase 1B, dá para citar músicas e transições da fila; os trechos da linha do tempo são da 3A. Na 3B, dá para citar a voz ou o instrumental de uma música (“pega o vocal de Y sobre o instrumental de X”), com os stems (RF-21, RF-40). | 1B, 3A e 3B |
 | RF-30 | Sala simples: adicionar músicas ou uma pasta e ouvir uma mixagem contínua e automática, com tocar, pausar, “próxima” e a fila à vista. | 1 |
-| RF-31 | Ordem automática da fila por velocidade, tom e energia; os votos entram na fase 2. A pessoa pode arrastar e remover; a música que ela moveu fica onde foi posta. | 1 e 2 |
+| RF-31 | Ordem automática da fila por velocidade, tom e energia. Os votos entram na fase 2. A pessoa pode arrastar e remover. A música que ela moveu fica onde foi posta, salvo quando liga o DJ automático com IA. | 1 e 2 |
 | RF-32 | 👍 e 👎 durante a reprodução, ligados à música ou à transição. Fase 2: só de quem usa o app. Fase 4: também dos ouvintes. | 2 e 4 |
 | RF-33 | Lembrar o que funcionou: combinações de músicas e tipos de transição (fase 2); gosto do grupo e, para quem aceitar, gosto da pessoa (fase 4). Ver e apagar o que foi guardado. | 2 e 4 |
 | RF-34 | Ao vivo: dois decks com sincronia automática, crossfader, EQ, filtro, loops e pontos marcados. As ações esperam a batida certa, salvo se a pessoa desligar isso. | 2 |
@@ -396,7 +396,9 @@ A pessoa arrasta músicas ou uma pasta, aperta tocar e ouve uma mixagem contínu
 
 O mesmo artista pode tocar em seguida: às vezes é esse o clima que está bom (decisão do dono do projeto, 21/12/2026). Quando os votos chegarem, o app varia mais o artista e o estilo se vierem 👎 ou se passar um tempo sem nenhum voto (sugestão).
 
-A música que a pessoa arrasta fica onde ela pôs, e o app reorganiza só as outras. Reordenar não mexe no que já está tocando nem em uma transição que já começou.
+Na Sala, a música que a pessoa arrasta fica onde ela pôs, e o app reorganiza só as outras. Com o DJ automático com IA ligado, o DJ pode reorganizar toda a fila futura e trocar transições escolhidas à mão, mesmo que a fila já tenha sido organizada antes. O aleatório mantém sua própria ordem. Reordenar não mexe no que já tocou, no que está tocando nem em uma transição que já começou.
+
+O DJ automático mostra o plano de mashups de todos os lotes, inclusive os preparados localmente. A pessoa vê o total previsto, quantos faltam, a voz, a base e a situação de cada dupla. O plano acompanha as mudanças na fila e distingue o que está previsto do que já ficou pronto (decisão do dono do projeto, 30/12/2026).
 
 **Transição (RF-20).** Começa no início de um bloco:
 

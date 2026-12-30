@@ -1270,6 +1270,18 @@ Json chatObject(const BridgeServices &services)
     if (mode.on || mode.problem)
     {
         Object automatic{{"on", mode.on}};
+        if (!mode.mashups.empty())
+        {
+            constexpr const char *names[]{"queued", "preparing", "ready", "failed", "cancelled", "skipped"};
+            Array plan;
+            for (const auto &item : mode.mashups)
+                plan.emplace_back(Object{{"voiceId", item.voiceId},
+                                         {"baseId", item.baseId},
+                                         {"voice", item.voice},
+                                         {"base", item.base},
+                                         {"status", names[static_cast<std::size_t>(item.status)]}});
+            automatic.emplace("mashups", std::move(plan));
+        }
         if (mode.waiting)
             automatic.emplace("waiting", *mode.waiting);
         if (mode.problem)

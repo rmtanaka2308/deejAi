@@ -91,6 +91,12 @@
 .room .auto-mode button[aria-pressed] { display: inline-flex; gap: var(--space-sm); align-items: center; }
 .room .auto-mode button[aria-pressed="true"] { color: var(--action); border-color: var(--action); }
 .room .empty .auto-mode { max-width: 64ch; margin-top: var(--space-md); }
+.room .mashup-plan { flex: 1 1 100%; min-width: 0; background: var(--surface-raised); border-radius: var(--radius-small); padding: var(--space-xs) var(--space-sm); }
+.room .mashup-plan summary { cursor: pointer; color: var(--text-primary); }
+.room .mashup-plan p { margin-block: var(--space-xs); }
+.room .mashup-plan ol { max-height: min(24dvh, var(--height-dock-content)); overflow: auto; }
+.room .mashup-plan li { display: grid; grid-template-columns: 1fr auto; gap: var(--space-sm); padding-block: var(--space-xs); border-top: 1px solid var(--border-divider); }
+.room .mashup-plan .name { color: var(--text-primary); }
 
 .room-header, .room .panel { background: var(--surface-panel); }
 .room-header { gap: var(--space-lg); padding: var(--space-md) var(--space-xl); }

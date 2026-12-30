@@ -22,10 +22,9 @@ namespace deejai::chat
 // Orchestrates automatic DJ rounds inside Chat (RF-10, RF-31, RF-39, RF-40, #556):
 // - decides when a new automatic round is warranted (add/remove/analysis completion, coalescing slow batches, cooldown
 //   and 10-round/30-min rolling cap without turning off);
-// - tracks in memory which moves/transitions belong to automatic mode vs the person;
-// - builds code-enforced restrictions for RoomTools and validates completed drafts before applying (fixed non-bridge
-//   slots, locked pairs, ready bridge mashups, imminent 30 s transitions, fluency improvement, no repeating undone
-//   rounds);
+// - builds code-enforced restrictions for RoomTools and validates completed drafts before applying (ready bridge
+//   mashups, imminent 30 s transitions, spread mashups, no repeating undone rounds). What the person placed or chose
+//   before the round is free for the DJ to change (RF-31), except the order while shuffle is on;
 // - runs queued neighbor mashups one after another in playback order, skipping those without time.
 //
 // Message thread only.
@@ -61,11 +60,8 @@ class AutoModeController
         state_.problem.reset();
     }
 
-    // Observes manual edits and undo/redo on the bus so ownership and undone rounds stay accurate.
     void observeHistory(const CommandBus &bus);
-    // Called from a CommandBus observer (read-only) to timestamp queue/analysis changes and record moved entry hints.
-    void onProjectChanged(Time now, const CommandBus &bus, const SongAnalyses &analyses,
-                          const std::vector<Id> &affectedIds);
+    void onProjectChanged(Time now, const CommandBus &bus, const SongAnalyses &analyses);
     // Absorbs only the songs added or removed by a completed manual chat request, keeping pending or person-added songs
     // eligible for the next automatic round.
     void absorbManualRequest(const CommandBus &bus, const SongAnalyses &analyses, const std::vector<Id> &addedSongs,
@@ -75,24 +71,10 @@ class AutoModeController
     std::optional<Plan> maybeStart(Time now, const CommandBus &bus, room::Room &room, const SongAnalyses &analyses,
                                    const Transport &transport, bool chatBusy);
 
-    struct DraftCheck
-    {
-        enum class Result
-        {
-            Accept,
-            // Fluency rejected only the reorder; neighbor mashups valid in the current queue still start.
-            MashupsOnly,
-            // Nothing from the draft enters; `note` tells the person in plain Portuguese that the queue stayed as is.
-            Reject,
-        };
-        Result result = Result::Accept;
-        std::vector<std::pair<Id, Id>> keptMashups{};
-        std::vector<std::string> keptMashupTexts{};
-        std::string note{};
-    };
-    // Code-enforced check before accepting a completed automatic draft.
-    DraftCheck validateDraft(const Draft &draft, const std::vector<mcp::RoomTools::PendingMashup> &mashups,
-                             const room::Room &room) const;
+    // Code-enforced check before accepting a completed automatic draft. Null when it may enter. Otherwise nothing of it
+    // enters, and this tells the person in plain Portuguese that the queue stayed as is.
+    std::optional<std::string> whyNotDraft(const Draft &draft,
+                                           const std::vector<mcp::RoomTools::PendingMashup> &mashups) const;
 
     // Records the end of an automatic round (applied, rejected, or nothing changed) and pumps any queued mashups.
     void roundEnded(Time now, bool applied, const std::optional<Id> &edit,
@@ -127,9 +109,6 @@ class AutoModeController
     {
         ProjectSnapshot origin;
         mcp::RoomTools::Restrictions restrictions;
-        // Non-bridge index of each person-fixed song in `origin`.
-        std::map<Id, std::size_t> personFixedSlots;
-        std::map<Id, ChosenTransition> personTransitions;
         // Saved so preempting this round restores what it was about to handle.
         std::optional<TriggerKey> previousLastTriggered{};
         bool wasImmediate = false;
@@ -138,22 +117,13 @@ class AutoModeController
     static TriggerKey triggerOf(const ProjectSnapshot &project, const SongAnalyses &analyses, std::size_t &pendingOut);
     static RoundDiff diffOf(const ProjectSnapshot &before, const ProjectSnapshot &after,
                             const std::vector<Command> &commands);
-    mcp::RoomTools::Restrictions buildRestrictions(const ProjectSnapshot &project, const room::Held &held,
-                                                   ActiveRound &active) const;
+    mcp::RoomTools::Restrictions buildRestrictions(const ProjectSnapshot &project, const room::Held &held) const;
     std::string buildPrompt(const ProjectSnapshot &project, const room::Room &room, const ActiveRound &active) const;
     bool onlyRepeatsUndone(const RoundDiff &diff) const;
     void pruneWindow(Time now);
 
     AutoMode state_{};
     room::OrderHold orderHold_{};
-
-    // Entries whose fixed flag or chosenTransition came solely from automatic mode in this session.
-    std::set<Id> aiMoved_{};
-    std::map<Id, ChosenTransition> aiTransitions_{};
-    std::optional<Id> lastObservedEdit_{};
-    std::vector<QueueEntry> lastObservedQueue_{};
-    // Queue entry ids touched by non-auto mutations since `lastObservedEdit_`, used as tie-breakers in LCS.
-    std::set<Id> pendingAffectedIds_{};
 
     std::vector<RoundRecord> appliedRounds_{};
     std::vector<RoundRecord> undoneRounds_{};
@@ -170,9 +140,12 @@ class AutoModeController
     std::deque<Time> roundStarts_{};
 
     std::optional<ActiveRound> active_{};
-    std::vector<std::pair<Id, Id>> pendingMashups_{};
+    void planMashups(const ProjectSnapshot &project, const std::vector<std::pair<Id, Id>> &requested,
+                     const room::Room &room);
+    std::optional<Id> preparingJob_{};
+    std::optional<Id> planEdit_{};
+    std::map<Id, std::optional<ChosenTransition>> plannedChoices_{};
     // A failed, cancelled or undone pair must not be started again in this session.
     std::set<std::pair<Id, Id>> triedMashups_{};
-    bool continueMashups_ = false;
 };
 } // namespace deejai::chat

@@ -237,6 +237,20 @@ TEST_CASE("The Sala sees automatic rounds and why automatic mode waits or stops"
     const auto running = session.hear().second;
     CHECK(running["autoMode"]["on"].boolean());
     CHECK(running["turns"].array().front()["automatic"].boolean());
+    using Status = chat::AutoMode::Mashup::Status;
+    now.autoMode.mashups = {{"a", "b", "Maré", "Brisa", Status::Preparing}, {"c", "d", "Lume", "Sol"}};
+    const auto planned = session.hear().second;
+    const auto &pairs = planned["autoMode"]["mashups"].array();
+    REQUIRE(pairs.size() == 2);
+    CHECK(pairs.front()["status"].str() == "preparing");
+    CHECK(pairs.back()["status"].str() == "queued");
+    CHECK(pairs.back()["voiceId"].str() == "c");
+    CHECK(pairs.back()["baseId"].str() == "d");
+    CHECK(pairs.back()["voice"].str() == "Lume");
+    CHECK(pairs.back()["base"].str() == "Sol");
+    now.autoMode.mashups[0].status = Status::Ready;
+    CHECK(session.hear().second["autoMode"]["mashups"].array().front()["status"].str() == "ready");
+    now.autoMode.mashups.clear();
 
     now.turns.back().state = Turn::State::Done;
     now.autoMode.waiting = "Limite de rodadas atingido.";

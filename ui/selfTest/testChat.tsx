@@ -95,6 +95,21 @@ async function testAutomatic(expect: Expect) {
     screen.show({ autoMode }, { suggestionsOn: false })
     expect(toggle.ariaPressed === 'true' && /ligado/i.test(room.innerText) && !/ordem automática/i.test(room.innerText),
       'only the AI orders, also without suggestions', room.innerText)
+    const mashups = Array.from({ length: 20 }, (_, i) => ({
+      voiceId: `v${i}`, baseId: `b${i}`, voice: 'Voz'.repeat(25), base: `Base ${i}`, status: 'queued' as const,
+    }))
+    screen.show({ autoMode: { on: true, mashups } })
+    const plan = room.querySelector<HTMLDetailsElement>('.auto-mode details')!
+    expect(!screen.isOpen && !plan.open && room.innerText.includes('Faltam 20'),
+      'the collapsed plan shows the whole backlog outside chat', room.innerText)
+    plan.querySelector('summary')!.click()
+    const list = plan.querySelector('ol')!
+    expect(list.children.length === 20 && list.scrollHeight > list.clientHeight && list.scrollWidth <= list.clientWidth,
+      'all pairs fit a narrow scrollable list', list.innerText)
+    screen.show({ autoMode: { on: true, mashups: [{ ...mashups[0], status: 'ready' }, ...mashups.slice(1)] } })
+    expect(!screen.isOpen && plan.open && screen.said.includes('Faltam 19') && list.innerText.includes('Pronto'),
+      'progress updates without closing the plan or opening chat', screen.said)
+    screen.show({ autoMode })
     const round = { ...working.chat.turns[0], automatic: true }
     screen.show({ turns: [round] }, { shuffle: true })
     expect(!screen.isOpen && /trabalhando/i.test(screen.said) && /aleatório/i.test(room.innerText),

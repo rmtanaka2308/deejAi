@@ -34,11 +34,13 @@ Os critérios abaixo orientam a implementação. As ampliações propostas depen
 
 **RF-10, RF-31 e RF-40.** Avaliar todas as vizinhas futuras elegíveis com a análise local. Separar a cobertura da fila do limite de quatro sugestões visíveis. Registrar por par o motivo de aceitação, rejeição ou análise pendente. Reservar a separação de instrumentos para as melhores candidatas.
 
-Planejar a distribuição pelo set considerando qualidade, distância entre mashups e prazo de preparo. Executar até três pedidos por rodada, respeitando a capacidade real de processamento. Revalidar após cada conclusão, falha ou edição. Manter o que continua válido e avançar sem insistir em pares rejeitados. Respeitar aleatório, escolhas manuais e passagens protegidas.
+Planejar a distribuição pelo set considerando qualidade, distância entre mashups e prazo de preparo. Executar até três pedidos por rodada, respeitando a capacidade real de processamento. Revalidar após cada conclusão, falha ou edição. Manter o que continua válido e avançar sem insistir em pares rejeitados. Respeitar aleatório e passagens protegidas. O DJ pode rever escolhas manuais em uma nova rodada. Uma edição feita depois do anúncio do plano tem prioridade sobre o preparo pendente.
 
 **Aceite.** Com 50 músicas e várias boas duplas no começo, avaliar também 49 e 50. Verificar que uma boa dupla no fim pode ser preparada e que o processo termina mesmo após cancelamentos ou falhas. Não exigir um mashup para cada música.
 
 Na primeira versão (#605), o DJ automático divide as passagens que ainda vão tocar em até três partes e pode pedir uma dupla de cada parte. Quando ele pede pelo menos um mashup, o app prepara um por vez e escolhe os próximos lotes localmente, sem gastar outra chamada de IA. Nos lotes seguintes, reserva de duas a cinco posições entre os inícios dos mashups, conforme o tamanho da fila restante. Cancelar pula a dupla atual. Desligar o DJ automático interrompe os próximos pedidos e deixa terminar o preparo em andamento. A escolha manual continua disponível.
+
+Desde a #609, o app anuncia todos os lotes antes de iniciar o preparo. O chat informa quantos mashups estão previstos e o painel do DJ mostra cada dupla e seu estado, mesmo com o chat fechado. Só as duplas anunciadas podem começar. O plano é uma previsão e não faz parte do projeto salvo.
 
 ## P1 · Compatibilidade de vibe
 

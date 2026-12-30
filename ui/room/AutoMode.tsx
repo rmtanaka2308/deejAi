@@ -1,8 +1,8 @@
 import { ToggleLeft, ToggleRight } from 'lucide-react'
-import { createContext, useContext, useId, useState } from 'react'
+import { createContext, memo, useContext, useId, useState } from 'react'
 import type { ChatAct } from '../chat/state'
 import { problemText } from '../chat/texts'
-import type { ChatAutoMode, ChatProblemAction } from '../contract.generated'
+import type { ChatAutoMashup, ChatAutoMode, ChatProblemAction } from '../contract.generated'
 
 /** Shared with ChatDock so the Sala uses the same agent, settings and conversation even while the chat is closed. */
 export const Automatic = createContext<{
@@ -16,6 +16,38 @@ export const Automatic = createContext<{
   choose: (action: ChatProblemAction) => void
 } | undefined>(undefined)
 
+const labels = {
+  queued: 'Na fila', preparing: 'Preparando', ready: 'Pronto',
+  failed: 'Falhou', cancelled: 'Cancelado', skipped: 'Pulado',
+}
+
+const MashupPlan = memo(function MashupPlan({ items }: { items: ChatAutoMashup[] }) {
+  const preparing = items.filter(item => item.status === 'preparing').length
+  const left = preparing + items.filter(item => item.status === 'queued').length
+  const failed = items.filter(item => item.status === 'failed').length
+  return <details className="mashup-plan soft">
+    <summary>
+      <span role="status" aria-atomic="true">
+        <strong className="accent">Plano de mashups · {items.length} no total</strong>
+        {' · '}{left === 1 ? 'Falta 1' : `Faltam ${left}`}
+        {preparing > 0 && ` · Preparando ${preparing}`}
+        {failed > 0 && <strong className="warning"> · {failed} {failed === 1 ? 'falha' : 'falhas'}</strong>}
+      </span>
+    </summary>
+    <p>Voz → Base · A previsão pode mudar.</p>
+    <ol role="list" aria-label="Plano de mashups" tabIndex={0}>
+      {items.map(({ voiceId, baseId, voice, base, status }) =>
+        <li key={voiceId + ':' + baseId}>
+          <span className="name"><span className="spoken">Voz de </span>{voice}
+            <span aria-hidden="true"> → </span><span className="spoken"> sobre a base de </span>{base}</span>
+          <strong className={status === 'ready' ? 'ok' : status === 'failed' ? 'warning' : status === 'preparing' ? 'accent' : undefined}>
+            {labels[status]}
+          </strong>
+        </li>)}
+    </ol>
+  </details>
+})
+
 export function AutoMode({ shuffle }: { shuffle?: boolean }) {
   const control = useContext(Automatic)
   const help = useId()
@@ -26,10 +58,10 @@ export function AutoMode({ shuffle }: { shuffle?: boolean }) {
   const actions = problem?.actions ?? []
   const reason = failed ?? (problem && problemText(problem)) ?? waiting ?? retrying
   const state = failed || problem ? 'Parado' : waiting || retrying ? 'Esperando' : working ? 'Trabalhando' : on ? 'Ligado' : 'Desligado'
-  const order = shuffle ? 'mantém a ordem aleatória' : 'ajusta a ordem'
-  const description = on
-    ? `A IA ${order} e aplica as mudanças direto. Veja o que mudou e desfaça no chat.`
-    : `A IA conectada usa sua cota. Ela ${order}, faz as transições e mistura a voz de uma música com a base de outra sem pedir confirmação.`
+  const order = shuffle ? 'mantém a ordem aleatória' : 'pode mudar a ordem, inclusive posições que você escolheu'
+  const description = (on ? '' : 'A IA conectada usa sua cota. ')
+    + `O DJ ${order}. Sem pedir confirmação, pode criar mashups e trocar transições futuras que você escolheu. `
+    + 'Mantém a música atual e as transições já iniciadas.' + (on ? ' Desfaça no chat.' : '')
   const Toggle = on ? ToggleRight : ToggleLeft
   return <div className="row auto-mode">
     <button type="button" aria-pressed={on} aria-describedby={help} disabled={!!failed}
@@ -49,5 +81,6 @@ export function AutoMode({ shuffle }: { shuffle?: boolean }) {
         {actions.includes('checkAgents') && <button type="button" onClick={() => act({ kind: 'checkAgents' })}>Verificar de novo</button>}
         {actions.includes('newConversation') && <button type="button" onClick={() => act({ kind: 'newConversation' })}>Conversa nova</button>}
       </>)}
+    {!!mode?.mashups?.length && <MashupPlan items={mode.mashups} />}
   </div>
 }

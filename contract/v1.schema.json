@@ -3100,11 +3100,25 @@
       "required": ["id", "request", "state", "answer", "changes"],
       "additionalProperties": false
     },
+    "ChatAutoMashup": {
+      "type": "object",
+      "description": "One planned or attempted automatic mashup, identified by its two queue entries.",
+      "properties": {
+        "voiceId": { "type": "string", "description": "Queue entry that supplies the voice." },
+        "baseId": { "type": "string", "description": "Queue entry that supplies the backing track." },
+        "voice": { "type": "string", "description": "Display name of the song that supplies the voice." },
+        "base": { "type": "string", "description": "Display name of the song that supplies the backing track." },
+        "status": { "type": "string", "enum": ["queued", "preparing", "ready", "failed", "cancelled", "skipped"], "description": "Current preparation state or final outcome, including pairs skipped after a queue change." }
+      },
+      "required": ["voiceId", "baseId", "voice", "base", "status"],
+      "additionalProperties": false
+    },
     "ChatAutoMode": {
       "type": "object",
       "description": "Automatic mode in the Sala. Working when the last turn is automatic and working.",
       "properties": {
         "on": { "type": "boolean", "description": "Whether automatic mode is on." },
+        "mashups": { "type": "array", "items": { "$ref": "#/$defs/ChatAutoMashup" }, "description": "All batches in preparation order, including those planned locally." },
         "waiting": { "type": "string", "description": "Why the mode is waiting while on. It resumes by itself." },
         "problem": { "$ref": "#/$defs/ChatProblem", "description": "Why it could not start or stopped by itself." }
       },
