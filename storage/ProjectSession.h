@@ -140,7 +140,8 @@ class ProjectSession
 
     // Opening in two steps, for whoever has to stop using bus() in between. During the first one the open project goes
     // on: it may change, and be saved. Nothing in the other folder changes. Besides what openProject() can say, the
-    // folder may be the open one (AlreadyOpen), and one without a project is an InvalidPath.
+    // folder may be the open one (AlreadyOpen), and one without a project is an InvalidPath, or an
+    // UnfinishedSave when a save stopped before its end.
     enum class OpenVersion
     {
         Saved,

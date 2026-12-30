@@ -66,6 +66,8 @@ enum class StorageErrorCode
     ProjectInUse,
     // The folder is the one of the project that this same session has open.
     AlreadyOpen,
+    // The folder has songs that a save brought, but not projeto.json, which is written last.
+    UnfinishedSave,
     // projeto.json is not the one this session last read or wrote.
     ProjectChangedOnDisk,
 };

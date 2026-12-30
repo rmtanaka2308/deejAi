@@ -2438,6 +2438,18 @@ TEST_CASE("A project that does not open says why, and the music goes on as if no
     refused("Fotos", noProject);
     refused("Sumiu", noProject);
 
+    // projeto.json is the last file of a save. Without it, the songs have only ids for names (#603).
+    const std::string unfinished = "Esta mixagem não terminou de ser salva: falta o arquivo que guarda os nomes e a "
+                                   "ordem das músicas. Abra a mixagem original e salve de novo em outra pasta. Se o "
+                                   "deejAi fechou no meio, abra o programa de novo e aceite recuperar a mixagem.";
+    REQUIRE(session.child("Pela metade/media").getChildFile(juce::String(generateId()) + ".wav").create());
+    refused("Pela metade", unfinished);
+    REQUIRE(session.child("Na primeira/media/.deejai-media-0123456789abcdef0123456789abcdef.tmp").create());
+    refused("Na primeira", unfinished);
+    // Anyone can have a folder with this name.
+    REQUIRE(session.child("Outro programa/media/praia.wav").create());
+    refused("Outro programa", noProject);
+
     const std::string damaged = "O arquivo deste projeto está estragado.";
     refused(folder("Vazio", ""), damaged);
     refused(folder("Cortado", text.substring(0, text.length() / 2)), damaged);

@@ -657,6 +657,29 @@ TEST_CASE("A file whose name is not text stays out with a warning, and the other
     REQUIRE(notices.back().text.find("pasta") != std::string::npos);
 }
 
+TEST_CASE("Songs from inside a saved mix come in with a warning that their names are ids", "[room][broken]")
+{
+    Sala sala;
+    sala.hold = true;
+    const auto inside = [&](const char *folder) {
+        return sala.folder.getChildFile(folder).getChildFile(juce::String(generateId()) + ".wav");
+    };
+    const auto path = [](const juce::File &file) { return file.getFullPathName().toStdString(); };
+    // Neither an id somewhere else nor a name inside a media/ came from a mix.
+    sala.room->add({path(inside("Downloads")), path(sala.folder.getChildFile("media/Maré.wav"))});
+    REQUIRE(sala.room->state().notices.empty());
+
+    // One warning is enough for all of them, and they still come in.
+    sala.room->add({path(inside("Festa/media")), path(inside("Festa/media"))});
+    const auto state = sala.room->state();
+    REQUIRE(state.queue.size() == 4);
+    REQUIRE(state.notices.size() == 1);
+    REQUIRE(state.notices.front().tone == room::Notice::Tone::Warning);
+    REQUIRE(state.notices.front().text ==
+            "Estas músicas vieram de dentro de uma mixagem do deejAi, onde o arquivo tem um código no lugar do nome. "
+            "Para ver os nomes, abra a mixagem em vez de adicionar os arquivos.");
+}
+
 TEST_CASE("Changing what comes next never touches the song that plays", "[room][edit]")
 {
     Sala sala;

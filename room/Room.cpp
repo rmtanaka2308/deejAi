@@ -3828,6 +3828,17 @@ void Room::add(const std::vector<std::string> &paths)
                         " de fora porque o nome do arquivo ou da pasta tem um símbolo que não dá para ler. Mude o " +
                         "nome e adicione de novo.");
     }
+    // Where a mix keeps its songs, each file has an id for a name (#603).
+    const auto isFromMix = [](const std::string &path) {
+        if (!internal::isValidUtf8Text(path))
+            return false;
+        const auto file = toPath(path);
+        return toUtf8(file.parent_path().filename()) == "media" && isValidUuid(toUtf8(file.stem()));
+    };
+    if (std::any_of(paths.begin(), paths.begin() + std::ptrdiff_t(fit), isFromMix))
+        impl_->show(Notice::Tone::Warning,
+                    "Estas músicas vieram de dentro de uma mixagem do deejAi, onde o arquivo tem um código no lugar do "
+                    "nome. Para ver os nomes, abra a mixagem em vez de adicionar os arquivos.");
     // Without how many: the search in a folder stops at the limit, so the number would be wrong.
     if (fit < paths.size())
         impl_->show(Notice::Tone::Warning, "Por enquanto, a fila aceita até " + std::to_string(maxQueued) +
