@@ -375,8 +375,8 @@ void App::openLyricsWindow(const juce::String &url)
             auto *view = new Browser(opts);
             setContentOwned(view, false);
             setResizable(true, false);
-            setResizeLimits(300, 360, 1200, 1600);
-            centreWithSize(420, 680);
+            setResizeLimits(480, 420, 1600, 1400);
+            centreWithSize(860, 640);
             setVisible(true);
             view->goToURL(targetUrl);
         }
