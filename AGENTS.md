@@ -9,6 +9,7 @@ Decisão do dono do projeto (29/12/2026), porque o prazo é curto. Até o fim do
 - **Sem revisão obrigatória:** o pull request entra na `develop` sem a revisão de outro agente, inclusive em mudança na thread de áudio.
 - **Sem esperar a CI:** nem a `format` nem a suíte completa seguram a integração. A CI continua rodando, e o que ela acusar se conserta depois.
 - **Iterativo:** entregue a menor versão que funciona, integre e melhore na seguinte.
+- **Sem TDD obrigatório** (decisão de 30/12/2026). Pode implementar antes de escrever os testes, inclusive em correções de defeitos. Não precisa parar para aprovação prévia de Claude. Mantenha a cobertura de aceite e rode os testes da área no PC antes de integrar.
 
 O resto continua: as [Regras que não se quebram](#regras-que-não-se-quebram), os testes da área no PC antes de integrar, dizer no pull request o que não foi verificado e as decisões que cabem ao dono do projeto, inclusive levar para a `main`.
 
