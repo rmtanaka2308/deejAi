@@ -288,11 +288,28 @@ struct Turn
 // and neighbor mashups on its own, using the person's quota.
 struct AutoMode
 {
+    struct Mashup
+    {
+        enum class Status
+        {
+            Queued,
+            Preparing,
+            Ready,
+            Failed,
+            Cancelled,
+            Skipped
+        };
+        Id voiceId, baseId;
+        std::string voice, base;
+        Status status = Status::Queued;
+        bool operator==(const Mashup &) const = default;
+    };
     bool on = false;
     // Why it is temporarily waiting (e.g. round cap) while staying on.
     std::optional<std::string> waiting{};
     // Why it could not turn on or stopped by itself (no AI connected, quota limit, error).
     std::optional<Problem> problem{};
+    std::vector<Mashup> mashups{};
     bool operator==(const AutoMode &) const = default;
 };
 

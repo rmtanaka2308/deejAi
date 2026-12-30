@@ -2331,10 +2331,26 @@ export type ChatTurn = {
   problem?: ChatProblem
 }
 
+/** One planned or attempted automatic mashup, identified by its two queue entries. */
+export type ChatAutoMashup = {
+  /** Queue entry that supplies the voice. */
+  voiceId: string
+  /** Queue entry that supplies the backing track. */
+  baseId: string
+  /** Display name of the song that supplies the voice. */
+  voice: string
+  /** Display name of the song that supplies the backing track. */
+  base: string
+  /** Current preparation state or final outcome, including pairs skipped after a queue change. */
+  status: "queued" | "preparing" | "ready" | "failed" | "cancelled" | "skipped"
+}
+
 /** Automatic mode in the Sala. Working when the last turn is automatic and working. */
 export type ChatAutoMode = {
   /** Whether automatic mode is on. */
   on: boolean
+  /** All batches in preparation order, including those planned locally. */
+  mashups?: Array<ChatAutoMashup>
   /** Why the mode is waiting while on. It resumes by itself. */
   waiting?: string
   /** Why it could not start or stopped by itself. */

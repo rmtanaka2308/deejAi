@@ -4,13 +4,10 @@
 #include "QueueChanges.h"
 #include "QueueEdits.h"
 #include "QueueOrder.h"
-#include "Transition.h"
 
 #include <algorithm>
-#include <cmath>
 #include <cstddef>
 #include <iterator>
-#include <limits>
 #include <set>
 #include <utility>
 #include <variant>
@@ -29,8 +26,6 @@ constexpr std::size_t kMaxRoundsInWindow = 10;
 constexpr std::size_t kMaxMashupsPerRound = 3;
 // Start a partial round before Room's 30 s imminent-transition lock freezes the next transition.
 constexpr double kTransitionUrgencySeconds = 35.0;
-// Minimum fluency cost improvement required to accept a pure reorder without pointless churn.
-constexpr double kFluencyMargin = 1.0;
 
 constexpr auto kWaitingCap =
     "Limite de rodadas atingido. O modo automático continua ligado e retoma assim que a janela liberar.";
@@ -75,101 +70,6 @@ std::optional<Id> predecessorIn(const std::vector<Id> &ids, const Id &target)
     return *std::prev(found);
 }
 
-// Fluency cost of a queue order using the same weights and rules as mix::orderQueue (mix/QueueOrder.h).
-// Returns nullopt when fewer than two entries have audio analyses to compare.
-std::optional<double> fluencyCost(const std::vector<QueueEntry> &queue, const room::Room &room)
-{
-    const mix::OrderWeights w{};
-    std::vector<std::optional<mix::SongTraits>> traits;
-    traits.reserve(queue.size());
-    std::size_t analyzed = 0;
-    double weakest = 0.0;
-    for (const auto &entry : queue)
-    {
-        std::optional<mix::SongTraits> t;
-        if (entry.mediaId)
-            if (const auto analysis = room.analysisOf(*entry.mediaId))
-            {
-                t = mix::describeSong(*analysis);
-                weakest = std::min(weakest, t->energyDbfs);
-                ++analyzed;
-            }
-        traits.push_back(std::move(t));
-    }
-    if (analyzed < 2)
-        return std::nullopt;
-
-    const auto dropCost = [&](double drop) {
-        const double sharp = std::max(0.0, drop - w.sharpDropDb);
-        const double felt = std::max(0.0, drop) + (w.sharpDropFactor - 1.0) * sharp;
-        return std::min(w.maxDrop, w.dropPerDb * felt);
-    };
-
-    double total = 0.0;
-    double groupBpm = 0.0;
-    for (std::size_t i = 0; i < queue.size(); ++i)
-    {
-        const auto &cur = traits[i];
-        if (i == 0)
-        {
-            if (cur)
-            {
-                total += dropCost(cur->energyDbfs - weakest);
-                groupBpm = cur->bpm.value_or(0.0);
-            }
-            continue;
-        }
-        const auto &prev = traits[i - 1];
-        if (!prev || !cur)
-        {
-            total += w.groupChange;
-            groupBpm = cur ? cur->bpm.value_or(0.0) : 0.0;
-            continue;
-        }
-        const double energy = dropCost(prev->energyDbfs - cur->energyDbfs);
-        double keyCost = 0.0;
-        if (!prev->key || !cur->key)
-            keyCost = w.keyUnknown;
-        else if (!media::keysCompatible(*prev->key, *cur->key))
-            keyCost = w.keyClash;
-
-        bool canMeet = false;
-        if (prev->bpm && cur->bpm)
-        {
-            const double ratio = *cur->bpm / *prev->bpm;
-            canMeet = ratio < 3.0 && ratio > 1.0 / 3.0;
-        }
-        const double curBpm = cur->bpm.value_or(0.0);
-        const bool hasBeat = groupBpm > 0.0 && curBpm > 0.0;
-        const double speed = hasBeat ? mix::speedToFollow(groupBpm, curBpm, 10) : 1.0;
-        const bool fits = canMeet && hasBeat && speed >= mix::kMinSpeed && speed <= mix::kMaxSpeed;
-        if (fits)
-        {
-            const double stretch = (speed - 1.0) / (mix::kMaxSpeed - 1.0);
-            total += energy + keyCost + w.stretch * stretch * stretch;
-        }
-        else
-        {
-            const double jump = hasBeat ? std::min(1.0, std::abs(std::log2(speed)) / 0.5) * w.speedJump : 0.0;
-            const double change = w.groupChange + (prev->bpm && cur->bpm ? 0.0 : keyCost);
-            total += energy + change + jump;
-            groupBpm = curBpm;
-        }
-
-        // Repeat penalty matching mix::OrderWeights::repeat.
-        for (int between = 0; between < w.repeatGap && static_cast<std::size_t>(between) < i; ++between)
-        {
-            const auto &earlier = traits[i - 1 - static_cast<std::size_t>(between)];
-            if (earlier && earlier->audioSha256 == cur->audioSha256)
-            {
-                total += w.repeat * (1.0 - static_cast<double>(between) / w.repeatGap);
-                break;
-            }
-        }
-    }
-    return total;
-}
-
 std::string summarizeChanges(const std::vector<Change> &changes)
 {
     std::string out;
@@ -203,49 +103,12 @@ bool areNeighbors(const std::vector<QueueEntry> &queue, const Id &voice, const I
     return first != queue.end() && std::next(first) != queue.end() && std::next(first)->id == base;
 }
 
-// Longest common subsequence of surviving entries, preferring to keep songs not in `movedHints` on ties so only the
-// dragged song(s) leave the subsequence rather than every song shifted across by the drag.
-std::set<Id> stableOrderEntries(const std::vector<Id> &oldCommon, const std::vector<Id> &newCommon,
-                                const std::set<Id> &movedHints)
-{
-    const auto n = oldCommon.size(), m = newCommon.size();
-    // Score = length * (n + 1) + keptUnhinted, so maximum length always wins and ties prefer unhinted songs.
-    const std::size_t weight = n + 1;
-    std::vector<std::vector<std::size_t>> dp(n + 1, std::vector<std::size_t>(m + 1, 0));
-    for (std::size_t i = n; i-- > 0;)
-        for (std::size_t j = m; j-- > 0;)
-        {
-            if (oldCommon[i] == newCommon[j])
-                dp[i][j] = dp[i + 1][j + 1] + weight + (movedHints.contains(oldCommon[i]) ? 0 : 1);
-            else
-                dp[i][j] = std::max(dp[i + 1][j], dp[i][j + 1]);
-        }
-    std::set<Id> kept;
-    std::size_t i = 0, j = 0;
-    while (i < n && j < m)
-    {
-        if (oldCommon[i] == newCommon[j] &&
-            dp[i][j] == dp[i + 1][j + 1] + weight + (movedHints.contains(oldCommon[i]) ? 0 : 1))
-        {
-            kept.insert(oldCommon[i]);
-            ++i;
-            ++j;
-        }
-        else if (dp[i + 1][j] >= dp[i][j + 1])
-            ++i;
-        else
-            ++j;
-    }
-    return kept;
-}
 } // namespace
 
 void AutoModeController::attach(const CommandBus &bus, const SongAnalyses &analyses)
 {
     detach();
     const auto snap = bus.snapshot();
-    lastObservedEdit_ = bus.lastEdit();
-    lastObservedQueue_ = snap.queue;
     std::size_t pending = 0;
     pendingKey_ = triggerOf(snap, analyses, pending);
 }
@@ -254,11 +117,6 @@ void AutoModeController::detach()
 {
     state_ = {};
     orderHold_ = {};
-    aiMoved_.clear();
-    aiTransitions_.clear();
-    lastObservedEdit_.reset();
-    lastObservedQueue_.clear();
-    pendingAffectedIds_.clear();
     appliedRounds_.clear();
     undoneRounds_.clear();
     lastTriggered_.reset();
@@ -270,9 +128,10 @@ void AutoModeController::detach()
     lastRoundEndedAt_.reset();
     roundStarts_.clear();
     active_.reset();
-    pendingMashups_.clear();
+    preparingJob_.reset();
+    planEdit_.reset();
+    plannedChoices_.clear();
     triedMashups_.clear();
-    continueMashups_ = false;
 }
 
 AutoMode AutoModeController::state() const
@@ -303,8 +162,10 @@ void AutoModeController::turnOff(room::Room *room)
     state_.waiting.reset();
     orderHold_ = {};
     active_.reset();
-    pendingMashups_.clear();
-    continueMashups_ = false;
+    state_.mashups.clear();
+    preparingJob_.reset();
+    planEdit_.reset();
+    plannedChoices_.clear();
     triggerImmediately_ = false;
     retryAfterPreempt_ = false;
     batchStartedAt_.reset();
@@ -330,69 +191,10 @@ void AutoModeController::observeHistory(const CommandBus &bus)
         else
             ++it;
     }
-
-    const auto currentEdit = bus.lastEdit();
-    if (currentEdit == lastObservedEdit_)
-        return;
-
-    const auto currentQueue = bus.queue();
-    // Subsequence of surviving entries in old vs new queue: any entry whose relative position changed was moved by the
-    // person (not merely shifted by an add/remove/bridge-mashup elsewhere).
-    std::set<Id> currentIds, oldIds;
-    for (const auto &entry : currentQueue)
-        currentIds.insert(entry.id);
-    for (const auto &entry : lastObservedQueue_)
-        oldIds.insert(entry.id);
-
-    std::vector<Id> oldCommon, newCommon;
-    for (const auto &entry : lastObservedQueue_)
-        if (currentIds.contains(entry.id))
-            oldCommon.push_back(entry.id);
-    for (const auto &entry : currentQueue)
-        if (oldIds.contains(entry.id))
-            newCommon.push_back(entry.id);
-
-    const auto stable = stableOrderEntries(oldCommon, newCommon, pendingAffectedIds_);
-
-    for (const auto &entry : currentQueue)
-    {
-        bool personTouched = false;
-        if (const auto aiTrans = aiTransitions_.find(entry.id); aiTrans != aiTransitions_.end())
-        {
-            if (!entry.chosenTransition || *entry.chosenTransition != aiTrans->second)
-            {
-                aiTransitions_.erase(aiTrans);
-                personTouched = true;
-            }
-        }
-        if (aiMoved_.contains(entry.id))
-        {
-            if (!entry.fixed)
-                aiMoved_.erase(entry.id);
-            else if (oldIds.contains(entry.id) && !stable.contains(entry.id))
-                personTouched = true;
-        }
-        if (personTouched)
-        {
-            aiMoved_.erase(entry.id);
-            aiTransitions_.erase(entry.id);
-        }
-    }
-
-    // Prune deleted entries.
-    std::erase_if(aiMoved_, [&](const Id &id) { return !currentIds.contains(id); });
-    std::erase_if(aiTransitions_, [&](const auto &pair) { return !currentIds.contains(pair.first); });
-
-    lastObservedEdit_ = currentEdit;
-    lastObservedQueue_ = currentQueue;
-    pendingAffectedIds_.clear();
 }
 
-void AutoModeController::onProjectChanged(Time now, const CommandBus &bus, const SongAnalyses &analyses,
-                                          const std::vector<Id> &affectedIds)
+void AutoModeController::onProjectChanged(Time now, const CommandBus &bus, const SongAnalyses &analyses)
 {
-    if (bus.lastEdit() != lastObservedEdit_)
-        pendingAffectedIds_.insert(affectedIds.begin(), affectedIds.end());
     if (!state_.on)
         return;
     std::size_t pending = 0;
@@ -481,7 +283,7 @@ AutoModeController::RoundDiff AutoModeController::diffOf(const ProjectSnapshot &
 }
 
 mcp::RoomTools::Restrictions AutoModeController::buildRestrictions(const ProjectSnapshot &project,
-                                                                   const room::Held &held, ActiveRound &active) const
+                                                                   const room::Held &held) const
 {
     mcp::RoomTools::Restrictions r;
     r.automatic = true;
@@ -528,35 +330,8 @@ mcp::RoomTools::Restrictions AutoModeController::buildRestrictions(const Project
         }
     }
 
-    // Person-fixed songs (in non-bridge slot coordinates) and person-chosen transitions.
-    std::size_t nonBridgeIndex = 0;
-    for (std::size_t i = 0; i < queue.size(); ++i)
-    {
-        const auto &entry = queue[i];
-        const bool bridge = isBridgeEntry(project, entry);
-        if (!bridge)
-        {
-            if (entry.fixed && !aiMoved_.contains(entry.id) && held.whyNot(entry.id) == nullptr)
-            {
-                r.lockedSongs.insert(entry.id);
-                active.personFixedSlots[entry.id] = nonBridgeIndex;
-            }
-            ++nonBridgeIndex;
-        }
-        if (const auto *paired = room::pairedChoice(queue, entry.id); paired && paired->chosenTransition)
-        {
-            const auto aiChoice = aiTransitions_.find(entry.id);
-            const bool isAiOwned = aiChoice != aiTransitions_.end() && aiChoice->second == *paired->chosenTransition;
-            if (!isAiOwned)
-            {
-                r.lockedTransitions.insert(entry.id);
-                r.lockedPairs[entry.id] = paired->chosenTransition->previousEntryId;
-                r.lockedSongs.insert(entry.id);
-                r.lockedSongs.insert(paired->chosenTransition->previousEntryId);
-                active.personTransitions[entry.id] = *paired->chosenTransition;
-            }
-        }
-    }
+    // What the person placed or chose before the round is free for the DJ (RF-31). An edit made while the mashups are
+    // being prepared is checked by pumpMashups().
     return r;
 }
 
@@ -570,18 +345,18 @@ std::string AutoModeController::buildPrompt(const ProjectSnapshot &project, cons
               "`set_transition` onde fizer diferença e peça até " +
                   std::to_string(kMaxMashupsPerRound) +
                   " mashups entre músicas vizinhas com `make_mashup` quando combinarem bem. "
-                  "Não tente mexer na música que toca, em passagens prestes a tocar, em mashups prontos nem no que a "
-                  "pessoa escolheu à mão. Responda em português do Brasil, em 1 ou 2 frases curtas, dizendo o que "
-                  "mudou."
+                  "Não tente mexer na música que toca, em passagens prestes a tocar nem em mashups prontos. As "
+                  "transições que a pessoa escolheu antes também podem mudar. Responda em português do Brasil, em 1 ou "
+                  "2 frases curtas, dizendo o que mudou."
             : "[Modo automático do deejAi] Analise toda a fila que ainda falta tocar usando `get_queue` e "
-              "`suggest_mashups`. Reordene músicas livres com `move_in_queue` apenas quando melhorar a fluidez entre "
-              "vizinhas (andamento, tom e energia), escolha transições com `set_transition` onde fizer diferença e "
-              "peça até " +
+              "`suggest_mashups`. Reordene as músicas com `move_in_queue` para melhorar a sequência (andamento, tom, "
+              "energia e mashups), inclusive as que a pessoa já tinha organizado. Não adicione nem apague músicas. "
+              "Escolha transições com `set_transition` onde fizer diferença e peça até " +
                   std::to_string(kMaxMashupsPerRound) +
                   " mashups entre músicas vizinhas com `make_mashup` quando combinarem bem. "
-                  "Não tente mexer na música que toca, em passagens prestes a tocar, em mashups prontos nem no que a "
-                  "pessoa fixou ou escolheu à mão. Responda em português do Brasil, em 1 ou 2 frases curtas, dizendo o "
-                  "que mudou.";
+                  "Não tente mexer na música que toca, em passagens prestes a tocar nem em mashups prontos. Os "
+                  "lugares e as transições que a pessoa escolheu antes também podem mudar. Responda em português do "
+                  "Brasil, em 1 ou 2 frases curtas, dizendo o que mudou.";
 
     text += " Distribua os mashups pelo começo, meio e fim da fila restante. Depois de reordenar, consulte "
             "as sugestões de novo. O app continua o preparo em lotes com as outras duplas compatíveis.";
@@ -761,21 +536,18 @@ std::optional<AutoModeController::Plan> AutoModeController::maybeStart(Time now,
     batchStartedAt_.reset();
     lastChangeAt_.reset();
 
-    active.restrictions = buildRestrictions(project, held, active);
+    active.restrictions = buildRestrictions(project, held);
     auto prompt = buildPrompt(project, room, active);
     auto restrictions = active.restrictions;
     active_ = std::move(active);
     return Plan{std::move(prompt), std::move(restrictions)};
 }
 
-AutoModeController::DraftCheck AutoModeController::validateDraft(
-    const Draft &draft, const std::vector<mcp::RoomTools::PendingMashup> &mashups, const room::Room &room) const
+std::optional<std::string> AutoModeController::whyNotDraft(
+    const Draft &draft, const std::vector<mcp::RoomTools::PendingMashup> &mashups) const
 {
-    const auto reject = [](std::string note) {
-        return DraftCheck{.result = DraftCheck::Result::Reject, .note = std::move(note)};
-    };
     if (!active_)
-        return reject("A fila continuou como estava.");
+        return "A fila continuou como estava.";
     const auto &commands = draft.commands();
     // 1. Only MoveInQueueCommand and SetChosenTransitionCommand are permitted (and no moves when shuffle is on).
     for (const auto &command : commands)
@@ -783,10 +555,10 @@ AutoModeController::DraftCheck AutoModeController::validateDraft(
         if (std::holds_alternative<MoveInQueueCommand>(command))
         {
             if (active_->restrictions.lockOrder)
-                return reject("Com o aleatório ligado, a fila continuou como estava.");
+                return "Com o aleatório ligado, a fila continuou como estava.";
         }
         else if (!std::holds_alternative<SetChosenTransitionCommand>(command))
-            return reject("A fila continuou como estava para respeitar as regras do modo automático.");
+            return "A fila continuou como estava para respeitar as regras do modo automático.";
     }
 
     const auto after = draft.snapshot();
@@ -794,64 +566,18 @@ AutoModeController::DraftCheck AutoModeController::validateDraft(
     for (auto it = mashups.begin(); it != mashups.end(); ++it)
         for (auto prev = mashups.begin(); prev != it; ++prev)
             if (active_->restrictions.sameMashupSection(after.queue, prev->voice, it->voice))
-                return reject("Mantive a fila para evitar concentrar os mashups no mesmo trecho.");
-    // 2. Person-fixed songs keep their exact non-bridge slot index (bridge mashups do not count).
-    const auto afterNonBridge = nonBridgeIds(after, after.queue);
-    for (const auto &[song, expectedIndex] : active_->personFixedSlots)
-    {
-        const auto found = std::ranges::find(afterNonBridge, song);
-        if (found == afterNonBridge.end() || static_cast<std::size_t>(found - afterNonBridge.begin()) != expectedIndex)
-            return reject("A fila continuou como estava para respeitar os lugares que você escolheu.");
-    }
-
-    // 3. Locked pairs remain adjacent and person-chosen transitions remain unchanged.
+                return "Mantive a fila para evitar concentrar os mashups no mesmo trecho.";
+    // 2. Imminent transitions and ready mashups stay together.
     for (const auto &[to, from] : active_->restrictions.lockedPairs)
         if (!areNeighbors(after.queue, from, to))
-            return reject("A fila continuou como estava para não mexer nas passagens protegidas.");
-    for (const auto &[song, expectedChoice] : active_->personTransitions)
-    {
-        const auto *paired = room::pairedChoice(after.queue, song);
-        if (!paired || paired->chosenTransition != expectedChoice)
-            return reject("A fila continuou como estava para respeitar as transições que você escolheu.");
-    }
+            return "A fila continuou como estava para não mexer nas passagens protegidas.";
 
-    // 4. Refuse a result that only repeats edits the person previously undid.
+    // 3. Refuse a result that only repeats edits the person previously undid.
     const auto diff = diffOf(active_->origin, after, commands);
     if (mashups.empty() && onlyRepeatsUndone(diff))
-        return reject("A fila continuou como estava para não repetir o que você desfez.");
+        return "A fila continuou como estava para não repetir o que você desfez.";
 
-    // 5. Fluency anti-churn: if loose order changed without being justified by a newly adjacent mashup pair in this
-    // round, require strictly better fluency cost. Mashups whose songs are already neighbors in `origin` still run.
-    const auto beforeNonBridge = nonBridgeIds(active_->origin, active_->origin.queue);
-    if (afterNonBridge != beforeNonBridge)
-    {
-        const bool enablesMashup = std::ranges::any_of(mashups, [&](const auto &m) {
-            return areNeighbors(after.queue, m.voice, m.base) && !areNeighbors(active_->origin.queue, m.voice, m.base);
-        });
-        if (!enablesMashup)
-        {
-            const auto beforeCost = fluencyCost(active_->origin.queue, room);
-            const auto afterCost = fluencyCost(after.queue, room);
-            if (beforeCost && afterCost && !(*afterCost + kFluencyMargin < *beforeCost))
-            {
-                DraftCheck partial{.result = DraftCheck::Result::MashupsOnly};
-                for (const auto &m : mashups)
-                    if (areNeighbors(active_->origin.queue, m.voice, m.base) &&
-                        !active_->restrictions.lockedTransitions.contains(m.base))
-                    {
-                        partial.keptMashups.emplace_back(m.voice, m.base);
-                        partial.keptMashupTexts.push_back(m.text);
-                    }
-                if (!partial.keptMashups.empty())
-                {
-                    partial.note = "Mantive a ordem da fila como estava e pedi os mashups abaixo.";
-                    return partial;
-                }
-                return reject("A fila continuou como estava porque a nova ordem não deixava a sequência mais fluida.");
-            }
-        }
-    }
-    return {};
+    return std::nullopt;
 }
 
 void AutoModeController::roundEnded(Time now, bool applied, const std::optional<Id> &edit,
@@ -863,23 +589,8 @@ void AutoModeController::roundEnded(Time now, bool applied, const std::optional<
     const auto after = bus.snapshot();
     if (applied && finished)
     {
-        // Update in-memory AI ownership for songs/transitions changed by this round.
         const auto beforeNonBridge = nonBridgeIds(finished->origin, finished->origin.queue);
         const auto afterNonBridge = nonBridgeIds(after, after.queue);
-        for (const auto &entry : after.queue)
-        {
-            const auto was = std::ranges::find(finished->origin.queue, entry.id, &QueueEntry::id);
-            if (was == finished->origin.queue.end())
-                continue;
-            if (entry.fixed && (!was->fixed || aiMoved_.contains(entry.id)))
-            {
-                if (predecessorIn(beforeNonBridge, entry.id) != predecessorIn(afterNonBridge, entry.id) || !was->fixed)
-                    aiMoved_.insert(entry.id);
-            }
-            if (entry.chosenTransition && entry.chosenTransition != was->chosenTransition)
-                aiTransitions_[entry.id] = *entry.chosenTransition;
-        }
-
         if (edit)
         {
             RoundDiff diff;
@@ -890,7 +601,7 @@ void AutoModeController::roundEnded(Time now, bool applied, const std::optional<
                     continue;
                 const auto afterPred = predecessorIn(afterNonBridge, entry.id);
                 const auto beforePred = predecessorIn(beforeNonBridge, entry.id);
-                if (entry.fixed && afterPred != beforePred && !finished->personFixedSlots.contains(entry.id))
+                if (entry.fixed && afterPred != beforePred)
                     diff.movedAfter[entry.id] = afterPred;
                 if (entry.chosenTransition && entry.chosenTransition != was->chosenTransition)
                     diff.transitions[entry.id] = *entry.chosenTransition;
@@ -901,17 +612,9 @@ void AutoModeController::roundEnded(Time now, bool applied, const std::optional<
         room.acceptCurrentOrder();
     }
 
-    lastObservedEdit_ = bus.lastEdit();
-    lastObservedQueue_ = after.queue;
-    pendingAffectedIds_.clear();
-
     if (state_.on && !mashups.empty())
     {
-        continueMashups_ = true;
-        for (const auto &pair : mashups)
-            if (pendingMashups_.size() < kMaxMashupsPerRound && !triedMashups_.contains(pair) &&
-                std::ranges::find(pendingMashups_, pair) == pendingMashups_.end())
-                pendingMashups_.push_back(pair);
+        planMashups(after, mashups, room);
         pumpMashups(bus, room);
     }
 }
@@ -929,78 +632,135 @@ void AutoModeController::roundPreempted(Time now)
     }
 }
 
+void AutoModeController::planMashups(const ProjectSnapshot &project, const std::vector<std::pair<Id, Id>> &requested,
+                                     const room::Room &room)
+{
+    using Status = AutoMode::Mashup::Status;
+    const auto &queue = project.queue;
+    const auto limits = buildRestrictions(project, room.held());
+    std::map<Id, std::size_t> places;
+    std::vector<std::size_t> occupied;
+    std::map<Id, const QueueEntry *> entries;
+    for (const auto &entry : queue)
+    {
+        entries.emplace(entry.id, &entry);
+        if (isBridgeEntry(project, entry))
+        {
+            if (!places.empty())
+                occupied.push_back(places.size() - 1);
+        }
+        else if (!limits.outsideSections.contains(entry.id))
+            places.emplace(entry.id, places.size());
+    }
+    auto &plan = state_.mashups;
+    // Keep completed attempts and any job already running. A new AI round supersedes the old forecast.
+    std::erase_if(plan,
+                  [](const auto &item) { return item.status == Status::Queued || item.status == Status::Skipped; });
+    plannedChoices_.clear();
+    for (const auto &item : plan)
+        if (item.status == Status::Preparing && places.contains(item.voiceId))
+            occupied.push_back(places.at(item.voiceId));
+
+    const auto nameOf = [&](const Id &id) {
+        const auto &entry = *entries.at(id);
+        return room::shownName(entry.mediaId ? findMedia(project, *entry.mediaId) : nullptr, entry.fileName);
+    };
+    const auto spacing = std::clamp<std::size_t>(places.size() / 4, 2, 5);
+    const auto add = [&](const Id &voice, const Id &base, bool local) {
+        if (!places.contains(voice) || !places.contains(base) || triedMashups_.contains({voice, base}) ||
+            !areNeighbors(queue, voice, base) || limits.lockedPairs.contains(base) ||
+            limits.lockedTransitions.contains(base) || limits.lockedSongs.contains(base))
+            return;
+        const auto place = places.at(voice);
+        if (local && (limits.lockedSongs.contains(voice) || std::ranges::any_of(occupied, [&](auto other) {
+                          return std::max(other, place) - std::min(other, place) < spacing;
+                      })))
+            return;
+        occupied.push_back(place);
+        plannedChoices_[base] = entries.at(base)->chosenTransition;
+        plan.push_back({voice, base, nameOf(voice), nameOf(base)});
+    };
+    // Materialize every batch before starting. Only these announced pairs can enter the job queue.
+    auto start = plan.size();
+    const auto sortBatch = [&] {
+        std::ranges::stable_sort(plan.begin() + std::ptrdiff_t(start), plan.end(), {},
+                                 [&](const auto &item) { return places.at(item.voiceId); });
+        start = plan.size();
+    };
+    for (const auto &[voice, base] : requested)
+        add(voice, base, false);
+    sortBatch();
+    for (const auto &pair : room.mashupCandidates(queue))
+    {
+        add(pair.voice, pair.base, true);
+        if (plan.size() - start == kMaxMashupsPerRound)
+            sortBatch();
+    }
+    sortBatch();
+}
+
 void AutoModeController::pumpMashups(const CommandBus &bus, room::Room &room)
 {
-    if (!state_.on || !continueMashups_ || active_)
+    using Status = AutoMode::Mashup::Status;
+    auto &plan = state_.mashups;
+    if (!state_.on || plan.empty())
         return;
-
-    const auto roomState = room.state();
-    // Wait while any mashup work, the mashup picker, or the transition editor is open so the person is not interrupted.
-    if (roomState.mashup || roomState.editor)
-        return;
-
-    const auto project = bus.snapshot();
-    const auto &queue = project.queue;
-    const auto held = room.held();
-    ActiveRound current{};
-    const auto limits = buildRestrictions(project, held, current);
-    const auto indexOf = [&](const Id &id) -> std::size_t {
-        const auto found = std::ranges::find(queue, id, &QueueEntry::id);
-        return found == queue.end() ? std::numeric_limits<std::size_t>::max()
-                                    : static_cast<std::size_t>(found - queue.begin());
-    };
-    const auto eligible = [&](const Id &voice, const Id &base) {
-        return !triedMashups_.contains({voice, base}) && !limits.outsideSections.contains(voice) &&
-               !limits.outsideSections.contains(base) && areNeighbors(queue, voice, base) &&
-               !limits.lockedPairs.contains(base) && !limits.lockedTransitions.contains(base) &&
-               !limits.lockedSongs.contains(base);
-    };
-    std::erase_if(pendingMashups_, [&](const auto &pair) { return !eligible(pair.first, pair.second); });
-    if (pendingMashups_.empty())
+    const auto edit = bus.lastEdit();
+    if (preparingJob_)
     {
-        // Refill locally only after a batch drains. Count original songs, not the inserted bridge clips.
-        std::vector<std::size_t> occupied;
-        std::map<Id, std::size_t> places;
-        for (const auto &entry : queue)
-            if (isBridgeEntry(project, entry))
-            {
-                if (!places.empty())
-                    occupied.push_back(places.size() - 1);
-            }
-            else if (!limits.outsideSections.contains(entry.id))
-                places.emplace(entry.id, places.size());
-
-        // Leave room between bridges on long sets, while allowing three disjoint pairs on six songs.
-        const auto spacing = std::clamp<std::size_t>(places.size() / 4, 2, 5);
-        for (const auto &[voice, base, reason] : room.mashupCandidates(queue))
+        const auto last = room.lastMashup();
+        const auto *notice = last && last->id == *preparingJob_ ? std::get_if<room::Notice>(&last->now) : nullptr;
+        if (notice || !last || last->id != *preparingJob_)
         {
-            if (!eligible(voice, base) || limits.lockedSongs.contains(voice))
-                continue;
-            const auto place = places.at(voice);
-            if (std::ranges::any_of(
-                    occupied, [&](auto other) { return std::max(other, place) - std::min(other, place) < spacing; }))
-                continue;
-            pendingMashups_.emplace_back(voice, base);
-            occupied.push_back(place);
-            if (pendingMashups_.size() == kMaxMashupsPerRound)
-                break;
+            using Tone = room::Notice::Tone;
+            for (auto &item : plan)
+                if (item.status == Status::Preparing)
+                    item.status = !notice                         ? Status::Skipped
+                                  : notice->tone == Tone::Success ? Status::Ready
+                                  : notice->tone == Tone::Info    ? Status::Cancelled
+                                                                  : Status::Failed;
+            preparingJob_.reset();
         }
-        if (pendingMashups_.empty())
-        {
-            continueMashups_ = false;
+        else if (edit == planEdit_)
             return;
-        }
     }
-    std::ranges::stable_sort(pendingMashups_,
-                             [&](const auto &a, const auto &b) { return indexOf(a.first) < indexOf(b.first); });
-
-    while (!pendingMashups_.empty())
+    if (std::ranges::none_of(plan, [](const auto &item) { return item.status == Status::Queued; }))
+        return;
+    const auto state = room.state();
+    const bool busy = active_ || preparingJob_ || state.mashup || state.editor;
+    if (busy && edit == planEdit_)
+        return;
+    planEdit_ = edit;
+    const auto project = bus.snapshot();
+    const auto limits = buildRestrictions(project, room.held());
+    for (auto &item : plan)
     {
-        const auto [voice, base] = pendingMashups_.front();
-        pendingMashups_.erase(pendingMashups_.begin());
+        if (item.status != Status::Queued)
+            continue;
+        const auto &voice = item.voiceId;
+        const auto &base = item.baseId;
+        const auto next = std::ranges::find(project.queue, base, &QueueEntry::id);
+        // An edit after the forecast takes precedence until a new round explicitly changes it.
+        if (next == project.queue.end() || next->chosenTransition != plannedChoices_.at(base) ||
+            !areNeighbors(project.queue, voice, base) || limits.outsideSections.contains(voice) ||
+            limits.lockedPairs.contains(base) || limits.lockedSongs.contains(base) ||
+            limits.lockedTransitions.contains(base))
+        {
+            item.status = Status::Skipped;
+            continue;
+        }
+        if (busy || preparingJob_)
+            continue;
         triedMashups_.emplace(voice, base);
-        if (const auto error = room.makeMashup(voice, base); !error)
-            return;
+        if (room.makeMashup(voice, base))
+            item.status = Status::Failed;
+        else if (const auto job = room.lastMashup())
+        {
+            preparingJob_ = job->id;
+            item.status = Status::Preparing;
+        }
+        else
+            item.status = Status::Skipped;
     }
 }
 } // namespace deejai::chat

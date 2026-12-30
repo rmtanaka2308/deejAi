@@ -541,24 +541,13 @@ struct Chat::Impl
         {
             const auto *draft = project->request->draft();
             const auto mashups = project->services.tools.pendingMashups();
-            const auto check =
-                draft ? autoMode.validateDraft(*draft, mashups, project->services.room)
-                      : AutoModeController::DraftCheck{.result = AutoModeController::DraftCheck::Result::Reject,
-                                                       .note = "A fila continuou como estava."};
-            if (check.result != AutoModeController::DraftCheck::Result::Accept)
+            const auto refusal = draft ? autoMode.whyNotDraft(*draft, mashups)
+                                       : std::optional<std::string>("A fila continuou como estava.");
+            if (refusal)
             {
                 drop();
-                auto &turn = become(TurnState::Done);
-                turn.answer = check.note;
-                if (check.result == AutoModeController::DraftCheck::Result::MashupsOnly)
-                {
-                    for (const auto &text : check.keptMashupTexts)
-                        turn.changes.push_back({.what = text});
-                    autoMode.roundEnded(clock(), false, std::nullopt, check.keptMashups, turn.changes, project->bus,
-                                        project->services.room);
-                }
-                else
-                    autoMode.roundEnded(clock(), false, std::nullopt, {}, {}, project->bus, project->services.room);
+                become(TurnState::Done).answer = *refusal;
+                autoMode.roundEnded(clock(), false, std::nullopt, {}, {}, project->bus, project->services.room);
                 return;
             }
         }
@@ -688,6 +677,23 @@ struct Chat::Impl
                     entries.back().turn.changes.push_back({.what = action});
                 autoMode.roundEnded(clock(), ending.how == How::Applied, entries.back().edit, ending.mashups,
                                     entries.back().turn.changes, project->bus, project->services.room);
+                if (!ending.mashups.empty())
+                {
+                    const auto mode = autoMode.state();
+                    const auto left = std::ranges::count_if(mode.mashups, [](const auto &item) {
+                        using Status = AutoMode::Mashup::Status;
+                        return item.status == Status::Queued || item.status == Status::Preparing;
+                    });
+                    if (left > 0)
+                    {
+                        auto &answer = entries.back().turn.answer;
+                        answer += "\n\n" + std::to_string(left) +
+                                  (left == 1 ? " mashup em preparo ou na fila." : " mashups em preparo ou na fila.");
+                        if (static_cast<std::size_t>(left) > ending.mashups.size())
+                            answer += " O total inclui outras duplas que o DJ selecionou para os próximos lotes.";
+                        answer += " Veja todas as duplas em Plano de mashups, no modo automático.";
+                    }
+                }
             }
             else
                 autoMode.absorbManualRequest(project->bus, project->services.tools.analyses(),
@@ -933,10 +939,10 @@ void Chat::attach(AiRequest::Services services, CommandBus &bus, const Transport
                                                   [impl](const AiRequest::Ending &ending) { impl->ended(ending); }});
     impl->project->request->conversationClosed();
     impl->autoMode.attach(bus, impl->project->services.tools.analyses());
-    impl->project->busObserver = bus.addObserver([impl](const ChangeEvent &event) {
+    impl->project->busObserver = bus.addObserver([impl](const ChangeEvent &) {
         if (impl->project)
-            impl->autoMode.onProjectChanged(impl->clock(), impl->project->bus, impl->project->services.tools.analyses(),
-                                            event.affectedIds);
+            impl->autoMode.onProjectChanged(impl->clock(), impl->project->bus,
+                                            impl->project->services.tools.analyses());
     });
     // What is already known did not change with the project.
     if (impl->agents.isChecking())
