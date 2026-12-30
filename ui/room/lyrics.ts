@@ -1,4 +1,4 @@
-// Synced and plain lyrics lookup via LRCLIB, with local caching and opt-in privacy gate.
+// Synced and plain lyrics lookup via LRCLIB, with local caching and opt-in privacy gate (Spotifast logic, #208).
 
 export type LyricLine = { time: number, text: string }
 
@@ -30,6 +30,8 @@ const FOUND_TTL_MS = 30 * 24 * 60 * 60 * 1000
 const NONE_TTL_MS = 7 * 24 * 60 * 60 * 1000
 const MAX_DURATION_DIFF_SECONDS = 30
 const MIN_REQUEST_INTERVAL_MS = 1000
+const REQUEST_TIMEOUT_MS = 8000
+const MAX_RETRY_AFTER_MS = 5000
 const MAX_CACHE_ENTRIES = 500
 const NETWORK_ERROR_MESSAGE = 'Sem conexão com o LRCLIB.'
 
@@ -59,14 +61,17 @@ export function setLyricsEnabled(on: boolean): void {
   }
 }
 
-/** Strips common release/video/featuring noise and normalizes accents and whitespace for matching. */
+/** Strips common release/video/featuring noise, removes Latin accents, and preserves NFC (so Hangul stays composed). */
 export function cleanMeta(text: string): string {
   return text
-    .replace(/[\(\[]\s*(?:remaster(?:ed)?|live|official|lyrics?|audio|feat\.?|ft\.?|featuring)\b[^\)\]]*[\)\]]/gi, ' ')
+    .split(';')[0]
+    .replace(/[\(\[]\s*(?:remaster(?:ed)?|live|official|lyrics?|audio|radio edit|single version|album version|feat\.?|ft\.?|featuring)\b[^\)\]]*[\)\]]/gi, ' ')
     .replace(/[\(\[]\s*\d{4}\s+remaster(?:ed)?[^\)\]]*[\)\]]/gi, ' ')
+    .replace(/\s+-\s+(?:(?:\d{4}\s+)?remaster(?:ed)?|live(?:\s+at\b.*)?|radio edit|single version|album version)\b.*$/i, '')
     .replace(/\s+(?:feat\.?|ft\.?|featuring)\b.*$/i, '')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
+    .normalize('NFC')
     .replace(/\s+/g, ' ')
     .trim()
 }
@@ -189,22 +194,42 @@ function retryAfterMs(response: Response): number {
   return MIN_REQUEST_INTERVAL_MS
 }
 
+async function fetchWithTimeout(url: string, fetchImpl: typeof fetch, signal?: AbortSignal): Promise<Response> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS)
+  const onAbort = () => controller.abort()
+  signal?.addEventListener('abort', onAbort, { once: true })
+  try {
+    return await fetchImpl(url, { headers: { Accept: 'application/json' }, signal: controller.signal })
+  } finally {
+    clearTimeout(timer)
+    signal?.removeEventListener('abort', onAbort)
+  }
+}
+
 async function rateLimitedFetch(
   url: string,
   fetchImpl: typeof fetch,
   signal?: AbortSignal,
 ): Promise<Response> {
-  const now = Date.now()
-  const delay = Math.max(0, nextRequestAt - now)
-  nextRequestAt = Math.max(now, nextRequestAt) + MIN_REQUEST_INTERVAL_MS
-  await wait(delay, signal)
+  const attempt = async () => {
+    const now = Date.now()
+    const delay = Math.max(0, nextRequestAt - now)
+    nextRequestAt = Math.max(now, nextRequestAt) + MIN_REQUEST_INTERVAL_MS
+    await wait(delay, signal)
+    return fetchWithTimeout(url, fetchImpl, signal)
+  }
 
-  const response = await fetchImpl(url, { signal })
-  if (response.status === 429) {
+  let response = await attempt()
+  for (let retries = 0; response.status === 429 && retries < 3; retries++) {
     const retryDelay = retryAfterMs(response)
+    if (retryDelay > MAX_RETRY_AFTER_MS) return response
     nextRequestAt = Date.now() + retryDelay + MIN_REQUEST_INTERVAL_MS
     await wait(retryDelay, signal)
-    return fetchImpl(url, { signal })
+    response = await fetchWithTimeout(url, fetchImpl, signal)
+  }
+  if (response.status >= 502 && response.status <= 504) {
+    response = await attempt()
   }
   return response
 }
@@ -217,6 +242,11 @@ function recordToResult(record: LrcLibRecord): Exclude<LyricsResult, { status: '
   const plain = record.plainLyrics?.trim()
   if (plain) return { status: 'plain', text: plain }
   return { status: 'none' }
+}
+
+function looseMatch(a: string, b: string): boolean {
+  if (!a || !b) return false
+  return a === b || a.includes(b) || b.includes(a)
 }
 
 function pickBestCandidate(
@@ -233,24 +263,29 @@ function pickBestCandidate(
   let bestScore = -Infinity
 
   for (const record of records) {
-    const hasLyrics = Boolean(record.syncedLyrics?.trim() || record.plainLyrics?.trim())
-    if (!hasLyrics) continue
-
-    let durationDiff = 0
-    if (hasDuration) {
-      if (typeof record.duration !== 'number' || !Number.isFinite(record.duration)) continue
-      durationDiff = Math.abs(record.duration - seconds)
-      if (durationDiff > MAX_DURATION_DIFF_SECONDS) continue
-    }
+    const hasSynced = Boolean(record.syncedLyrics?.trim())
+    const hasPlain = Boolean(record.plainLyrics?.trim())
+    if (!hasSynced && !hasPlain) continue
 
     const candTitle = record.trackName ? cleanMeta(record.trackName).toLowerCase() : ''
-    const candArtist = record.artistName ? cleanMeta(record.artistName).toLowerCase() : ''
-    const titleBonus = candTitle === wantTitle ? 4 : candTitle.includes(wantTitle) ? 2 : 0
-    const artistBonus = wantArtist && candArtist ? (candArtist === wantArtist ? 3 : candArtist.includes(wantArtist) ? 1.5 : 0) : 0
-    const syncedBonus = record.syncedLyrics?.trim() ? 5 : 0
+    if (!looseMatch(candTitle, wantTitle)) continue
 
-    // Duration is the strongest signal; each second closer outweighs minor metadata differences.
-    const score = syncedBonus + titleBonus + artistBonus - durationDiff * 2
+    const candArtist = record.artistName ? cleanMeta(record.artistName).toLowerCase() : ''
+    if (wantArtist && !looseMatch(candArtist, wantArtist)) continue
+
+    let durationScore = 0
+    if (hasDuration) {
+      if (typeof record.duration !== 'number' || !Number.isFinite(record.duration)) continue
+      const diff = Math.abs(record.duration - seconds)
+      if (diff > MAX_DURATION_DIFF_SECONDS) continue
+      durationScore = Math.round(300 * (1 - diff / MAX_DURATION_DIFF_SECONDS))
+    }
+
+    // Spotifast scoring: mandatory title match, artist +1000, duration up to +300, synced +200, plain +50.
+    const artistScore = wantArtist ? (candArtist === wantArtist ? 1000 : 700) : 0
+    const titleScore = candTitle === wantTitle ? 300 : 150
+    const kindScore = hasSynced ? 200 : 50
+    const score = artistScore + titleScore + durationScore + kindScore
     if (score > bestScore) {
       bestScore = score
       best = record
@@ -260,7 +295,7 @@ function pickBestCandidate(
 }
 
 function isAbortError(error: unknown, signal?: AbortSignal): boolean {
-  return Boolean(signal?.aborted) || (error instanceof Error && error.name === 'AbortError')
+  return Boolean(signal?.aborted) || (error instanceof Error && error.name === 'AbortError' && Boolean(signal?.aborted))
 }
 
 export function resetLyricsRateLimitForTests(): void {
@@ -282,6 +317,7 @@ export async function fetchLyrics(
 
   const fetchImpl = options?.fetchImpl ?? globalThis.fetch
   const signal = options?.signal
+  let getFailed = false
 
   try {
     if (artist) {
@@ -292,17 +328,25 @@ export async function fetchLyrics(
       const getRes = await rateLimitedFetch(`https://lrclib.net/api/get?${params.toString()}`, fetchImpl, signal)
       if (getRes.ok) {
         const record = (await getRes.json()) as LrcLibRecord
+        if (record.instrumental) {
+          setCached(key, { status: 'none' }, Date.now())
+          return { status: 'none' }
+        }
         const result = recordToResult(record)
-        setCached(key, result, Date.now())
-        return result
-      }
-      if (getRes.status !== 404) {
-        return { status: 'error', message: NETWORK_ERROR_MESSAGE }
+        // Only short-circuit when /get actually returned lyrics; otherwise fall through to /search.
+        if (result.status !== 'none') {
+          setCached(key, result, Date.now())
+          return result
+        }
+      } else if (getRes.status !== 404 && getRes.status !== 400) {
+        getFailed = true
       }
     }
 
-    const query = artist ? `${title} ${artist}` : title
-    const searchUrl = `https://lrclib.net/api/search?q=${encodeURIComponent(query)}`
+    const searchParams = artist
+      ? new URLSearchParams({ track_name: title, artist_name: artist })
+      : new URLSearchParams({ q: title })
+    const searchUrl = `https://lrclib.net/api/search?${searchParams.toString()}`
     const searchRes = await rateLimitedFetch(searchUrl, fetchImpl, signal)
     if (!searchRes.ok) {
       return { status: 'error', message: NETWORK_ERROR_MESSAGE }
@@ -310,6 +354,9 @@ export async function fetchLyrics(
 
     const records = (await searchRes.json()) as LrcLibRecord[]
     const best = Array.isArray(records) ? pickBestCandidate(records, title, artist, song.seconds) : undefined
+    if (!best && getFailed) {
+      return { status: 'error', message: NETWORK_ERROR_MESSAGE }
+    }
     const result: Exclude<LyricsResult, { status: 'error' }> = best ? recordToResult(best) : { status: 'none' }
     setCached(key, result, Date.now())
     return result

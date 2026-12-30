@@ -46,3 +46,44 @@ it('keeps neighboring songs at least 60 degrees apart even when covers have simi
   // Second song picks its alternate cover hue (260) because 95 is too close to 90.
   expect(pair(songs[1]).color).toContain(' 260)')
 })
+
+// @ts-expect-error Vite raw import for CSP verification
+import indexHtml from '../index.html?raw'
+import { cleanCoverQuery, fetchCoverArtArchive, resetCoversForTests } from './covers'
+
+it('keeps apostrophes in MusicBrainz queries and strips remaster suffixes', () => {
+  expect(cleanCoverQuery("Don't Stop The Music - Remastered 2011")).toBe("Don't Stop The Music")
+  expect(cleanCoverQuery('Artist A; Artist B')).toBe('Artist A')
+})
+
+it('retries MusicBrainz 503 and returns stable coverartarchive.org URL', async () => {
+  resetCoversForTests()
+  let calls = 0
+  const fakeFetch: typeof fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+    const href = String(url)
+    if (href.includes('musicbrainz.org')) {
+      calls++
+      if (calls === 1) return new Response('busy', { status: 503 })
+      return new Response(JSON.stringify({
+        recordings: [{
+          'artist-credit': [{ name: 'a-ha' }],
+          releases: [{ id: 'rel-1', status: 'Official', 'release-group': { 'primary-type': 'Album', 'secondary-types': [] } }],
+        }],
+      }), { status: 200, headers: { 'content-type': 'application/json' } })
+    }
+    expect(init?.method).toBe('HEAD')
+    return { ok: true, status: 200, url: 'https://dn123.ca.archive.org/0/items/mbid-rel-1/cover.jpg' } as Response
+  }) as typeof fetch
+
+  const result = await fetchCoverArtArchive('Take on Me', 'a-ha', { fetchImpl: fakeFetch, retryWaits: [1, 1] })
+  expect(calls).toBe(2)
+  expect(result).toEqual({ status: 'found', url: 'https://coverartarchive.org/release/rel-1/front-250' })
+})
+
+it('allows LRCLIB, MusicBrainz, Cover Art Archive and archive.org redirects in index.html CSP', () => {
+  for (const host of ['https://lrclib.net', 'https://musicbrainz.org', 'https://coverartarchive.org', 'https://archive.org', 'https://*.archive.org']) {
+    expect(indexHtml).toContain(host)
+  }
+  expect(indexHtml).toContain("connect-src 'self'")
+  expect(indexHtml).toContain("img-src 'self'")
+})

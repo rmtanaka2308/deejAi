@@ -11,8 +11,11 @@ export type CoverInfo = {
 const cacheKey = 'deejai.covers.v1'
 const hitTtlMs = 30 * 24 * 60 * 60 * 1000
 const missTtlMs = 7 * 24 * 60 * 60 * 1000
+const retryCooldownMs = 15 * 1000
+const retryWaitsMs = [1500, 2500, 3500, 5000]
 
 type CachedRemote = { url?: string, at: number }
+type RemoteResult = { status: 'found', url: string } | { status: 'none' } | { status: 'retry' }
 
 // Avoid green (--success ~170) and red (--danger ~11) by at least ~40 deg, matching songColors.ts.
 const arcs: [number, number][] = [[56, 125], [215, 326]]
@@ -58,7 +61,6 @@ export function rgbToOklch(r255: number, g255: number, b255: number): { l: numbe
  * Grayscale / very dark / very washed-out covers return [] so the caller falls back to drawn colors.
  */
 export function extractHuesFromRgba(data: Uint8ClampedArray): number[] {
-  // 36 bins of 10 degrees each, weighted by chroma so vivid tones win over muddy backgrounds.
   const bins = new Float64Array(36)
   let totalWeight = 0
   for (let i = 0; i + 3 < data.length; i += 4) {
@@ -90,59 +92,155 @@ function writeRemoteCache(cache: Record<string, CachedRemote>) {
   try { localStorage.setItem(cacheKey, JSON.stringify(cache)) } catch { /* ignore quota */ }
 }
 
-function cleanQuery(text: string): string {
+/** Cleans a track title or artist for MusicBrainz search while preserving apostrophes (e.g. "Don't"). */
+export function cleanCoverQuery(text: string): string {
   return text
-    .replace(/\([^)]*(?:remaster|live|official|lyrics|audio|video|edit|version|feat\.?|ft\.?)[^)]*\)/gi, ' ')
+    .split(';')[0]
+    .replace(/\([^)]*(?:remaster|live|official|lyrics|audio|video|radio edit|single version|album version|edit|version|feat\.?|ft\.?)[^)]*\)/gi, ' ')
     .replace(/\[[^\]]*\]/g, ' ')
-    .replace(/\b(?:feat\.?|ft\.?)\s+.*/i, ' ')
-    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .replace(/\s+-\s+(?:(?:\d{4}\s+)?remaster(?:ed)?|live(?:\s+at\b.*)?|radio edit|single version|album version)\b.*$/i, '')
+    .replace(/\b(?:feat\.?|ft\.?|featuring)\s+.*/i, ' ')
+    .replace(/[\\"]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
 }
 
-let lastRemoteAt = 0
-async function rateLimitedFetch(url: string, init?: RequestInit): Promise<Response> {
-  const wait = Math.max(0, 1100 - (Date.now() - lastRemoteAt))
-  if (wait > 0) await new Promise(r => setTimeout(r, wait))
-  lastRemoteAt = Date.now()
-  return fetch(url, init)
+function escapeLucene(text: string): string {
+  return text.replace(/([\\"])/g, '\\$1')
 }
 
-async function fetchCoverArtArchive(name: string, artist?: string): Promise<string | undefined> {
-  const title = cleanQuery(name)
-  if (!title) return undefined
-  const art = artist ? cleanQuery(artist) : ''
+let nextRemoteAt = 0
+let remoteEnabled = true
+
+export function disableRemoteCoversForTests() {
+  remoteEnabled = false
+}
+
+export function resetCoversForTests() {
+  nextRemoteAt = 0
+  remoteEnabled = true
+  store.clear()
+  inflight.clear()
+  retryAfter.clear()
+}
+
+async function rateLimitedFetch(url: string, fetchImpl: typeof fetch, init?: RequestInit): Promise<Response> {
+  // Reserve the slot before awaiting so parallel ensureCover calls never burst MusicBrainz's 1 req/s limit.
+  const now = Date.now()
+  const wait = Math.max(0, nextRemoteAt - now)
+  nextRemoteAt = Math.max(now, nextRemoteAt) + 1100
+  if (wait > 0) await new Promise(r => setTimeout(r, wait))
+  return fetchImpl(url, init)
+}
+
+type MbRecording = {
+  'artist-credit'?: { name?: string }[]
+  releases?: {
+    id?: string
+    status?: string
+    'release-group'?: { 'primary-type'?: string, 'secondary-types'?: string[] }
+  }[]
+}
+
+function rankReleaseIds(recordings: MbRecording[], artist: string): string[] {
+  const wantArtist = artist.toLowerCase()
+  const scored: { id: string, score: number }[] = []
+  const seen = new Set<string>()
+  for (const rec of recordings) {
+    const recArtist = (rec['artist-credit'] ?? []).map(a => a.name ?? '').join(' ').toLowerCase()
+    const artistMatch = wantArtist && recArtist
+      ? (recArtist === wantArtist ? 200 : recArtist.includes(wantArtist) || wantArtist.includes(recArtist) ? 120 : 0)
+      : 0
+    for (const rel of rec.releases ?? []) {
+      if (!rel.id || seen.has(rel.id)) continue
+      seen.add(rel.id)
+      const rg = rel['release-group']
+      const primary = rg?.['primary-type'] ?? ''
+      const secondary = rg?.['secondary-types'] ?? []
+      let score = artistMatch
+      if (rel.status === 'Official') score += 50
+      if (primary === 'Album' || primary === 'Single') score += 40
+      else if (primary === 'EP') score += 20
+      if (secondary.length === 0) score += 60
+      else if (secondary.some(t => /compilation|dj-mix|live|remix/i.test(t))) score -= 40
+      scored.push({ id: rel.id, score })
+    }
+  }
+  scored.sort((a, b) => b.score - a.score)
+  return scored.slice(0, 6).map(item => item.id)
+}
+
+export async function fetchCoverArtArchive(
+  name: string,
+  artist?: string,
+  options?: { fetchImpl?: typeof fetch, retryWaits?: number[] },
+): Promise<RemoteResult> {
+  const title = cleanCoverQuery(name)
+  if (!title) return { status: 'none' }
+  const art = artist ? cleanCoverQuery(artist) : ''
   const key = `${title.toLowerCase()}|${art.toLowerCase()}`
   const cache = readRemoteCache()
   const hit = cache[key]
   if (hit) {
     const ttl = hit.url ? hitTtlMs : missTtlMs
-    if (Date.now() - hit.at < ttl) return hit.url
+    if (Date.now() - hit.at < ttl) return hit.url ? { status: 'found', url: hit.url } : { status: 'none' }
   }
-  try {
-    const q = art ? `recording:"${title}" AND artist:"${art}"` : `recording:"${title}"`
-    const res = await rateLimitedFetch(
-      `https://musicbrainz.org/ws/2/recording/?query=${encodeURIComponent(q)}&fmt=json&limit=3`,
-      { headers: { Accept: 'application/json' } },
-    )
-    if (!res.ok) return undefined
-    const json = await res.json() as { recordings?: { releases?: { id?: string }[] }[] }
-    const releaseIds = (json.recordings ?? []).flatMap(r => (r.releases ?? []).map(rel => rel.id).filter((id): id is string => !!id))
-    for (const releaseId of releaseIds.slice(0, 3)) {
-      const caaUrl = `https://coverartarchive.org/release/${encodeURIComponent(releaseId)}/front-250`
-      const check = await fetch(caaUrl, { method: 'HEAD' })
-      if (check.ok) {
-        cache[key] = { url: check.url || caaUrl, at: Date.now() }
-        writeRemoteCache(cache)
-        return cache[key].url
+  const fetchImpl = options?.fetchImpl ?? globalThis.fetch
+  const waits = options?.retryWaits ?? retryWaitsMs
+  const q = art ? `recording:"${escapeLucene(title)}" AND artist:"${escapeLucene(art)}"` : `recording:"${escapeLucene(title)}"`
+  const mbUrl = `https://musicbrainz.org/ws/2/recording/?query=${encodeURIComponent(q)}&fmt=json&limit=25`
+
+  let res: Response | undefined
+  for (let attempt = 0; attempt <= waits.length; attempt++) {
+    try {
+      res = await rateLimitedFetch(mbUrl, fetchImpl, { headers: { Accept: 'application/json' } })
+    } catch {
+      if (attempt < waits.length) {
+        await new Promise(r => setTimeout(r, waits[attempt]))
+        continue
       }
+      return { status: 'retry' }
     }
-    cache[key] = { at: Date.now() }
-    writeRemoteCache(cache)
-    return undefined
-  } catch {
-    return undefined
+    if (res.status === 429 || res.status === 502 || res.status === 503 || res.status === 504) {
+      if (attempt < waits.length) {
+        await new Promise(r => setTimeout(r, waits[attempt]))
+        continue
+      }
+      return { status: 'retry' }
+    }
+    break
   }
+  if (!res || !res.ok) return { status: 'retry' }
+
+  let recordings: MbRecording[] = []
+  try {
+    const json = await res.json() as { recordings?: MbRecording[] }
+    recordings = json.recordings ?? []
+  } catch {
+    return { status: 'retry' }
+  }
+
+  const releaseIds = rankReleaseIds(recordings, art)
+  let sawTransientError = false
+  for (const releaseId of releaseIds) {
+    const caaUrl = `https://coverartarchive.org/release/${encodeURIComponent(releaseId)}/front-250`
+    try {
+      const check = await fetchImpl(caaUrl, { method: 'HEAD' })
+      if (check.ok) {
+        // Store the stable coverartarchive.org URL, never an ephemeral archive.org storage node.
+        cache[key] = { url: caaUrl, at: Date.now() }
+        writeRemoteCache(cache)
+        return { status: 'found', url: caaUrl }
+      }
+      if (check.status >= 500 || check.status === 429) sawTransientError = true
+    } catch {
+      sawTransientError = true
+    }
+  }
+  if (sawTransientError) return { status: 'retry' }
+  cache[key] = { at: Date.now() }
+  writeRemoteCache(cache)
+  return { status: 'none' }
 }
 
 function loadImageHues(url: string): Promise<number[]> {
@@ -172,6 +270,7 @@ function loadImageHues(url: string): Promise<number[]> {
 
 const store = new Map<string, CoverInfo>()
 const inflight = new Set<string>()
+const retryAfter = new Map<string, number>()
 const listeners = new Set<() => void>()
 let version = 0
 
@@ -194,8 +293,9 @@ export function getCover(songId: string): CoverInfo | undefined {
 /** Lazily loads embedded cover (`/cover/<id>`) or Cover Art Archive fallback and extracts OKLCH hues. */
 export function ensureCover(song: { id: string, name: string, artist?: string }) {
   if (store.has(song.id) || inflight.has(song.id)) return
+  const cooldown = retryAfter.get(song.id)
+  if (cooldown && Date.now() < cooldown) return
   if (typeof fetch === 'undefined' || typeof window === 'undefined') return
-  // In jsdom/test environments without a real HTTP origin, skip network calls.
   if (!window.location?.origin || window.location.origin === 'null') return
   inflight.add(song.id)
   void (async () => {
@@ -206,8 +306,17 @@ export function ensureCover(song: { id: string, name: string, artist?: string })
         const res = await fetch(localUrl)
         if (res.ok && res.headers.get('content-type')?.startsWith('image/')) url = localUrl
       } catch { /* no embedded cover or offline */ }
-      if (!url) url = await fetchCoverArtArchive(song.name, song.artist)
+      if (!url && remoteEnabled) {
+        const remote = await fetchCoverArtArchive(song.name, song.artist)
+        if (remote.status === 'found') url = remote.url
+        else if (remote.status === 'retry') {
+          // Temporary failure: do not lock out the song for the session; retry after a short cooldown.
+          retryAfter.set(song.id, Date.now() + retryCooldownMs)
+          return
+        }
+      }
       const hues = url ? await loadImageHues(url) : []
+      retryAfter.delete(song.id)
       store.set(song.id, { url, hues })
       emit()
     } finally {
