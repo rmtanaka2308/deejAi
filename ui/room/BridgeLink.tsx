@@ -24,8 +24,15 @@ export function BridgeLink({ bridge, nextSongId, editing, compact, act }: {
   const detail = useRef<HTMLDivElement>(null)
   const heading = useId()
   const { voice, base } = bridge.bridge
-  const label = `Mashup entre ${voice} e ${base}`
-  const tip = `Mashup: voz de ${voice} sobre a base de ${base}`
+  const readingPercent = !bridge.ready && bridge.reading?.progress !== undefined
+    ? Math.round(bridge.reading.progress * 100)
+    : undefined
+  const stateWord = bridge.ready ? 'pronto' : 'preparando'
+  const statusText = readingPercent !== undefined ? `${stateWord} · ${readingPercent}%` : stateWord
+  const stateTitle = bridge.ready ? 'Pronto' : readingPercent !== undefined ? `Preparando · ${readingPercent}%` : 'Preparando'
+  const label = `Mashup ${stateWord} entre ${voice} e ${base}${readingPercent !== undefined ? ` · ${readingPercent}%` : ''}`
+  const baseTip = `Mashup ${stateWord}: voz de ${voice} sobre a base de ${base}${readingPercent !== undefined ? ` · ${readingPercent}%` : ''}`
+  const tip = bridge.blocked ? `${baseTip}. ${bridge.blocked}` : baseTip
 
   useEffect(() => {
     if (!open) return
@@ -55,11 +62,12 @@ export function BridgeLink({ bridge, nextSongId, editing, compact, act }: {
     }}>
     <button ref={opener} type="button" className={compact ? 'bridge-pill' : 'bridge-icon'}
       aria-label={label} aria-expanded={open} data-tip={tip} onClick={() => setOpen(was => !was)}>
-      <Layers aria-hidden="true" />{compact && <span>Mashup</span>}
+      <Layers aria-hidden="true" /><span>Mashup · {statusText}</span>
     </button>
     {open && <div ref={detail} className="panel bridge-detail" role="region" aria-labelledby={heading}>
       <span id={heading} className="spoken">{label}</span>
       <div className="bridge-parts">
+        <span className="bridge-state">{stateTitle}</span>
         <span className="part"><Mic aria-hidden="true" /><span>Voz: <strong>{voice}</strong></span></span>
         <span className="part"><AudioLines aria-hidden="true" /><span>Base: <strong>{base}</strong></span></span>
       </div>
