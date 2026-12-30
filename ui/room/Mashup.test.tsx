@@ -72,13 +72,24 @@ it('leaves out of the lists and blocks in shortcuts the songs that are mashups a
   expect(page.button('Base: próxima').props).toMatchObject({ 'aria-disabled': true })
   expect(page.explanation('Voz: próxima')).toBe('A próxima música já é um mashup.')
   expect(page.click('Aceitar mashup')).toEqual([{ type: 'makeMashup', voiceId: 'mare', baseId: 'lume' }])
-  // With nothing else to choose, shortcuts never select a mashup, while the engine still says why.
+  // With nothing else to choose, no control can submit a mashup as a source.
   const allMashups = show(choosing(['cais', 'mare', 'brisa', 'lume', 'pulso']))
   for (const side of ['Voz', 'Base'] as const) {
     expect(allMashups.button(`${side}: tocando agora`).props).toMatchObject({ 'aria-disabled': true })
     expect(allMashups.button(`${side}: próxima`).props).toMatchObject({ 'aria-disabled': true })
   }
-  expect(allMashups.click('Aceitar mashup')).toEqual([{ type: 'makeMashup', voiceId: 'cais', baseId: 'mare' }])
+  for (const side of ['Escolher voz', 'Escolher base']) expect(list(allMashups.html, side).songs).toEqual([])
+  expect(allMashups.click('Aceitar mashup')).toEqual([])
+})
+
+it('keeps the choice safe if the last songs leave while the panel is open', () => {
+  const state: RoomState = { ...scenes.mashup.state, played: [], queue: [], mashup: { kind: 'choosing', pairs: [] } }
+  const page = show(state)
+  expect(page.click('Aceitar mashup')).toEqual([])
+  expect(page.click('Voltar à fila')).toEqual([{ type: 'cancelMashup' }])
+  const empty = show({ ...state, playback: undefined })
+  expect(empty.text).toContain('Comece com suas músicas')
+  expect(empty.names).not.toContain('Aceitar mashup')
 })
 
 it('handles bridge mashups, transitions, missing songs and duplicates in shortcuts', () => {

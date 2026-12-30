@@ -36,28 +36,28 @@ export const MashupChoice = memo(function MashupChoice({
   // What the person sees does not change by itself. While no pair fits, the first one that does comes in.
   const [asked, setAsked] = useState<Pair | undefined>(pairs[0])
   if (!asked && pairs.length) setAsked(pairs[0])
-  const uniqueSongs = songs.filter((song, index) => songs.findIndex(other => other.id === song.id) === index)
-  const originals = uniqueSongs.filter(({ id }) => !mashups.includes(id))
-  // With nothing but mashups, the engine says that they do not go in another one.
-  const options = originals.length ? originals : uniqueSongs
-  const here = (pair?: Pair) => pair && [pair.voiceId, pair.baseId].every(id => options.some(song => song.id === id)) ? pair : undefined
-  // With a single song, the engine says that it takes two.
+  const byId = new Map(songs.map(song => [song.id, song]))
+  const excluded = new Set(mashups)
+  const originals = [...byId.values()].filter(({ id }) => !excluded.has(id))
+  const here = (pair?: Pair) => pair && pair.voiceId !== pair.baseId &&
+    [pair.voiceId, pair.baseId].every(id => byId.has(id) && !excluded.has(id)) ? pair : undefined
   const { voiceId, baseId } = here(asked) ?? here(pairs[0]) ?? {
-    voiceId: options[0].id,
-    baseId: (options.find(song => song.id !== options[0].id) ?? options[0]).id,
+    voiceId: originals[0]?.id ?? '',
+    baseId: originals[1]?.id ?? '',
   }
-  const nowRaw = currentId ? uniqueSongs.find(song => song.id === currentId) : undefined
+  const nowRaw = currentId ? byId.get(currentId) : undefined
   const nextDuplicate = !!nextId && nextId === currentId
-  const nextRaw = nextId && !nextDuplicate ? uniqueSongs.find(song => song.id === nextId) : undefined
-  const nowIsMashup = !!nowRaw && mashups.includes(nowRaw.id)
-  const nextIsMashup = !!nextRaw && mashups.includes(nextRaw.id)
+  const nextRaw = nextId && !nextDuplicate ? byId.get(nextId) : undefined
+  const nowIsMashup = !!nowRaw && excluded.has(nowRaw.id)
+  const nextIsMashup = !!nextRaw && excluded.has(nextRaw.id)
   const nowSong = nowRaw && !nowIsMashup ? nowRaw : undefined
   const nextSong = nextRaw && !nextIsMashup ? nextRaw : undefined
   const shortcutIds = new Set([nowSong?.id, nextSong?.id].filter((id): id is string => !!id))
   // Valid shortcut songs live exclusively in the shortcut buttons so neither appears duplicated in the selects.
-  const manualOptions = originals.length ? originals.filter(({ id }) => !shortcutIds.has(id)) : uniqueSongs
-  const name = (id: string) => uniqueSongs.find(song => song.id === id)?.name ?? ''
-  const color = songColors(uniqueSongs)
+  const manualOptions = originals.filter(({ id }) => !shortcutIds.has(id))
+  const name = (id: string) => byId.get(id)?.name ?? ''
+  const color = songColors([...byId.values()])
+  const missing = originals.length < 2 ? 'Adicione duas músicas originais para criar um mashup.' : undefined
   const close = () => act({ type: 'cancelMashup' })
 
   const selector = (side: keyof typeof sides, chosen: string, other: string, pick: (id: string) => void) => {
@@ -92,7 +92,7 @@ export const MashupChoice = memo(function MashupChoice({
       </Action>
     }
     return <div className="mix-part" role="group" aria-label={sideName}>
-      <div className="part" style={{ color: color({ id: chosen }) }}>
+      <div className="part" style={{ color: chosen ? color({ id: chosen }) : undefined }}>
         <Icon aria-hidden="true" />
         <span>{sideName}</span>
         <strong className="name">{name(chosen)}</strong>
@@ -114,8 +114,8 @@ export const MashupChoice = memo(function MashupChoice({
     <div className="row">
       <IconButton icon={ArrowLeft} name="Voltar à fila" onClick={close} />
       <h2 className="title">Mashup</h2><small>Voz de uma música sobre a base de outra</small>
-      <button type="button" className="primary push" onClick={() => act({ type: 'makeMashup', voiceId, baseId })}>
-        <Check />Aceitar mashup</button>
+      <Action className="primary push" blocked={missing} onClick={() => act({ type: 'makeMashup', voiceId, baseId })}>
+        <Check />Aceitar mashup</Action>
     </div>
     <div className="mix-controls">
       {selector('voice', voiceId, baseId, voiceId => setAsked({ voiceId, baseId }))}
