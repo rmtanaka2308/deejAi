@@ -2,8 +2,10 @@
 
 #include "StemSeparator.h"
 
+#include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <mutex>
 #include <optional>
 #include <string>
 
@@ -26,8 +28,20 @@ class SeparatorProgram final : public StemSeparator
     SeparationResult separate(const SeparationRequest &request) override;
 
   private:
+    struct VerifiedStamp
+    {
+        std::uintmax_t programSize = 0;
+        std::filesystem::file_time_type programTime{};
+        std::uintmax_t weightsSize = 0;
+        std::filesystem::file_time_type weightsTime{};
+        bool operator==(const VerifiedStamp &) const = default;
+    };
+    std::optional<VerifiedStamp> currentStamp() const;
+
     const std::filesystem::path program_, weights_;
     const std::string weightsSha256_;
     const std::function<void()> weightsUnusable_;
+    mutable std::mutex verifiedMutex_;
+    mutable std::optional<VerifiedStamp> verified_;
 };
 } // namespace deejai::media
