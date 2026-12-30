@@ -388,6 +388,15 @@
 .room .mix { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-md); }
 .room :is(.mix, .job, .mashup) svg { flex: none; width: calc(var(--space-lg) + var(--space-xs)); }
 .room :is(.mashup, .mix .primary) { display: inline-flex; align-items: center; gap: var(--space-sm); }
+.room .mix-controls { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: var(--space-sm); }
+.room .mix-part { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-xs); min-width: 0; padding: var(--space-sm); border: 1px solid var(--border-divider); border-radius: var(--radius-small); background: var(--surface-base); }
+.room .mix-part .part { flex-wrap: wrap; }
+.room .mix-origin { margin-left: auto; }
+.room .mix-shortcuts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-xs); min-width: 0; }
+.room .mix-shortcut { display: grid; justify-items: start; align-content: start; gap: 2px; min-width: 0; padding: var(--space-xs) var(--space-sm); text-align: left; line-height: 1.25; }
+.room .mix-shortcut[aria-pressed="true"] { color: var(--action); border-color: var(--action); }
+.room .mix-shortcut small { max-width: 100%; font-weight: normal; }
+.room .mix-part select { width: 100%; min-width: 0; contain: paint; }
 .room .part { display: flex; align-items: center; gap: var(--space-sm); min-width: 0; max-width: 100%; }
 .room .suggested + .part { margin-top: var(--space-xs); }
 .room .part strong { color: var(--text-primary); }
@@ -421,6 +430,8 @@
   .room .lane { height: var(--height-track); }
   .room .chart.mashup-chart { min-height: calc(2 * var(--height-track) + var(--space-xl) + var(--space-xs)); }
   .room .editor-settings { grid-template-columns: 1fr; }
+  .room .mix-controls { grid-template-columns: minmax(0, 1fr); }
+  .room .mix-controls > .icon { justify-self: center; }
   .room .setting { padding: var(--space-sm) 0; }
   /* The answers share the line of the kind, and what is suggested goes under them. */
   .room .offer > :is(svg, .grow) { order: 1; }
@@ -431,6 +442,7 @@
 }
 
 @container sala (max-width: 440px) {
+  .room .mix-shortcuts { grid-template-columns: minmax(0, 1fr); }
   .room .setting { grid-template-columns: minmax(0, 1fr); }
   .room .setting label small { display: inline; margin-left: var(--space-xs); }
   .room .editor-footer { gap: var(--space-sm); }
