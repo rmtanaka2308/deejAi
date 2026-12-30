@@ -441,9 +441,7 @@ TEST_CASE("A mashup between two songs in a row goes in there, and each part is a
     CHECK(work.bus.snapshot().queue.size() == 2);
 }
 
-// At the end there is nothing to join, but the person may still put it between the two (#595).
-TEST_CASE("A mashup whose two songs come apart goes to the end of the queue, says so, and can still join them",
-          "[mashups]")
+TEST_CASE("A mashup whose two songs come apart stays out of the queue and explains why", "[mashups]")
 {
     const bool whileBuilding = GENERATE(false, true);
     CAPTURE(whileBuilding);
@@ -459,20 +457,14 @@ TEST_CASE("A mashup whose two songs come apart goes to the end of the queue, say
     if (!whileBuilding)
         work.gap.reset();
     const auto end = work.waitForEnd();
-    CHECK(end.tone == Notice::Tone::Success);
-    CHECK(end.text == "“Maré” e “Lume” não estão mais em seguida na fila, então o mashup entrou no fim dela. "
-                      "Coloque-o entre as duas para ligá-las.");
+    CHECK(end.tone == Notice::Tone::Error);
+    CHECK(end.text == "“Maré” e “Lume” não estão mais em seguida. O mashup ficou fora da fila.");
+    CHECK_FALSE(end.again);
     const auto project = work.bus.snapshot();
-    CHECK(namesOf(project.queue) == std::vector<std::string>{"Maré.wav", "Lume.wav", "Mashup.wav"});
-    CHECK(project.queue.back().fixed);
-    REQUIRE(project.media.back().mashup);
-    CHECK(project.media.back().mashup->bridge);
-    // As loud as the two songs, for when it joins them. The parts stay, because they are separated.
-    REQUIRE(asked.size() == 1);
-    CHECK(asked[0].volumes.has_value());
-    CHECK(asked[0].voice.startSample == project.media.back().mashup->voice.startSample);
-    CHECK(work.asked.at(work.voice.mediaId).size() == 1);
-    CHECK(work.asked.at(work.base.mediaId).size() == 1);
+    CHECK(namesOf(project.queue) == std::vector<std::string>{"Maré.wav", "Lume.wav"});
+    CHECK(project.media.size() == 2);
+    CHECK(work.files().empty());
+    CHECK(asked.size() == (whileBuilding ? 1u : 0u));
 }
 
 TEST_CASE("A mashup that is late for its first song stays out, and tells it as soon as it is known", "[mashups]")

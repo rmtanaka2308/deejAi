@@ -41,8 +41,7 @@ const std::string isReady = "Mashup adicionado entre “Maré” e “Lume”.",
                   apart = "As velocidades são distantes, e as batidas brigariam.",
                   isFull = "Por enquanto, a fila aceita até 100 músicas.";
 // About the two songs of a mashup that is on its way, and about a repeated one (#595).
-const std::string isParted = "“Maré” e “Lume” não estão mais em seguida na fila, então o mashup entrou no fim dela. "
-                             "Coloque-o entre as duas para ligá-las.",
+const std::string isParted = "“Maré” e “Lume” não estão mais em seguida. O mashup ficou fora da fila.",
                   isRepeated = "Já existe um mashup com a voz de “Maré” e a base de “Lume” na fila. Use esse ou tire-o "
                                "da fila antes de fazer outro.",
                   inARow = "Os dois mashups são das mesmas músicas e tocariam um após o outro. Escolha outro lugar.";
@@ -796,8 +795,7 @@ TEST_CASE("Without the model that separates the songs, the AI hears what to tell
     CHECK(desk.waitEnd().text == isReady);
 }
 
-TEST_CASE("The new song enters at the end in a step of its own, also when its songs already left the queue",
-          "[mashup_tools]")
+TEST_CASE("Removing both songs keeps the pending bridge out of the queue and undo history", "[mashup_tools]")
 {
     Desk desk;
     for (const auto *name : {"Farol", "Maré", "Lume", "Vento"})
@@ -818,9 +816,8 @@ TEST_CASE("The new song enters at the end in a step of its own, also when its so
     desk.holdSeparating = false;
     const auto notice = desk.waitEnd();
     CHECK(notice.text == isParted);
-    CHECK(notice.canUndo);
-    CHECK(desk.names() == Names{"Farol", "Vento", newSong});
-    REQUIRE(desk.undo());
+    CHECK_FALSE(notice.canUndo);
+    CHECK(desk.names() == Names{"Farol", "Vento"});
     CHECK(desk.bus.snapshot() == withoutBoth);
     // Then what the person did, and only after that what the request did.
     REQUIRE(desk.undo());
@@ -969,8 +966,7 @@ TEST_CASE("While a mashup is made, neither shuffle nor the automatic order parts
     CHECK(Names{then[0], then[1], then[2]} == Names{"Maré", newSong, "Lume"});
 }
 
-TEST_CASE("A mashup whose songs the person parted says so, and still joins them once it is put between them",
-          "[mashup_tools]")
+TEST_CASE("A mashup whose songs the person parted stays out and explains why", "[mashup_tools]")
 {
     const auto step = GENERATE(Step::Separating, Step::Building);
     CAPTURE(static_cast<int>(step));
@@ -978,28 +974,21 @@ TEST_CASE("A mashup whose songs the person parted says so, and still joins them 
     for (const auto *name : {"Maré", "Lume", "Farol"})
         desk.add(name);
     desk.playAt(1);
+    const auto files = desk.files();
     (step == Step::Separating ? desk.holdSeparating : desk.holdBuilding) = true;
     REQUIRE_FALSE(desk.room->makeMashup(desk.id("Maré"), desk.id("Lume")));
     desk.waitStep(step);
     REQUIRE_FALSE(desk.room->move(desk.id("Farol"), desk.id("Maré")));
     desk.holdSeparating = desk.holdBuilding = false;
     const auto notice = desk.waitEnd();
-    CHECK(notice.tone == room::Notice::Tone::Success);
+    CHECK(notice.tone == room::Notice::Tone::Error);
     CHECK(notice.text == isParted);
-    CHECK(notice.canUndo);
-    REQUIRE(desk.names() == Names{"Maré", "Farol", "Lume", newSong});
-    // There it joins nothing.
-    CHECK_FALSE(desk.room->state().queue.back().bridge);
-
-    // Once it is the next one, the second song goes on from it, instead of playing the same base again.
-    REQUIRE_FALSE(desk.room->move(desk.id(newSong), desk.id("Maré")));
-    REQUIRE_FALSE(desk.room->move(desk.id("Lume"), desk.id(newSong)));
-    desk.turns();
-    REQUIRE(desk.names() == Names{"Maré", newSong, "Lume", "Farol"});
-    const auto next = desk.room->state().queue.front();
-    REQUIRE(next.bridge);
-    CHECK(next.bridge->voice == "Maré");
-    CHECK(next.bridge->base == "Lume");
+    CHECK_FALSE(notice.canUndo);
+    CHECK_FALSE(notice.canRetry);
+    REQUIRE(desk.names() == Names{"Maré", "Farol", "Lume"});
+    CHECK(desk.files() == files);
+    REQUIRE(desk.undo());
+    CHECK(desk.names() == Names{"Maré", "Lume", "Farol"});
 }
 
 TEST_CASE("A pair whose mashup is still to come gets no other one, wherever that one is", "[mashup_tools]")

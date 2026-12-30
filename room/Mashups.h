@@ -173,8 +173,6 @@ class Mashups
         // The progress when the work that goes on started, because separating something more never takes it back.
         double before = 0;
         bool stopping = false;
-        // Once it is in the queue.
-        bool isBetween = false;
     };
 
     std::optional<MashupGap> gapOf(const Recipe &recipe) const;
