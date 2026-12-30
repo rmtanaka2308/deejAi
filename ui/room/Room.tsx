@@ -2,6 +2,7 @@ import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, u
 import { Automatic, AutoMode } from './AutoMode'
 import type { Scene } from './bars'
 import { Header } from './Header'
+import { LyricsPanel } from './LyricsPanel'
 import { MashupChoice, MashupNow, MashupProgress } from './Mashup'
 import { Notices } from './Notices'
 import { Player } from './Player'
@@ -42,8 +43,14 @@ export function Room({ state, act, levels, readSpectrum }: {
     return [...new Set([...choosingMashups ?? [], ...bridges])]
   }, [choosingMashups, to, playback?.bridge, song, queue])
   const [spoken, setSpoken] = useState('')
+  const [lyricsOpen, setLyricsOpen] = useState(false)
   // Readers skip a text equal to the last one, so a repeated one gains an invisible difference.
   const say = useCallback((text: string) => setSpoken(last => last === text ? text + '\u00a0' : text), [])
+  const toggleLyrics = useCallback(() => setLyricsOpen(was => !was), [])
+  const closeLyrics = useCallback(() => setLyricsOpen(false), [])
+  const inSecondHalf = !!playback?.mix && playback.mix.elapsed >= playback.mix.total / 2
+  const lyricSong = inSecondHalf ? playback?.mix?.to : playback && !playback.bridge ? playback.song : undefined
+  const lyricTime = inSecondHalf ? (playback?.mix?.fileTime ?? playback?.mix?.elapsed) : (playback?.fileTime ?? playback?.position)
 
   const change = useSongChange(state, act, say)
   const coming = changeIsComing(state)
@@ -81,12 +88,12 @@ export function Room({ state, act, levels, readSpectrum }: {
   const files = (event: DragEvent) => event.dataTransfer.types.includes('Files')
   const empty = !playback && !queue.length
   const canUndo = !blocked.undo
-  return <MashupNow value={work}><div ref={screen} className={dropping ? 'room dropping' : 'room'} {...lateClick}
+  const main = <div ref={screen} className={dropping ? 'room dropping' : 'room'} {...lateClick}
     onDragEnter={event => { if (files(event)) act({ type: 'addDragged' }) }}
     // Or the browser would leave the app to open a file dropped too soon.
     onDragOver={event => { if (files(event)) event.preventDefault() }}
     onDrop={event => { if (files(event)) event.preventDefault() }}>
-    <Header project={project} blocked={blocked} act={act} />
+    <Header project={project} blocked={blocked} lyricsOpen={lyricsOpen} onToggleLyrics={toggleLyrics} act={act} />
     {empty ? <section className="empty stack" aria-label="Começar">
       <Notices notices={notices} canUndo={canUndo} act={act} />
       <MashupProgress act={act} />
@@ -108,5 +115,11 @@ export function Room({ state, act, levels, readSpectrum }: {
     </>}
     <p className="spoken" role="status">{spoken}</p>
     <Tip />
-  </div></MashupNow>
+  </div>
+  return <MashupNow value={work}>
+    {lyricsOpen ? <div className="room-shell">
+      <LyricsPanel song={lyricSong} fileTime={lyricTime} onClose={closeLyrics} />
+      {main}
+    </div> : main}
+  </MashupNow>
 }

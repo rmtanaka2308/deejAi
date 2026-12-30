@@ -98,6 +98,8 @@ export type Playback = {
   song: Song
   /** Seconds since the start of the song. */
   position: number
+  /** Current position inside the source audio file, in seconds (accounting for clip offset and speed, for synced lyrics). */
+  fileTime?: number
   /**
    * How many seconds of the song are heard, up to the end of the change to the next one. Files may end in silence, and
    * Próxima ends a song sooner. Missing until the engine tells the position, and then the bar takes the whole file.
@@ -106,7 +108,7 @@ export type Playback = {
   /** Where the change to the next song starts, in seconds since the start of this one. Without a next one, its end. */
   change?: number
   /** Present from the start to the end of a transition. `song` is on its way out and `to` on its way in. */
-  mix?: { to: Song, transition: CurrentTransition, elapsed: number, total: number }
+  mix?: { to: Song, transition: CurrentTransition, elapsed: number, total: number, fileTime?: number }
   /** Present when the song playing now is a mashup joining the song before it to the next one. */
   bridge?: Bridge
 }

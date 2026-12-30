@@ -2,6 +2,7 @@
 
 #include "BridgeAgentLink.h"
 #include "BundledBridge.h"
+#include "CoverArt.h"
 #include "ImportJob.h"
 #include "PathUtils.h"
 #include "PlatformFile.h"
@@ -11,6 +12,8 @@
 #include <algorithm>
 #include <chrono>
 #include <iostream>
+#include <mutex>
+#include <unordered_map>
 #include <utility>
 #include <variant>
 
@@ -346,7 +349,77 @@ AppBrowser *App::browser() const
 
 Browser::Options App::browserOptions()
 {
-    return pageOptions(pageFiles)
+    struct CoverCache
+    {
+        std::mutex mutex;
+        std::unordered_map<std::string, std::optional<media::CoverArt>> entries;
+    };
+    auto coverCache = std::make_shared<CoverCache>();
+
+    return pageOptions(pageFiles,
+                       [this, coverCache](const juce::String &rawId) -> std::optional<Browser::Resource> {
+                           if (session == nullptr)
+                               return std::nullopt;
+                           const auto id = rawId.toStdString();
+                           if (id.empty())
+                               return std::nullopt;
+
+                           const auto snapshot = session->bus().snapshot();
+                           std::string mediaId;
+                           for (const auto &entry : snapshot.queue)
+                           {
+                               if (entry.id == id && entry.mediaId.has_value())
+                               {
+                                   mediaId = *entry.mediaId;
+                                   break;
+                               }
+                           }
+                           if (mediaId.empty())
+                               mediaId = id;
+
+                           const MediaItem *mediaItem = nullptr;
+                           for (const auto &item : snapshot.media)
+                           {
+                               if (item.id == mediaId)
+                               {
+                                   mediaItem = &item;
+                                   break;
+                               }
+                           }
+                           if (mediaItem == nullptr)
+                               return std::nullopt;
+
+                           {
+                               std::scoped_lock lock(coverCache->mutex);
+                               if (const auto it = coverCache->entries.find(mediaItem->id);
+                                   it != coverCache->entries.end())
+                               {
+                                   if (!it->second.has_value())
+                                       return std::nullopt;
+                                   return Browser::Resource{it->second->bytes, it->second->mimeType};
+                               }
+                           }
+
+                           const auto cachedCover =
+                               session->files().directory() / "cache" / "covers" / (mediaItem->id + ".cover");
+                           auto art = media::readCoverArtFile(cachedCover);
+                           if (!art.has_value())
+                           {
+                               const auto path = session->files().find(mediaItem->path);
+                               art = media::readCoverArt(path);
+                           }
+
+                           {
+                               std::scoped_lock lock(coverCache->mutex);
+                               if (coverCache->entries.size() > 64)
+                                   coverCache->entries.clear();
+                               coverCache->entries.emplace(mediaItem->id, art);
+                           }
+
+                           if (!art.has_value())
+                               return std::nullopt;
+                           return Browser::Resource{std::move(art->bytes), std::move(art->mimeType)};
+                       })
         .withNativeFunction("projectRequest",
                             [this](const juce::Array<juce::var> &args, auto complete) {
                                 auto text = args.size() == 1 && args[0].isString() ? args[0].toString().toStdString()

@@ -1,3 +1,5 @@
+import { getCover, hueDistance, safeHue } from './covers'
+
 type Song = { id: string }
 
 // Hues in degrees of OKLCH, where the same step looks the same all around. What is left out is less than 45 degrees from
@@ -28,14 +30,51 @@ function draw(last?: number) {
   return free[0][0]
 }
 
-/** The color of each song on the screen, given in the order of the queue. New ones get theirs now. */
-export function songColors(songs: Song[]) {
-  const fresh = songs.filter(({ id }) => !hues.has(id))
-  if (fresh.length) {
-    const here = new Set(songs.map(({ id }) => id))
-    let last = [...hues].filter(([id]) => here.has(id)).at(-1)?.[1]
-    for (const { id } of fresh) hues.set(id, last = draw(last))
+function pickFromCover(cover: number[], last?: number): [number, number?] {
+  const safe = cover.map(safeHue)
+  if (last === undefined) return safe.length >= 2 ? [safe[0], safe[1]] : [safe[0]]
+  if (hueDistance(safe[0], last) >= gap) return safe.length >= 2 ? [safe[0], safe[1]] : [safe[0]]
+  if (safe.length >= 2 && hueDistance(safe[1], last) >= gap) return [safe[1], safe[0]]
+  // Shift away from the neighbor while staying in the safe arcs.
+  const shifted = draw(last)
+  return safe.length >= 2 ? [shifted, safe[0]] : [shifted]
+}
+
+const oklch = (hue: number) => `oklch(var(--song-lightness) var(--song-strength) ${hue})`
+
+/**
+ * The color(s) of each song on the screen, given in the order of the queue.
+ * Uses hues from the cover art when available (#269), keeping adjacent songs >= 60 deg apart.
+ */
+export function songColorPairs(songs: Song[], coverHues: (id: string) => number[] | undefined = id => getCover(id)?.hues) {
+  const resolved = new Map<string, { color: string, color2?: string }>()
+  let last: number | undefined
+  let changed = false
+  for (const { id } of songs) {
+    const cover = coverHues(id)
+    if (cover && cover.length > 0) {
+      const [first, second] = pickFromCover(cover, last)
+      last = first
+      resolved.set(id, second !== undefined ? { color: oklch(first), color2: oklch(second) } : { color: oklch(first) })
+      continue
+    }
+    let hue = hues.get(id)
+    if (hue === undefined) {
+      hue = draw(last)
+      hues.set(id, hue)
+      changed = true
+    }
+    last = hue
+    resolved.set(id, { color: oklch(hue) })
+  }
+  if (changed) {
     try { sessionStorage.setItem(place, JSON.stringify([...hues])) } catch { /* They last until the page loads again. */ }
   }
-  return ({ id }: Song) => `oklch(var(--song-lightness) var(--song-strength) ${hues.get(id)})`
+  return ({ id }: Song) => resolved.get(id) ?? { color: oklch(hues.get(id) ?? arcs[0][0]) }
+}
+
+/** The primary color of each song on the screen, given in the order of the queue. */
+export function songColors(songs: Song[]) {
+  const pair = songColorPairs(songs)
+  return (song: Song) => pair(song).color
 }

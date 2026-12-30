@@ -29,20 +29,27 @@ function reuse<T>(old: unknown, next: T): T {
 }
 
 function place(
-  { state, song, startSample, endSample, changeSample, mix, bridge }: NonNullable<RoomStatus['playback']>, sampleRate: number, sound?: Sound,
+  { state, song, startSample, endSample, changeSample, sound: clip, mix, bridge }: NonNullable<RoomStatus['playback']>, sampleRate: number, sound?: Sound,
 ): Playback {
   const seconds = (from: number, to: number) => sound ? Math.max(0, to - from) / sound.sampleRate : 0
   const now = sound?.sample ?? 0
-  const playback: Playback = { state, song, position: seconds(startSample, now) }
+  const position = seconds(startSample, now)
+  const rate = sound?.sampleRate || sampleRate
+  const fileTime = rate ? clip.sourceOffsetSamples / rate + position * clip.speed : position
+  const playback: Playback = { state, song, position, fileTime }
   if (sampleRate) {
     playback.length = (endSample - startSample) / sampleRate
     playback.change = (changeSample - startSample) / sampleRate
   }
   if (mix) {
     const total = seconds(mix.startSample, mix.endSample)
+    const elapsed = Math.min(total, seconds(mix.startSample, now))
+    const mixFileTime = rate && mix.sound
+      ? mix.sound.sourceOffsetSamples / rate + seconds(mix.sound.startSample, now) * mix.sound.speed
+      : elapsed
     playback.mix = {
       to: mix.to, transition: { type: mix.type, seconds: Math.round(total) },
-      elapsed: Math.min(total, seconds(mix.startSample, now)), total,
+      elapsed, total, fileTime: mixFileTime,
     }
   }
   if (bridge) playback.bridge = bridge

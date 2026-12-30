@@ -1,28 +1,38 @@
 #include "WebPage.h"
 
 #include <optional>
+#include <utility>
 
 namespace deejai
 {
-Browser::Options pageOptions(PageFiles files)
+Browser::Options pageOptions(PageFiles files, CoverLookup cover)
 {
     return Browser::Options{}
         .withNativeIntegrationEnabled()
         .withKeepPageLoadedWhenBrowserIsHidden()
-        .withResourceProvider([files](const juce::String &path) -> std::optional<Browser::Resource> {
-            const auto resource = [files](const char *name, const char *mime) {
-                int size = 0;
-                const auto *first = reinterpret_cast<const std::byte *>(files(name, size));
-                return Browser::Resource{{first, first + size}, mime};
-            };
-            if (path == "/")
-                return resource("index_html", "text/html");
-            if (path == "/app.js")
-                return resource("app_js", "text/javascript");
-            if (path == "/app.css")
-                return resource("app_css", "text/css");
-            return std::nullopt;
-        });
+        .withResourceProvider(
+            [files, cover = std::move(cover)](const juce::String &path) -> std::optional<Browser::Resource> {
+                if (cover && path.startsWith("/cover/"))
+                {
+                    const auto id = path.fromFirstOccurrenceOf("/cover/", false, false)
+                                        .upToFirstOccurrenceOf("?", false, false);
+                    if (id.isEmpty())
+                        return std::nullopt;
+                    return cover(id);
+                }
+                const auto resource = [files](const char *name, const char *mime) {
+                    int size = 0;
+                    const auto *first = reinterpret_cast<const std::byte *>(files(name, size));
+                    return Browser::Resource{{first, first + size}, mime};
+                };
+                if (path == "/")
+                    return resource("index_html", "text/html");
+                if (path == "/app.js")
+                    return resource("app_js", "text/javascript");
+                if (path == "/app.css")
+                    return resource("app_css", "text/css");
+                return std::nullopt;
+            });
 }
 
 bool useProfile(Browser::Options &options, const juce::File &folder)

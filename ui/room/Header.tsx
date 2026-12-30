@@ -1,4 +1,4 @@
-import { FileMusic, FolderOpen, Redo2, Save, Settings, Undo2 } from 'lucide-react'
+import { FileMusic, FileText, FolderOpen, Redo2, Save, Settings, Undo2 } from 'lucide-react'
 import { use, useEffect, useRef, useState } from 'react'
 import { SettingsButton } from '../chat/setup'
 import { IconButton } from './IconButton'
@@ -7,7 +7,9 @@ import type { RoomAction, RoomState } from './state'
 const create = ['newProject', 'Novo projeto'] as const
 const saveAs = ['saveProjectAs', 'Salvar como…'] as const
 
-export function Header({ project, blocked, act }: Pick<RoomState, 'project' | 'blocked'> & {
+export function Header({ project, blocked, lyricsOpen, onToggleLyrics, act }: Pick<RoomState, 'project' | 'blocked'> & {
+  lyricsOpen?: boolean
+  onToggleLyrics?: () => void
   act: (action: RoomAction) => void
 }) {
   const [open, setOpen] = useState(false)
@@ -43,6 +45,7 @@ export function Header({ project, blocked, act }: Pick<RoomState, 'project' | 'b
     </div>
     <span className="soft name">{`${project.name ?? 'Projeto novo'}${project.saving ? ' · Salvando…' : ''}`}</span></>}
     <div className="icons push">
+      {onToggleLyrics && <IconButton icon={FileText} name="Letras" aria-pressed={!!lyricsOpen} onClick={onToggleLyrics} />}
       <IconButton icon={Undo2} name="Desfazer" blocked={blocked.undo} onClick={() => act({ type: 'undo' })} />
       <IconButton icon={Redo2} name="Refazer" blocked={blocked.redo} onClick={() => act({ type: 'redo' })} />
       {settings && <IconButton icon={Settings} name="Configurações" data-settings aria-haspopup="dialog" aria-expanded={settings.isOpen} onClick={settings.open} />}
