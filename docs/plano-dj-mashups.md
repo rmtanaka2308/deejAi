@@ -38,6 +38,8 @@ Planejar a distribuição pelo set considerando qualidade, distância entre mash
 
 **Aceite.** Com 50 músicas e várias boas duplas no começo, avaliar também 49 e 50. Verificar que uma boa dupla no fim pode ser preparada e que o processo termina mesmo após cancelamentos ou falhas. Não exigir um mashup para cada música.
 
+Na primeira versão (#605), o DJ automático divide as passagens que ainda vão tocar em até três partes e pode pedir uma dupla de cada parte. Quando ele pede pelo menos um mashup, o app prepara um por vez e escolhe os próximos lotes localmente, sem gastar outra chamada de IA. Nos lotes seguintes, reserva de duas a cinco posições entre os inícios dos mashups, conforme o tamanho da fila restante. Cancelar pula a dupla atual. Desligar o DJ automático interrompe os próximos pedidos e deixa terminar o preparo em andamento. A escolha manual continua disponível.
+
 ## P1 · Compatibilidade de vibe
 
 **RF-16, RF-31 e RF-40.** Começar com energia, dança, ritmo, densidade, timbre e presença vocal por trecho. Acrescentar humor, estilo, instrumentação e contexto com fonte e confiança. Admitir valores desconhecidos. Comparar também com as últimas músicas e com as próximas planejadas. Usar músicas intermediárias quando a intenção for mudar de clima aos poucos.

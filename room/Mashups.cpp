@@ -6,7 +6,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <map>
 #include <set>
+#include <tuple>
 #include <utility>
 
 namespace deejai::room
@@ -14,8 +16,11 @@ namespace deejai::room
 namespace
 {
 constexpr std::size_t kShownPairs = 4;
-// How many pairs of songs in a row to look into, to leave the ones whose notes clash for last.
-constexpr std::size_t kTriedPairs = 2 * kShownPairs;
+// Small queues keep queue order within quality tiers; larger sets distribute candidates from start to end.
+constexpr std::size_t kSpreadMinNeighbours = 6;
+// Within this score margin in the same quality tier, prefer spreading pairs across the set (including the end).
+constexpr double kScoreTie = 1.5;
+constexpr std::size_t kMaxBridgeCache = 512;
 
 // What the progress counts. A separation takes much longer than the rest, but the person should see the rest move too.
 constexpr double kSeparationWork = 4, kBuildingWork = 1;
@@ -67,6 +72,13 @@ std::string tooLate(const std::string &voice)
 std::string cameApart(const std::string &voice, const std::string &base)
 {
     return "“" + voice + "” e “" + base + "” não estão mais em seguida. O mashup ficou fora da fila.";
+}
+
+std::string alreadyMade(const std::string &voice, const std::string &base)
+{
+    if (!voice.empty() && !base.empty())
+        return "Já existe um mashup com a voz de “" + voice + "” e a base de “" + base + "” na fila.";
+    return "Já existe um mashup deste par na fila.";
 }
 
 // What the mashup reads of the song whose voice it has.
@@ -181,66 +193,182 @@ void Mashups::offer(std::vector<Song> songs, std::vector<Neighbours> neighbours,
 {
     if (!choice_ || (choice_->songs == songs && choice_->neighbours == neighbours && choice_->made == made))
         return;
-    choice_->pairs = pairs(songs, neighbours, made);
+    choice_->pairs = evaluateCached(songs, neighbours, made, true).shown;
     choice_->songs = std::move(songs);
     choice_->neighbours = std::move(neighbours);
     choice_->made = std::move(made);
 }
 
+Mashups::Evaluation Mashups::evaluateImpl(const std::vector<Song> &songs, const std::vector<Neighbours> &neighbours,
+                                          const Made &made, bool includeNonNeighbors,
+                                          std::map<BridgeKey, CachedBridge> &cache)
+{
+    std::map<Id, const Song *> songByEntry;
+    for (const auto &song : songs)
+        songByEntry.emplace(song.entry, &song);
+
+    if (cache.size() > kMaxBridgeCache)
+    {
+        std::erase_if(cache, [](const auto &item) {
+            return item.second.voiceAnalysis.expired() || item.second.baseAnalysis.expired();
+        });
+        if (cache.size() > kMaxBridgeCache)
+            cache.clear();
+    }
+
+    struct Compatible
+    {
+        std::size_t index = 0;
+        bool clashing = false;
+        bool shifted = false;
+        double score = 0;
+        Mashup::Pair pair{};
+    };
+
+    Evaluation result;
+    result.evaluations.reserve(neighbours.size());
+    std::vector<Compatible> compatible;
+    auto leftOut = made;
+
+    const auto evaluatePair = [&](const Song &sung, const Song &played, const MashupGap &gap) -> BridgeResult {
+        const BridgeKey key{sung.mediaId, played.mediaId, gap};
+        if (const auto found = cache.find(key);
+            found != cache.end() && found->second.voiceAnalysis.lock() == sung.analysis &&
+            found->second.baseAnalysis.lock() == played.analysis && found->second.voiceName == sung.name &&
+            found->second.baseName == played.name)
+            return found->second.result;
+
+        BridgeResult computed;
+        if (!mix::voiceShift(*sung.analysis, *played.analysis))
+            computed.reason = "As batidas ou os tons não permitem combinar estas músicas.";
+        else
+        {
+            auto parts = partsBetween(sung, played, gap);
+            if (auto *reason = std::get_if<std::string>(&parts))
+                computed.reason = std::move(*reason);
+            else
+            {
+                const auto &matched = std::get<mix::MashupSuggestion>(parts);
+                computed.accepted = true;
+                computed.clashing = mix::chordsClash(matched.reason);
+                computed.shifted = matched.reason.voiceSemitones != 0;
+                computed.score = matched.score;
+                computed.reason = matched.reason.text;
+            }
+        }
+        cache[key] = CachedBridge{sung.analysis, played.analysis, sung.name, played.name, computed};
+        return computed;
+    };
+
+    for (std::size_t i = 0; i < neighbours.size(); ++i)
+    {
+        const auto &pair = neighbours[i];
+        if (pair.unavailableStatus)
+        {
+            result.evaluations.push_back({pair.voice, pair.base, *pair.unavailableStatus, pair.unavailableReason});
+            continue;
+        }
+        const auto sungIt = songByEntry.find(pair.voice);
+        const auto playedIt = songByEntry.find(pair.base);
+        if (sungIt == songByEntry.end() || !sungIt->second->analysis || playedIt == songByEntry.end() ||
+            !playedIt->second->analysis)
+        {
+            result.evaluations.push_back({pair.voice, pair.base, PairEvaluation::Status::Pending, "Análise pendente."});
+            continue;
+        }
+        const auto &sung = *sungIt->second;
+        const auto &played = *playedIt->second;
+        const std::pair media{sung.mediaId, played.mediaId};
+        if (made.contains(media))
+        {
+            result.evaluations.push_back(
+                {pair.voice, pair.base, PairEvaluation::Status::Refused, alreadyMade(sung.name, played.name)});
+            continue;
+        }
+        leftOut.insert(media);
+        const auto evaluated = evaluatePair(sung, played, pair.gap);
+        if (evaluated.accepted)
+        {
+            result.evaluations.push_back({pair.voice, pair.base, PairEvaluation::Status::Accepted, evaluated.reason});
+            compatible.push_back(
+                {i, evaluated.clashing, evaluated.shifted, evaluated.score, {pair.voice, pair.base, evaluated.reason}});
+        }
+        else
+        {
+            result.evaluations.push_back({pair.voice, pair.base, PairEvaluation::Status::Refused, evaluated.reason});
+        }
+    }
+
+    result.candidates.reserve(compatible.size());
+    const bool spread = neighbours.size() >= kSpreadMinNeighbours;
+    std::ranges::stable_sort(compatible, {}, [spread](const Compatible &candidate) {
+        return std::tuple{candidate.clashing, candidate.shifted, spread ? -candidate.score : 0.0};
+    });
+    // First pick the best match. For comparable matches prefer the one furthest from any previous pick.
+    // Only the leading suggestions need this ranking. The batch planner spaces the remaining pairs itself.
+    std::vector<std::size_t> chosen;
+    while (!compatible.empty() && spread && chosen.size() < kShownPairs)
+    {
+        auto best = compatible.begin();
+        std::size_t farthest = 0;
+        for (auto it = compatible.begin(); it != compatible.end(); ++it)
+        {
+            const auto &top = compatible.front();
+            if (it->clashing != top.clashing || it->shifted != top.shifted || it->score + kScoreTie < top.score)
+                break;
+            auto distance = neighbours.size();
+            for (const auto index : chosen)
+                distance = std::min(distance, std::max(index, it->index) - std::min(index, it->index));
+            if (distance > farthest)
+            {
+                best = it;
+                farthest = distance;
+            }
+        }
+        chosen.push_back(best->index);
+        result.candidates.push_back(std::move(best->pair));
+        compatible.erase(best);
+    }
+    for (auto &candidate : compatible)
+        result.candidates.push_back(std::move(candidate.pair));
+
+    const auto shownNeighbors = std::min(kShownPairs, result.candidates.size());
+    result.shown.assign(result.candidates.begin(), result.candidates.begin() + std::ptrdiff_t(shownNeighbors));
+    if (!includeNonNeighbors || result.shown.size() == kShownPairs)
+        return result;
+
+    std::vector<mix::MashupSong> analyzed;
+    analyzed.reserve(songs.size());
+    std::map<Id, Id> entryByMedia;
+    for (const auto &song : songs)
+    {
+        if (song.analysis)
+        {
+            entryByMedia.emplace(song.mediaId, song.entry);
+            analyzed.push_back({song.mediaId, song.analysis.get()});
+        }
+    }
+    // The neighbours that did not go in would be refused, and they may be the best ones.
+    for (const auto &pair : mix::suggestMashups(analyzed, kShownPairs + leftOut.size()))
+        if (result.shown.size() < kShownPairs && !leftOut.contains({pair.voice.mediaId, pair.backing.mediaId}))
+            result.shown.push_back(
+                {entryByMedia.at(pair.voice.mediaId), entryByMedia.at(pair.backing.mediaId), pair.reason.text});
+    return result;
+}
+
 std::vector<Mashup::Pair> Mashups::pairs(const std::vector<Song> &songs, const std::vector<Neighbours> &neighbours,
                                          const Made &made)
 {
-    struct Candidate
-    {
-        const Song &voice, &base;
-        const MashupGap &gap;
-        bool isShifted;
-    };
-    std::vector<Candidate> candidates;
-    auto leftOut = made;
-    for (const auto &[voice, base, gap] : neighbours)
-    {
-        const auto sung = std::ranges::find(songs, voice, &Song::entry);
-        const auto played = std::ranges::find(songs, base, &Song::entry);
-        if (sung == songs.end() || played == songs.end())
-            continue;
-        const std::pair media{sung->mediaId, played->mediaId};
-        if (made.contains(media))
-            continue;
-        leftOut.insert(media);
-        if (const auto shift = mix::voiceShift(*sung->analysis, *played->analysis))
-            candidates.push_back({*sung, *played, gap, *shift != 0});
-    }
-    std::vector<Mashup::Pair> found, clashing;
-    // Looking for the excerpts is what takes time, so only until there are enough pairs.
-    for (const bool isShifted : {false, true})
-        for (const auto &candidate : candidates)
-        {
-            if (candidate.isShifted != isShifted || found.size() == kShownPairs ||
-                found.size() + clashing.size() == kTriedPairs)
-                continue;
-            const auto answer = match(candidate.voice, candidate.base, candidate.gap);
-            if (const auto *recipe = std::get_if<Recipe>(&answer))
-            {
-                const auto &reason = recipe->parts.reason;
-                (mix::chordsClash(reason) ? clashing : found)
-                    .push_back({candidate.voice.entry, candidate.base.entry, reason.text});
-            }
-        }
-    for (auto &pair : clashing)
-        if (found.size() < kShownPairs)
-            found.push_back(std::move(pair));
-    if (found.size() == kShownPairs)
-        return found;
-    std::vector<mix::MashupSong> analyzed;
-    for (const auto &song : songs)
-        analyzed.push_back({song.mediaId, song.analysis.get()});
-    const auto entryOf = [&](const Id &mediaId) { return std::ranges::find(songs, mediaId, &Song::mediaId)->entry; };
-    // The neighbours that did not go in would be refused, and they may be the best ones.
-    for (const auto &pair : mix::suggestMashups(analyzed, kShownPairs + leftOut.size()))
-        if (found.size() < kShownPairs && !leftOut.contains({pair.voice.mediaId, pair.backing.mediaId}))
-            found.push_back({entryOf(pair.voice.mediaId), entryOf(pair.backing.mediaId), pair.reason.text});
-    return found;
+    std::map<BridgeKey, CachedBridge> cache;
+    return evaluateImpl(songs, neighbours, made, true, cache).shown;
+}
+
+Mashups::Evaluation Mashups::evaluateCached(const std::vector<Song> &songs, const std::vector<Neighbours> &neighbours,
+                                            const Made &made, bool includeNonNeighbors) const
+{
+    auto evaluated = evaluateImpl(songs, neighbours, made, includeNonNeighbors, bridgeCache_);
+    lastEvaluations_ = evaluated.evaluations;
+    return evaluated;
 }
 
 std::variant<Mashups::Recipe, CommandError> Mashups::match(Song voice, Song base, const std::optional<MashupGap> &gap)

@@ -5,9 +5,11 @@
 #include "RoomControl.h"
 
 #include <array>
+#include <compare>
 #include <cstdint>
 #include <functional>
 #include <limits>
+#include <map>
 #include <memory>
 #include <optional>
 #include <set>
@@ -27,6 +29,7 @@ struct MashupGap
 {
     std::int64_t voiceFrom = 0, baseUntil = std::numeric_limits<std::int64_t>::max(), played = 0;
     bool operator==(const MashupGap &) const = default;
+    auto operator<=>(const MashupGap &) const = default;
 };
 
 // The mashups of the Sala, one at a time (RF-21, RF-40, ADR 0016): the pairs that fit, the separation of the two songs
@@ -56,12 +59,44 @@ class Mashups
     using GapBetween = std::function<std::optional<MashupGap>(const Id &voice, const Id &base)>;
     // Why the queue has no place for another mashup of the pair of this recipe, in words for the person.
     using WhyRepeated = std::function<std::optional<std::string>(const Recipe &)>;
+    // Result of evaluating one future neighboring pair, kept in memory without logging (RF-40).
+    struct PairEvaluation
+    {
+        enum class Status
+        {
+            Accepted,
+            Refused,
+            Pending,
+        };
+        Id voice, base;
+        Status status = Status::Pending;
+        // Why the pair fits, why it was refused, or why it is still waiting for analysis.
+        std::string reason{};
+        bool operator==(const PairEvaluation &) const = default;
+    };
     // Two songs in a row of the queue, by their places in it.
     struct Neighbours
     {
         Id voice, base;
         MashupGap gap{};
+        // Present when one of the songs cannot be evaluated yet (pending reading/analysis) or is ineligible (such as a
+        // mashup or a song whose analysis failed).
+        std::optional<PairEvaluation::Status> unavailableStatus{};
+        std::string unavailableReason{};
         bool operator==(const Neighbours &) const = default;
+    };
+    // Full result of evaluating future neighboring pairs, separating queue coverage from the 4 shown suggestions.
+    struct Evaluation
+    {
+        // All compatible neighboring pairs, ordered by quality and distribution across the queue, without non-neighbor
+        // pairs.
+        std::vector<Mashup::Pair> candidates{};
+        // Up to 4 pairs to show: compatible neighbors first, filled with non-neighbor pairs only when fewer than 4 fit.
+        std::vector<Mashup::Pair> shown{};
+        // One record per evaluated neighboring pair, in queue order, with acceptance, refusal reason, or pending
+        // status.
+        std::vector<PairEvaluation> evaluations{};
+        bool operator==(const Evaluation &) const = default;
     };
     // The voice and the base of each mashup that the queue already has, by their media.
     using Made = std::set<std::pair<Id, Id>>;
@@ -100,11 +135,17 @@ class Mashups
     }
     // The songs that there are to choose from. mix/ only answers again when something of this changes.
     void offer(std::vector<Song> songs, std::vector<Neighbours> neighbours = {}, Made made = {});
-    // The pairs that the choice shows for these songs. First the neighbours, because a mashup is mostly for going from
-    // one song to the next (#536): the ones whose voice keeps its key and then the others, each in this order. After
-    // them, the best ones of the other songs. Never one that was made already.
+    // The up-to-4 pairs that the choice shows for these songs. Neighbors come first, never one that was made already.
     static std::vector<Mashup::Pair> pairs(const std::vector<Song> &songs,
                                            const std::vector<Neighbours> &neighbours = {}, const Made &made = {});
+    // Reuse unchanged analyses and excerpts across batches and the picker.
+    Evaluation evaluateCached(const std::vector<Song> &songs, const std::vector<Neighbours> &neighbours = {},
+                              const Made &made = {}, bool includeNonNeighbors = true) const;
+    // Per-pair evaluation records from the latest offer() or evaluateCached() call, kept in memory without logging.
+    const std::vector<PairEvaluation> &evaluations() const
+    {
+        return lastEvaluations_;
+    }
 
     // What to do with two songs that the person chose, or why they do not fit, in words for the person. With a gap, the
     // mashup goes there. Without one, it is a song like any other, for the end of the queue.
@@ -140,6 +181,27 @@ class Mashups
     std::optional<Mashup> state() const;
 
   private:
+    struct BridgeKey
+    {
+        Id voiceMediaId, baseMediaId;
+        MashupGap gap{};
+        bool operator==(const BridgeKey &) const = default;
+        auto operator<=>(const BridgeKey &) const = default;
+    };
+    struct BridgeResult
+    {
+        bool accepted = false;
+        bool clashing = false;
+        bool shifted = false;
+        double score = 0;
+        std::string reason{};
+    };
+    struct CachedBridge
+    {
+        std::weak_ptr<const media::AudioAnalysis> voiceAnalysis, baseAnalysis;
+        std::string voiceName, baseName;
+        BridgeResult result{};
+    };
     struct Choice
     {
         std::vector<Song> songs;
@@ -196,6 +258,10 @@ class Mashups
     // Forgets the work, and stops the separations that nobody else wants.
     Making leave();
 
+    static Evaluation evaluateImpl(const std::vector<Song> &songs, const std::vector<Neighbours> &neighbours,
+                                   const Made &made, bool includeNonNeighbors,
+                                   std::map<BridgeKey, CachedBridge> &cache);
+
     const MashupTools tools_;
     JobManager &jobs_;
     const CommandBus &bus_;
@@ -205,5 +271,7 @@ class Mashups
     const std::shared_ptr<const void> alive_ = std::make_shared<int>();
     std::optional<Choice> choice_;
     std::optional<Making> making_;
+    mutable std::map<BridgeKey, CachedBridge> bridgeCache_{};
+    mutable std::vector<PairEvaluation> lastEvaluations_{};
 };
 } // namespace deejai::room

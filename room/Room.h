@@ -213,6 +213,9 @@ class Room final : public Control
     };
     // Opens and starts nothing.
     MashupPairs mashupPairs(const std::vector<QueueEntry> &asked) const;
+    // All eligible neighbours for automatic batches, independent of the four suggestions on screen.
+    std::vector<Mashup::Pair> mashupCandidates(const std::vector<QueueEntry> &asked,
+                                               std::size_t *stillAnalyzing = nullptr) const;
     struct PlannedMashup
     {
         std::string voice, base, reason;

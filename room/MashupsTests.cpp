@@ -853,3 +853,173 @@ TEST_CASE("Two songs that do not fit get a reason that names the one to change",
     CHECK(why(song("Maré", 126), song("Lume", 120, "8B", 40)) ==
           "Não achamos trechos das duas músicas que durem o mesmo tempo.");
 }
+
+// Discovery across a full 50-song queue and spaced neighbouring suggestions (#149, P1, RF-10, RF-31, RF-40).
+namespace
+{
+Mashups::Song songWithChords(const std::string &name, double bpm, std::string_view key,
+                             const std::vector<mix::test::Chord> &chords, int beats = 96)
+{
+    auto item = song(name, bpm, key, beats);
+    auto analysis = *item.analysis;
+    mix::test::setChords(analysis, chords);
+    item.analysis = std::make_shared<const media::AudioAnalysis>(std::move(analysis));
+    return item;
+}
+
+std::vector<Mashups::Neighbours> consecutiveNeighbours(const std::vector<Mashups::Song> &songs)
+{
+    std::vector<Mashups::Neighbours> neighbours;
+    neighbours.reserve(songs.size() > 1 ? songs.size() - 1 : 0);
+    for (std::size_t i = 0; i + 1 < songs.size(); ++i)
+        neighbours.push_back({songs[i].entry, songs[i + 1].entry, MashupGap{}});
+    return neighbours;
+}
+
+bool containsPair(const std::vector<Mashup::Pair> &pairs, const Id &voice, const Id &base)
+{
+    return std::ranges::any_of(pairs,
+                               [&](const Mashup::Pair &pair) { return pair.voice == voice && pair.base == base; });
+}
+
+std::vector<std::size_t> neighbourIndices(const std::vector<Mashups::Song> &songs,
+                                          const std::vector<Mashup::Pair> &pairs)
+{
+    std::vector<std::size_t> indices;
+    indices.reserve(pairs.size());
+    for (const auto &pair : pairs)
+    {
+        const auto voice = std::ranges::find(songs, pair.voice, &Mashups::Song::entry);
+        REQUIRE(voice != songs.end());
+        const auto index = static_cast<std::size_t>(voice - songs.begin());
+        REQUIRE(index + 1 < songs.size());
+        REQUIRE(songs[index + 1].entry == pair.base);
+        indices.push_back(index);
+    }
+    std::ranges::sort(indices);
+    return indices;
+}
+} // namespace
+
+TEST_CASE("A 50-song queue evaluates down to songs 49 and 50 even with good pairs at the start", "[mashups]")
+{
+    constexpr std::size_t kQueueSize = 50;
+    const mix::test::Chord cMajor{0, 4, 7}, gMajor{2, 7, 11}, cSharpMajor{1, 5, 8};
+
+    SECTION("the strongest pair at 49 and 50 is suggested despite many good pairs at the start")
+    {
+        std::vector<Mashups::Song> songs;
+        songs.reserve(kQueueSize);
+        for (std::size_t i = 0; i < kQueueSize; ++i)
+        {
+            const auto name = "Track " + std::to_string(i + 1);
+            if (i < 10)
+                songs.push_back(songWithChords(name, i % 2 == 0 ? 120.0 : 124.0, "8B", {i % 2 == 0 ? cMajor : gMajor}));
+            else if (i < 48)
+                songs.push_back(song(name, i % 2 == 0 ? 90.0 : 150.0, "8B"));
+            else
+                songs.push_back(songWithChords(name, 120.0, "8B", {cMajor}));
+        }
+        const auto neighbours = consecutiveNeighbours(songs);
+
+        const auto early = Mashups::match(songs[0], songs[1], MashupGap{});
+        REQUIRE(std::holds_alternative<Mashups::Recipe>(early));
+        REQUIRE_FALSE(mix::chordsClash(std::get<Mashups::Recipe>(early).parts.reason));
+        const auto last = Mashups::match(songs[48], songs[49], MashupGap{});
+        REQUIRE(std::holds_alternative<Mashups::Recipe>(last));
+        REQUIRE_FALSE(mix::chordsClash(std::get<Mashups::Recipe>(last).parts.reason));
+        REQUIRE(std::get<Mashups::Recipe>(last).parts.score > std::get<Mashups::Recipe>(early).parts.score);
+
+        const auto shown = Mashups::pairs(songs, neighbours);
+        REQUIRE(shown.size() == 4);
+        CHECK(containsPair(shown, songs[48].entry, songs[49].entry));
+
+        Work work;
+        work.mashups->choose();
+        work.mashups->offer(songs, neighbours);
+        REQUIRE(work.mashups->state());
+        CHECK(work.mashups->state()->pairs == shown);
+    }
+
+    SECTION("a clean pair at 49 and 50 is still reached past more than eight clashing pairs at the start")
+    {
+        std::vector<Mashups::Song> songs;
+        songs.reserve(kQueueSize);
+        for (std::size_t i = 0; i < kQueueSize; ++i)
+        {
+            const auto name = "Track " + std::to_string(i + 1);
+            if (i < 10)
+                songs.push_back(songWithChords(name, 120.0, "8B", {i % 2 == 0 ? cMajor : cSharpMajor}));
+            else if (i < 48)
+                songs.push_back(song(name, i % 2 == 0 ? 90.0 : 150.0, "8B"));
+            else
+                songs.push_back(songWithChords(name, 120.0, "8B", {cMajor}));
+        }
+
+        const auto early = Mashups::match(songs[0], songs[1], MashupGap{});
+        REQUIRE(std::holds_alternative<Mashups::Recipe>(early));
+        REQUIRE(mix::chordsClash(std::get<Mashups::Recipe>(early).parts.reason));
+        const auto last = Mashups::match(songs[48], songs[49], MashupGap{});
+        REQUIRE(std::holds_alternative<Mashups::Recipe>(last));
+        REQUIRE_FALSE(mix::chordsClash(std::get<Mashups::Recipe>(last).parts.reason));
+
+        Work work;
+        const auto all = work.mashups->evaluateCached(songs, consecutiveNeighbours(songs), {}, false);
+        // Nine clashing pairs and the final clean pair fit. The intervening tempos are incompatible.
+        REQUIRE(all.candidates.size() == 10);
+        const auto &records = work.mashups->evaluations();
+        REQUIRE(records.size() == 49);
+        CHECK(records[20].status == Mashups::PairEvaluation::Status::Refused);
+        CHECK_FALSE(records[20].reason.empty());
+        CHECK(records.back().voice == songs[48].entry);
+        CHECK(records.back().status == Mashups::PairEvaluation::Status::Accepted);
+        CHECK_FALSE(records.back().reason.empty());
+        const auto &shown = all.shown;
+        REQUIRE(shown.size() == 4);
+        CHECK(containsPair(shown, songs[48].entry, songs[49].entry));
+    }
+}
+
+TEST_CASE("Neighbouring suggestions in a 50-song set are spaced out even with good pairs at the start", "[mashups]")
+{
+    constexpr std::size_t kQueueSize = 50;
+    const mix::test::Chord cMajor{0, 4, 7};
+
+    SECTION("all 50 songs match equally well")
+    {
+        std::vector<Mashups::Song> songs;
+        songs.reserve(kQueueSize);
+        for (std::size_t i = 0; i < kQueueSize; ++i)
+            songs.push_back(songWithChords("Track " + std::to_string(i + 1), 120.0, "8B", {cMajor}));
+
+        Work work;
+        const auto all = work.mashups->evaluateCached(songs, consecutiveNeighbours(songs), {}, false);
+        REQUIRE(all.candidates.size() == 49);
+        const auto &shown = all.shown;
+        REQUIRE(shown.size() == 4);
+        const auto positions = neighbourIndices(songs, shown);
+        for (std::size_t k = 0; k + 1 < positions.size(); ++k)
+            CHECK(positions[k + 1] - positions[k] >= 3);
+    }
+
+    SECTION("good pairs clustered at the start do not hide spaced pairs later in the 50-song set")
+    {
+        std::vector<Mashups::Song> songs;
+        songs.reserve(kQueueSize);
+        for (std::size_t i = 0; i < kQueueSize; ++i)
+        {
+            const auto name = "Track " + std::to_string(i + 1);
+            if (i < 10 || i == 24 || i == 25 || i >= 48)
+                songs.push_back(songWithChords(name, 120.0, "8B", {cMajor}));
+            else
+                songs.push_back(song(name, i % 2 == 0 ? 90.0 : 150.0, "8B"));
+        }
+
+        const auto shown = Mashups::pairs(songs, consecutiveNeighbours(songs));
+        REQUIRE(shown.size() == 4);
+        const auto positions = neighbourIndices(songs, shown);
+        for (std::size_t k = 0; k + 1 < positions.size(); ++k)
+            CHECK(positions[k + 1] - positions[k] >= 3);
+        CHECK(positions.back() >= 24);
+    }
+}

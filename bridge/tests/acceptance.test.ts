@@ -18,6 +18,7 @@ import {
   type BridgeEvent,
 } from '../index.ts'
 import { classifyAgentErrorText } from '../errors.ts'
+import { AGENT_INSTRUCTIONS } from '../instructions.ts'
 import { findAgentProgram } from '../program.ts'
 import { startFakeMcpServer } from './fakeMcpServer.ts'
 
@@ -1869,6 +1870,17 @@ test('Ponte TCP: sai sozinha se o app cair antes de se conectar', async () => {
   } finally {
     if (child.exitCode === null) child.kill('SIGKILL')
   }
+})
+
+test('Instruções (RF-10, RF-31, RF-40): distribuir mashups pelo set salvo pedido explícito de agrupamento', () => {
+  // In a 52-song queue, a general mixing request should not move three pairs into slots 1–6.
+  const guidance = AGENT_INSTRUCTIONS.split('\n').filter(line => /mashup/i.test(line)).join(' ')
+  assert.match(guidance, /(?:spread|distribute|space)\b[^.]*mashups?[^.]*\b(?:queue|set)\b/i,
+    'Orientar a distribuição dos mashups ao longo da fila')
+  assert.match(guidance, /(?:do not|don’t|don't|avoid|never)\b[^.]*\b(?:pairs|mashups)\b[^.]*\b(?:front|start|beginning)\b/i,
+    'Evitar concentrar as duplas no começo da fila')
+  assert.match(guidance, /unless\b[^.]*\bexplicitly\b[^.]*\b(?:asks?|requests?|requested|asked)\b/i,
+    'Permitir o agrupamento quando a pessoa pedir explicitamente')
 })
 
 test('Instrucoes (RF-10): Claude Code e Codex recebem o mesmo texto, e o arquivo do Claude some no fim', async () => {

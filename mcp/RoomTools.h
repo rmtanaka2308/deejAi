@@ -57,6 +57,18 @@ class RoomTools
         std::set<Id> lockedTransitions{};
         // Maximum neighbor mashups allowed in one automatic round.
         std::size_t maxMashups = 3;
+        // Voice and base of the automatic mashups that already started, however they ended. Never asked for again.
+        std::set<std::pair<Id, Id>> triedMashups{};
+        // Entries that do not count for the sections: the ones that already played, and the mashups. Filled by
+        // countForMashups(), once per round so that the sections do not move while the AI works.
+        std::set<Id> outsideSections{};
+
+        void countForMashups(const ProjectSnapshot &project, const room::Held &held);
+        // The section of each song that counts. The passages to come are split evenly, in at most `maxMashups`, and
+        // each one takes one mashup per round. A short queue still takes as many as fit without sharing a song.
+        std::map<Id, std::size_t> mashupSections(const std::vector<QueueEntry> &queue) const;
+        // Whether the mashups with these two voices would be too close. False when one of them does not count.
+        bool sameMashupSection(const std::vector<QueueEntry> &queue, const Id &firstVoice, const Id &secondVoice) const;
     };
 
     // From now on the tools act on this request of the DraftSession. What another one left to do is forgotten.

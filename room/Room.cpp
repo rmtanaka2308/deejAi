@@ -2687,14 +2687,15 @@ struct Room::Impl
         const auto known = memory.find(entry.id);
         return known == memory.end() || !known->second.gone;
     }
-    MashupPairs mashupPairs(const std::vector<QueueEntry> &asked)
+    MashupPairs mashupPairs(const std::vector<QueueEntry> &asked, bool automatic)
     {
         const auto untouchable = held(moment());
         const auto hidden = hiddenEntries(asked, untouchable);
         const auto awaiting = std::ranges::count_if(
             asked, [&](const QueueEntry &entry) { return !contains(hidden, entry.id) && awaitsAnalysis(entry); });
         const auto songs = songsForMashup(asked, untouchable);
-        return {Mashups::pairs(songs, neighboursIn(asked), madeIn(asked, songs)), std::size_t(awaiting)};
+        auto result = mashups.evaluateCached(songs, neighboursIn(asked, songs), madeIn(asked, songs), !automatic);
+        return {automatic ? std::move(result.candidates) : std::move(result.shown), std::size_t(awaiting)};
     }
     // One of them, or why it cannot be in a mashup now.
     std::variant<Mashups::Song, CommandError> songForMashup(const std::vector<QueueEntry> &queue, const Id &id) const
@@ -2764,7 +2765,8 @@ struct Room::Impl
         return from && between && to && goesOn(*from, *between) && goesOn(*between, *to);
     }
     // The songs of this queue in a row, for the app to propose first the mashups that join them.
-    std::vector<Mashups::Neighbours> neighboursIn(const std::vector<QueueEntry> &queue) const
+    std::vector<Mashups::Neighbours> neighboursIn(const std::vector<QueueEntry> &queue,
+                                                  const std::vector<Mashups::Song> &songs) const
     {
         std::vector<Mashups::Neighbours> found;
         for (std::size_t i = 0; i + 1 < queue.size(); ++i)
@@ -2772,8 +2774,22 @@ struct Room::Impl
             const auto &voice = queue[i].id;
             if (isOver(voice))
                 continue;
-            if (const auto gap = gapBetween(queue, voice, queue[i + 1].id, true))
-                found.push_back({voice, queue[i + 1].id, *gap});
+            const auto &base = queue[i + 1].id;
+            if (isMashup(queue[i]) || isMashup(queue[i + 1]))
+                continue;
+            if (std::ranges::find(songs, voice, &Mashups::Song::entry) == songs.end() ||
+                std::ranges::find(songs, base, &Mashups::Song::entry) == songs.end())
+            {
+                using Status = Mashups::PairEvaluation::Status;
+                const bool pending = awaitsAnalysis(queue[i]) || awaitsAnalysis(queue[i + 1]);
+                found.push_back({voice,
+                                 base,
+                                 {},
+                                 pending ? Status::Pending : Status::Refused,
+                                 pending ? "Análise pendente." : "Uma das músicas está indisponível."});
+            }
+            else if (const auto gap = gapBetween(queue, voice, base, true))
+                found.push_back({voice, base, *gap});
         }
         return found;
     }
@@ -3769,7 +3785,8 @@ struct Room::Impl
         {
             auto songs = songsForMashup(project().queue, untouchable);
             auto made = madeIn(project().queue, songs);
-            mashups.offer(std::move(songs), neighboursIn(project().queue), std::move(made));
+            auto neighbours = neighboursIn(project().queue, songs);
+            mashups.offer(std::move(songs), std::move(neighbours), std::move(made));
         }
         now.mashup = mashups.state();
         if (mashups.isChoosing())
@@ -4011,7 +4028,15 @@ void Room::cancelMashup()
 }
 Room::MashupPairs Room::mashupPairs(const std::vector<QueueEntry> &asked) const
 {
-    return impl_->mashupPairs(asked);
+    return impl_->mashupPairs(asked, false);
+}
+std::vector<Mashup::Pair> Room::mashupCandidates(const std::vector<QueueEntry> &asked,
+                                                 std::size_t *stillAnalyzing) const
+{
+    auto found = impl_->mashupPairs(asked, true);
+    if (stillAnalyzing)
+        *stillAnalyzing = found.stillAnalyzing;
+    return std::move(found.pairs);
 }
 std::variant<Room::PlannedMashup, CommandError> Room::planMashup(const std::vector<QueueEntry> &asked, const Id &voice,
                                                                  const Id &base, bool replaces) const

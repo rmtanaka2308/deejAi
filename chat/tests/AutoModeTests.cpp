@@ -11,6 +11,7 @@
 
 #include <catch2/catch_message.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <algorithm>
 #include <chrono>
@@ -936,4 +937,237 @@ TEST_CASE("With shuffle enabled, auto mode keeps queue order and still adjusts t
     REQUIRE(talk.desk.bus.snapshot().queue[1].chosenTransition);
     CHECK(talk.desk.bus.snapshot().queue[1].chosenTransition->type == TransitionType::Cut);
     CHECK(talk.desk.waitEnd().text.find("Mashup adicionado entre") != std::string::npos);
+}
+
+namespace
+{
+using Pair = std::pair<std::string, std::string>;
+
+// "M1" to "M<count>". All alike, so that any two in a row fit and only their places tell them apart.
+std::vector<std::pair<std::string, mashup::Music>> alikeSongs(int count)
+{
+    std::vector<std::pair<std::string, mashup::Music>> songs;
+    for (int i = 1; i <= count; ++i)
+        songs.emplace_back("M" + std::to_string(i), mashup::Music{});
+    return songs;
+}
+
+// Goes on by itself until nothing else happens. The AI answers every round with what `suggest_mashups` gives it, and
+// each mashup stops halfway, so that the test sees all of them. Only looks at the mashups that start: whether they
+// come from new rounds of the AI or from a list that the app keeps is up to the app.
+struct BatchRun
+{
+    enum class Ending
+    {
+        Done,
+        Failed,
+        Cancelled,
+    };
+    struct Attempt
+    {
+        Pair songs;
+        // Of the voice, among the songs of the queue that are not mashups, when the mashup started.
+        std::size_t place = 0;
+    };
+
+    AutoTalk &talk;
+    // How the first mashup ends. The others end well.
+    Ending first = Ending::Done;
+    std::vector<Attempt> attempts{};
+    // An AI that forgets asks for this pair again in every round.
+    std::optional<Pair> insisted{};
+
+    void askForMashups()
+    {
+        if (insisted)
+            talk.runTool("make_mashup",
+                         {{"voiceId", talk.desk.id(insisted->first)}, {"baseId", talk.desk.id(insisted->second)}});
+        const auto suggested = talk.runTool("suggest_mashups");
+        INFO(suggested.text);
+        REQUIRE_FALSE(suggested.isError);
+        // The app refuses the ones that do not go in this round.
+        const auto answer = wire::parse(suggested.text);
+        for (const auto &pair : answer["pairs"].array())
+            talk.runTool("make_mashup", {{"voiceId", pair["voiceId"].str()}, {"baseId", pair["baseId"].str()}});
+    }
+
+    void finishMashup()
+    {
+        const auto mashup = talk.desk.waitStep(Step::Building);
+        const auto project = talk.desk.bus.snapshot();
+        std::size_t place = 0;
+        for (const auto &entry : project.queue)
+        {
+            if (entry.fileName == mashup.voice + ".wav")
+                break;
+            const auto media = std::ranges::find(project.media, entry.mediaId.value(), &MediaItem::id);
+            REQUIRE(media != project.media.end());
+            place += media->mashup ? 0 : 1;
+        }
+        const auto ending = attempts.empty() ? first : Ending::Done;
+        attempts.push_back({{mashup.voice, mashup.base}, place});
+
+        if (ending != Ending::Done)
+            insisted = attempts.back().songs;
+        if (ending == Ending::Cancelled)
+            talk.desk.room->cancelMashup();
+        talk.desk.failBuilding = ending == Ending::Failed;
+        talk.desk.holdBuilding = false;
+        const auto tone = talk.desk.waitEnd().tone;
+        talk.desk.failBuilding = false;
+        talk.desk.holdBuilding = true;
+        CHECK(tone == (ending == Ending::Done     ? room::Notice::Tone::Success
+                       : ending == Ending::Failed ? room::Notice::Tone::Error
+                                                  : room::Notice::Tone::Info));
+    }
+
+    void untilQuiet()
+    {
+        talk.desk.holdBuilding = true;
+        // More than the pause between two rounds, for a few times in a row.
+        int quiet = 0;
+        for (int step = 0; step < 150 && quiet < 4; ++step)
+        {
+            if (talk.desk.room->state().mashup)
+                finishMashup();
+            else if (!talk.agent.accepting.empty())
+            {
+                talk.acceptLatestPrompt();
+                askForMashups();
+                talk.answer("Pedi mashups.");
+            }
+            else
+            {
+                talk.advance(20s);
+                const bool goesOn = talk.desk.room->state().mashup || !talk.agent.accepting.empty();
+                quiet = goesOn ? 0 : quiet + 1;
+            }
+        }
+        INFO("Mashups started: " << attempts.size());
+        REQUIRE(quiet == 4);
+    }
+
+    bool repeated() const
+    {
+        std::vector<Pair> pairs;
+        for (const auto &attempt : attempts)
+            pairs.push_back(attempt.songs);
+        std::ranges::sort(pairs);
+        return std::ranges::adjacent_find(pairs) != pairs.end();
+    }
+};
+} // namespace
+
+TEST_CASE("The first automatic mashups are not all at the start when the rest of the queue fits as well",
+          "[auto_mode][batches]")
+{
+    constexpr std::size_t songs = 12;
+    AutoTalk talk(alikeSongs(songs));
+    BatchRun run{talk};
+    talk.desk.holdBuilding = true;
+    REQUIRE_FALSE(talk.enableAutoMode());
+    REQUIRE(talk.agent.texts.size() == 1);
+
+    SECTION("The AI follows the suggestions of the app")
+    {
+    }
+    SECTION("The AI brings three pairs together at the start by changing the order")
+    {
+        talk.acceptLatestPrompt();
+        // M1 M7 M2 M8 M3 M9 M4 M5 M6 M10 M11 M12. The app may refuse any of these.
+        const std::vector<Pair> grouped{{"M1", "M7"}, {"M2", "M8"}, {"M3", "M9"}};
+        for (const auto &[voice, base] : grouped)
+            talk.runTool("move_in_queue", {{"songId", talk.desk.id(base)}, {"afterId", talk.desk.id(voice)}});
+        for (const auto &[voice, base] : grouped)
+            talk.runTool("make_mashup", {{"voiceId", talk.desk.id(voice)}, {"baseId", talk.desk.id(base)}});
+        // What was refused gives way to what the app suggests.
+        run.askForMashups();
+        talk.answer("Juntei três duplas no começo.");
+    }
+
+    run.untilQuiet();
+    REQUIRE(run.attempts.size() >= 2);
+    // The first batch only: a later one that gets to the end of the queue does not make up for it.
+    const auto batch = std::min<std::size_t>(run.attempts.size(), 3);
+    std::string places;
+    for (std::size_t i = 0; i < batch; ++i)
+        places += run.attempts[i].songs.first + "+" + run.attempts[i].songs.second + " at " +
+                  std::to_string(run.attempts[i].place) + "; ";
+    INFO(places);
+    CHECK(std::any_of(run.attempts.begin(), run.attempts.begin() + std::ptrdiff_t(batch),
+                      [](const auto &attempt) { return attempt.place >= songs / 2; }));
+}
+
+TEST_CASE("Automatic mashups go on in batches after one is done, fails or is cancelled, and never repeat a pair",
+          "[auto_mode][batches]")
+{
+    // Many more good pairs than what fits in one batch of three.
+    AutoTalk talk(alikeSongs(24));
+    BatchRun run{talk};
+    SECTION("Done")
+    {
+        run.first = BatchRun::Ending::Done;
+    }
+    SECTION("Failed")
+    {
+        run.first = BatchRun::Ending::Failed;
+    }
+    SECTION("Cancelled by the person")
+    {
+        run.first = BatchRun::Ending::Cancelled;
+    }
+
+    talk.desk.holdBuilding = true;
+    REQUIRE_FALSE(talk.enableAutoMode());
+    run.untilQuiet();
+    REQUIRE_FALSE(run.attempts.empty());
+
+    // Nobody touched the queue, so only the end of the mashups can have brought the next batch.
+    CHECK(run.attempts.size() > 3);
+    CHECK_FALSE(run.repeated());
+    CHECK(talk.client.state().autoMode.on);
+
+    // A new song brings a new round, where the AI insists on the pair that did not work.
+    const auto prompts = talk.agent.texts.size();
+    talk.desk.add("Nova");
+    run.untilQuiet();
+    CHECK(talk.agent.texts.size() > prompts);
+    CHECK_FALSE(run.repeated());
+}
+
+TEST_CASE("Three pairs fit in six songs but not in the first six of a long set", "[auto_mode][batches]")
+{
+    const auto count = GENERATE(6, 52);
+    AutoTalk talk(alikeSongs(count));
+    REQUIRE_FALSE(talk.enableAutoMode());
+    talk.acceptLatestPrompt();
+    for (int n = 1; n <= 5; n += 2)
+    {
+        const auto reply = talk.runTool("make_mashup", {{"voiceId", talk.desk.id("M" + std::to_string(n))},
+                                                        {"baseId", talk.desk.id("M" + std::to_string(n + 1))}});
+        CHECK(reply.isError == (count == 52 && n > 1));
+    }
+}
+
+TEST_CASE("A transition chosen during preparation survives the next automatic batch", "[auto_mode][batches]")
+{
+    AutoTalk talk(alikeSongs(12));
+    BatchRun run{talk};
+    talk.desk.holdBuilding = true;
+    REQUIRE_FALSE(talk.enableAutoMode());
+    talk.acceptLatestPrompt();
+    talk.use("make_mashup", {{"voiceId", talk.desk.id("M1")}, {"baseId", talk.desk.id("M2")}});
+    talk.use("make_mashup", {{"voiceId", talk.desk.id("M11")}, {"baseId", talk.desk.id("M12")}});
+    talk.answer();
+    run.finishMashup();
+    REQUIRE_FALSE(talk.desk.room->editTransition(talk.desk.id("M12")));
+    const auto editor = talk.desk.room->state().editor;
+    REQUIRE(editor);
+    REQUIRE_FALSE(talk.desk.room->applyTransition(editor->id, TransitionType::Cut, 0));
+    run.untilQuiet();
+    CHECK(run.attempts.size() >= 2);
+    CHECK(std::ranges::find(run.attempts, Pair{"M11", "M12"}, &BatchRun::Attempt::songs) == run.attempts.end());
+    const auto choice = talk.desk.entry("M12").chosenTransition;
+    REQUIRE(choice);
+    CHECK(choice->type == TransitionType::Cut);
 }
