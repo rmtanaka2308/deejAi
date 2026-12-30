@@ -75,6 +75,22 @@ export function createBars(canvas: HTMLCanvasElement) {
   }
 
   const paint = (color: string, alpha: number) => color.replace(')', ` / ${alpha})`)
+  const parseOklch = (color: string) => {
+    const m = /oklch\(\s*([\d.]+)\s+([\d.]+)\s+([\d.]+)/.exec(color)
+    return m ? { l: Number(m[1]), c: Number(m[2]), h: Number(m[3]) } : undefined
+  }
+  const barTone = (c1: string, c2: string | undefined, i: number, count: number) => {
+    if (!c2) return c1
+    const a = parseOklch(c1), b = parseOklch(c2)
+    if (!a || !b) return i < count / 2 ? c1 : c2
+    const t = count > 1 ? i / (count - 1) : 0
+    // Smooth shortest-arc hue interpolation across all bars (no sharp split in the middle).
+    const delta = ((b.h - a.h + 540) % 360) - 180
+    const h = (a.h + delta * t + 360) % 360
+    const l = a.l + (b.l - a.l) * t
+    const c = a.c + (b.c - a.c) * t
+    return `oklch(${l.toFixed(3)} ${c.toFixed(3)} ${h.toFixed(1)})`
+  }
   function fill(boxes: number[][], style: string | CanvasGradient) {
     pen.beginPath()
     for (const [x, y, w, h] of boxes) pen.rect(x, y, w, h)
@@ -122,23 +138,32 @@ export function createBars(canvas: HTMLCanvasElement) {
         return colors
       }
       const tops = size.map(size => (height - size * room) * (1 - hanging))
-      const barBoxes = size.map((size, i) => [i * step + gap / 2, tops[i], step - gap, size * room])
       if (color2) {
-        const half = Math.ceil(count / 2)
-        fill(barBoxes.slice(0, half), fade(color, strength.words, strength.floor))
-        fill(barBoxes.slice(half), fade(color2, strength.words, strength.floor))
+        for (let i = 0; i < count; ++i) {
+          const tone = barTone(color, color2, i, count)
+          fill([[i * step + gap / 2, tops[i], step - gap, size[i] * room]], fade(tone, strength.words, strength.floor))
+        }
       } else {
-        fill(barBoxes, fade(color, strength.words, strength.floor))
+        fill(size.map((size, i) => [i * step + gap / 2, tops[i], step - gap, size * room]), fade(color, strength.words, strength.floor))
       }
       // Under the ceiling the marks would cross the words. On the floor they would look like a dashed border, so there
       // they fade away.
       if (still || hanging === 1) return stays
-      const marks = mark.flatMap((mark, i) => mark
-        ? [[i * step + gap / 2, tops[i] - (mark - size[i]) * room - 2 * thin, step - gap, thin]] : [])
       const crosses = ([x, y, w, h]: number[]) =>
         words.some(({ left, right, top, bottom }) => x < right && x + w > left && y < bottom && y + h > top)
-      fill(marks.filter(mark => !crosses(mark)), fade(color, strength.mark * free * (1 - hanging), 0))
-      fill(marks.filter(crosses), paint(color, strength.words * free * (1 - hanging)))
+      if (color2) {
+        for (let i = 0; i < count; ++i) {
+          if (!mark[i]) continue
+          const box = [i * step + gap / 2, tops[i] - (mark[i] - size[i]) * room - 2 * thin, step - gap, thin]
+          const tone = barTone(color, color2, i, count)
+          fill([box], crosses(box) ? paint(tone, strength.words * free * (1 - hanging)) : fade(tone, strength.mark * free * (1 - hanging), 0))
+        }
+      } else {
+        const marks = mark.flatMap((mark, i) => mark
+          ? [[i * step + gap / 2, tops[i] - (mark - size[i]) * room - 2 * thin, step - gap, thin]] : [])
+        fill(marks.filter(mark => !crosses(mark)), fade(color, strength.mark * free * (1 - hanging), 0))
+        fill(marks.filter(crosses), paint(color, strength.words * free * (1 - hanging)))
+      }
       return stays
     })
     return moving

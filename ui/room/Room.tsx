@@ -7,8 +7,9 @@ import { MashupChoice, MashupNow, MashupProgress } from './Mashup'
 import { Notices } from './Notices'
 import { Player } from './Player'
 import { AddSongs, Queue } from './Queue'
+import { getCover } from './covers'
 import { allNotices, announcement, changeIsComing, nextSongOf, queueSuggestion, screenKey, songsOf } from './rules'
-import { songColors } from './songColors'
+import { songColorPairs } from './songColors'
 import type { RoomAction, RoomState } from './state'
 import { mashupWaits } from './texts'
 import { Tip } from './Tip'
@@ -54,7 +55,8 @@ export function Room({ state, act, levels, readSpectrum }: {
     setLyricsOpen(false)
     window.open('/?view=lyrics', '_blank')
   }, [])
-  const colorOf = songColors(songs)
+  const pairsOf = songColorPairs(songs)
+  const colorOf = (s: { id: string }) => pairsOf(s).color
   if (playback && !playback.bridge) {
     lastVoiceRef.current = { songId: playback.song.id, fileTime: playback.fileTime ?? playback.position }
   }
@@ -63,6 +65,8 @@ export function Room({ state, act, levels, readSpectrum }: {
   let lyricTime = inSecondHalf ? (playback?.mix?.fileTime ?? playback?.mix?.elapsed) : (playback?.fileTime ?? playback?.position)
   let lyricAccent = lyricSong ? colorOf(lyricSong) : undefined
   let mashupLyrics: MashupLyrics | undefined
+  let leftSong = playback?.song
+  let rightSong = playback?.mix?.to ?? nextSong
   if (playback?.bridge) {
     const voiceSong = [...played ?? []].reverse().find(s => s.name === playback.bridge!.voice)
       ?? { id: `${playback.song.id}:voice`, name: playback.bridge.voice }
@@ -78,17 +82,42 @@ export function Room({ state, act, levels, readSpectrum }: {
     lyricSong = voiceSong
     lyricTime = voiceStart + playback.position
     lyricAccent = voiceColor
+    leftSong = voiceSong
+    rightSong = baseSong
   }
-  // Keep any separate lyrics window live-synced via BroadcastChannel.
-  const liveLyricsRef = useRef({ song: lyricSong, fileTime: lyricTime, accentColor: lyricAccent, mashup: mashupLyrics })
-  liveLyricsRef.current = { song: lyricSong, fileTime: lyricTime, accentColor: lyricAccent, mashup: mashupLyrics }
+  const buildLivePayload = () => ({
+    type: 'state' as const,
+    song: lyricSong,
+    fileTime: lyricTime,
+    accentColor: lyricAccent,
+    mashup: mashupLyrics,
+    playing: playback?.state === 'playing',
+    left: leftSong && { id: leftSong.id, name: leftSong.name, artist: leftSong.artist, coverUrl: getCover(leftSong.id)?.url, ...pairsOf(leftSong) },
+    right: rightSong && { id: rightSong.id, name: rightSong.name, artist: rightSong.artist, coverUrl: getCover(rightSong.id)?.url, ...pairsOf(rightSong) },
+    barSong: playback?.song ? { id: playback.song.id, ...pairsOf(playback.song) } : undefined,
+    barNext: playback?.mix?.to ? { id: playback.mix.to.id, ...pairsOf(playback.mix.to) } : undefined,
+    barPart: playback?.mix?.total ? Math.min(1, playback.mix.elapsed / playback.mix.total) : 0,
+  })
+  // Keep any separate lyrics window live-synced via BroadcastChannel (and handle transport controls from it).
+  const liveLyricsRef = useRef({ buildLivePayload, act, levels, playback })
+  liveLyricsRef.current = { buildLivePayload, act, levels, playback }
   const channelRef = useRef<BroadcastChannel | null>(null)
+  const [popoutConnected, setPopoutConnected] = useState(false)
   useEffect(() => {
     if (typeof BroadcastChannel === 'undefined') return
     const ch = new BroadcastChannel('deejai.lyrics.live')
     channelRef.current = ch
     ch.onmessage = event => {
-      if (event.data?.type === 'hello') ch.postMessage({ type: 'state', ...liveLyricsRef.current })
+      if (event.data?.type === 'hello') {
+        setPopoutConnected(true)
+        ch.postMessage(liveLyricsRef.current.buildLivePayload())
+      } else if (event.data?.type === 'bye') {
+        setPopoutConnected(false)
+      } else if (event.data?.type === 'act') {
+        const kind = event.data.action
+        if (kind === 'previous' || kind === 'play' || kind === 'pause' || kind === 'next')
+          liveLyricsRef.current.act({ type: kind })
+      }
     }
     return () => {
       ch.close()
@@ -96,8 +125,27 @@ export function Room({ state, act, levels, readSpectrum }: {
     }
   }, [])
   useEffect(() => {
-    channelRef.current?.postMessage({ type: 'state', song: lyricSong, fileTime: lyricTime, accentColor: lyricAccent, mashup: mashupLyrics })
-  }, [lyricSong, lyricTime, lyricAccent, mashupLyrics])
+    if (popoutConnected) channelRef.current?.postMessage(buildLivePayload())
+  }, [popoutConnected, lyricSong, lyricTime, lyricAccent, mashupLyrics, playback?.state, leftSong?.id, rightSong?.id])
+  useEffect(() => {
+    if (!popoutConnected || !levels) return
+    const timer = setInterval(() => {
+      const { playback: pb, levels: read } = liveLyricsRef.current
+      if (!pb || !read || pb.state !== 'playing') return
+      const main = read(pb.song.id)
+      const nextLv = pb.mix?.to ? read(pb.mix.to.id) : undefined
+      if (main || nextLv) {
+        channelRef.current?.postMessage({
+          type: 'levels',
+          songId: pb.song.id,
+          main: main ? Array.from(main) : undefined,
+          nextId: pb.mix?.to?.id,
+          next: nextLv ? Array.from(nextLv) : undefined,
+        })
+      }
+    }, 50)
+    return () => clearInterval(timer)
+  }, [popoutConnected, levels])
 
   const change = useSongChange(state, act, say)
   const coming = changeIsComing(state)
