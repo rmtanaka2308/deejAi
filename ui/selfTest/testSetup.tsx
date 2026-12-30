@@ -23,11 +23,12 @@ function chatWith(agents: ChatAgent[], rest: Partial<ChatState> = {}): ChatState
   return { system: 'windows', agents, askFirst: false, turns: [], blocked: chosen?.ready ? undefined : 'Escolha um agente para conversar.', ...rest }
 }
 
-const names = { claude: 'Claude Code', codex: 'Codex' }
+type CliAgent = Exclude<ChatAgentKind, 'openrouter'>
+const names: Record<CliAgent, string> = { claude: 'Claude Code', codex: 'Codex' }
 const request = 'Coloque algo mais calmo'
-const help = { claude: 'https://code.claude.com/docs/en/troubleshoot-install', codex: 'https://learn.chatgpt.com/docs/codex/cli' }
+const help: Record<CliAgent, string> = { claude: 'https://code.claude.com/docs/en/troubleshoot-install', codex: 'https://learn.chatgpt.com/docs/codex/cli' }
 /** The approved commands (docs/design/configuracoes.md). */
-const commands: Record<ChatAgentKind, Record<ChatSystem, { install: string, path: string }> & { login: string, update: string, success: string }> = {
+const commands: Record<CliAgent, Record<ChatSystem, { install: string, path: string }> & { login: string, update: string, success: string }> = {
   claude: {
     login: 'claude auth login', update: 'claude update', success: 'successfully installed',
     windows: { install: 'irm https://claude.ai/install.ps1 | iex', path: '& "$HOME\\.local\\bin\\claude.exe" auth login' },
@@ -50,7 +51,7 @@ const title = () => document.getElementById(dialog()?.getAttribute('aria-labelle
 const inside = (name: string) => dialog() ? button(dialog()!, name) : undefined
 const codes = () => [...dialog()?.querySelectorAll('code') ?? []].map(({ textContent }) => textContent)
 /** The state and the button of one AI in the settings. */
-const row = (agent: ChatAgentKind) => [...dialog()?.querySelectorAll('li') ?? []].find(({ innerText }) => innerText.includes(names[agent]))
+const row = (agent: CliAgent) => [...dialog()?.querySelectorAll('li') ?? []].find(({ innerText }) => innerText.includes(names[agent]))
 /** Everything that a reader was told, in the page and in the window. */
 const told = () => [...document.querySelectorAll('[role="status"], [role="alert"]')].map(({ textContent }) => textContent).join(' ')
 /** As the system does when the person comes back from the Terminal. */

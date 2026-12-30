@@ -597,7 +597,7 @@ Como na Sala, o C++ manda o estado pronto para desenhar, e a página só mostra 
 
 | `action.kind` | O que faz | Campos |
 | --- | --- | --- |
-| `chooseAgent` | Escolhe quem recebe os pedidos e começa uma conversa nova | `agent`: `claude` ou `codex` |
+| `chooseAgent` | Escolhe quem recebe os pedidos e começa uma conversa nova | `agent`: `claude`, `codex` ou `openrouter`. A chave do OpenRouter fica fora do contrato. |
 | `chooseModel` | Escolhe o modelo e o esforço de um agente, a partir do próximo pedido. Os dois vão juntos: o que falta volta ao padrão. A conversa continua, a não ser que o agente seja outro: aí também vale por `chooseAgent` | `agent`, `model` e `effort` |
 | `checkAgents` | Confere de novo se os agentes estão instalados e conectados | |
 | `setAskFirst` | Aprovar antes (`true`) ou aplicar direto (`false`), a partir do próximo pedido manual | `on` |

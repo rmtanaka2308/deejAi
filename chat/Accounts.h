@@ -28,6 +28,6 @@ std::string normalizeFolderKey(const std::string &path);
 DefaultFolders detectDefaultFolders();
 // Parses an ISO 8601 UTC timestamp such as "2026-12-26T21:30:00Z".
 std::optional<std::chrono::system_clock::time_point> parseIsoUtc(const std::string &text);
-// Ensures both built-in default accounts exist and removes invalid or duplicate entries.
+// Ensures all built-in default accounts exist and removes invalid or duplicate entries.
 std::vector<Account> normalizeAccounts(const std::vector<Account> &input);
 } // namespace deejai::chat

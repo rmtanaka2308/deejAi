@@ -1,9 +1,9 @@
-import { Check, ChevronDown, ChevronUp, CircleX, CodeXml, LoaderCircle, Search, Sparkle, TriangleAlert, type LucideIcon } from 'lucide-react'
+import { Check, ChevronDown, ChevronUp, CircleX, CodeXml, LoaderCircle, Route, Search, Sparkle, TriangleAlert, type LucideIcon } from 'lucide-react'
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject, type SyntheticEvent } from 'react'
 import { modelRows, type ModelRow } from '../chat/models'
-import { solutions, stateText, stepOf } from '../chat/setup'
+import { solutionText, stateText } from '../chat/setup'
 import type { ChatAct, ChatState } from '../chat/state'
-import { agentNames, effortNames, modelInUse, modelSpoken, problemText, usualModel } from '../chat/texts'
+import { agentNames, effortNames, modelInUse, modelSpoken, openRouterDefaultModel, problemText, usualModel } from '../chat/texts'
 import type { ChatAgentKind, ChatEffort } from '../contract.generated'
 import { Button } from './Button'
 import { ChatLine, spinning } from './ChatTurn'
@@ -13,7 +13,11 @@ import { useKeptFocus } from './useKeptFocus'
 import './theme.css'
 
 /** Drawings of our own choice: the brands of the companies have their own rules. */
-const looks: Record<ChatAgentKind, [LucideIcon, string]> = { claude: [Sparkle, 'text-agent-claude'], codex: [CodeXml, 'text-agent-codex'] }
+const looks: Record<ChatAgentKind, [LucideIcon, string]> = {
+  claude: [Sparkle, 'text-agent-claude'],
+  codex: [CodeXml, 'text-agent-codex'],
+  openrouter: [Route, 'text-agent-openrouter'],
+}
 function AgentIcon({ agent }: { agent: ChatAgentKind }) {
   const [Icon, look] = looks[agent]
   return <Icon className={'size-4 shrink-0 ' + look} />
@@ -39,18 +43,20 @@ export function ChatModels({ chat, act, say, listed, setListed, openGuide }: Pro
   if (!agent) return null
   const { effort, modelProblem } = current ?? {}
   const choose = 'Escolher modelo'
+  const isOpenRouter = agent === 'openrouter'
+  const fallbackName = isOpenRouter ? openRouterDefaultModel : usualModel
   return <Popover open={!!listed} onOpenChange={(open, { event }) => {
     // The button closes by itself what it opened.
     if (!open && !opener.current!.contains(event.target as Node)) setListed(undefined)
   }}>
-    <Tooltip text="Modelo e esforço">
+    <Tooltip text={isOpenRouter ? 'Modelo gratuito' : 'Modelo e esforço'}>
       <button type="button" ref={opener} data-slot="chat-model" aria-haspopup="dialog" aria-expanded={!!listed} aria-label={current?.ready ? modelSpoken(current) : choose}
         onClick={() => setListed(listed ? undefined : agent)}
         className={'-ml-2 flex min-h-control min-w-0 max-w-full cursor-pointer items-center gap-2 rounded-sm px-2 text-foreground hover:bg-cli-surface '
           + '[transition:background-color_var(--motion-fast)] [&_svg]:size-4 [&_svg]:shrink-0 ' + (listed ? 'bg-cli-surface' : '')}>
         {modelProblem ? <TriangleAlert className="text-warning" /> : <AgentIcon agent={agent} />}
-        <span className="truncate">{current?.ready ? modelInUse(current)?.name ?? usualModel : choose}</span>
-        {current?.ready && effort && !modelProblem && <span className="shrink-0 text-cli-muted">{effortNames[effort]}</span>}
+        <span className="truncate">{current?.ready ? modelInUse(current)?.name ?? fallbackName : choose}</span>
+        {current?.ready && !isOpenRouter && effort && !modelProblem && <span className="shrink-0 text-cli-muted">{effortNames[effort]}</span>}
         <ChevronDown className="text-cli-muted" />
       </button>
     </Tooltip>
@@ -91,7 +97,7 @@ function ModelList({ chat, act, say, first, search, close, openGuide }: Props & 
   const id = useId()
 
   const searching = !!query.trim(), seen = agents.find(({ agent }) => agent === tab)!, away = !searching && !seen.ready
-  const solution = solutions[stepOf(seen)]
+  const solution = solutionText(seen)
   const { rows, hasOld } = modelRows(chat, tab, query, withOld)
   const count = rows.length + Number(hasOld), active = Math.min(at, count - 1)
   const current = agents.find(({ agent }) => agent === chosen), isShown = !!wanted && wanted.agent === chosen && wanted.id === current?.model?.id
@@ -99,11 +105,17 @@ function ModelList({ chat, act, say, first, search, close, openGuide }: Props & 
   const next = wanted && !isShown ? agents.find(({ agent }) => agent === wanted.agent) : undefined
   const aimed = next ? { ...next, model: wanted!.id === undefined ? undefined : { id: wanted!.id, name: wanted!.name }, effort: undefined } : current
   const used = aimed?.ready ? modelInUse(aimed) : undefined
+  const aimedOpenRouter = aimed?.agent === 'openrouter'
   // The levels belong to that model, so they leave while another agent is in sight.
-  const efforts = searching || tab === aimed?.agent ? aimed?.models?.find(({ id }) => id === used?.id)?.efforts : undefined
+  const showEffort = !away && (searching ? !aimedOpenRouter : tab !== 'openrouter')
+  const efforts = showEffort && (searching || tab === aimed?.agent)
+    ? aimed?.models?.find(({ id }) => id === used?.id)?.efforts
+    : undefined
   const isOther = turns.length > 0 && !away && (searching ? !!rows[active] && rows[active].agent !== chosen : tab !== chosen)
   const note = failed && refusal ? refusal
     : isOther ? 'Trocar de agente começa uma conversa nova.'
+    : !away && !searching && tab === 'openrouter'
+      ? 'O padrão openrouter/free escolhe um modelo gratuito que aceita as ferramentas do DJ.'
     : !away && !searching && !seen.models?.length ? `Os outros modelos aparecem aqui quando o ${agentNames[tab]} informa a lista.`
     : efforts?.length ? 'Mais esforço pensa melhor, demora mais e gasta mais da sua cota.' : undefined
 
@@ -199,7 +211,7 @@ function ModelList({ chat, act, say, first, search, close, openGuide }: Props & 
   return <div ref={box} data-slot="chat-models" onKeyDownCapture={onKeyDownCapture} onKeyDown={onKeyDown}
     onFocus={alone(kept.onFocus)} onClick={alone(kept.onClick)} onBlur={alone(kept.onBlur)}
     className="flex h-[18lh] min-h-0 w-[66ch] max-w-full flex-col">
-    <div className={'grid min-h-0 flex-1 ' + (away ? 'grid-cols-[auto_minmax(0,1fr)]' : 'grid-cols-[auto_minmax(0,1fr)_min(20ch,40%)]')}>
+    <div className={'grid min-h-0 flex-1 ' + (!showEffort ? 'grid-cols-[auto_minmax(0,1fr)]' : 'grid-cols-[auto_minmax(0,1fr)_min(20ch,40%)]')}>
       <div role="toolbar" aria-label="IA" aria-orientation="vertical" className="flex flex-col gap-1 border-r border-border bg-background p-1">
         {agents.map(({ agent, ready, problem }) => {
           const name = agentNames[agent] + (ready ? '' : problem ? ', não está pronto' : ', verificando'), here = !searching && agent === tab
@@ -249,9 +261,9 @@ function ModelList({ chat, act, say, first, search, close, openGuide }: Props & 
           {!count && <p className="p-4 text-center text-muted-foreground">Nenhum modelo encontrado.</p>}
         </div>}
       </div>
-      {!away && <div className="min-h-0 overflow-y-auto border-l border-border bg-background p-1">{efforts && <>
+      {showEffort && <div className="min-h-0 overflow-y-auto border-l border-border bg-background p-1">{efforts && <>
         <p id={id + 'effort'} className="px-2 py-1 text-sm text-muted-foreground">Esforço
-          <strong className="block font-semibold text-foreground wrap-anywhere">{used!.name}</strong></p>
+          <strong className="block font-semibold text-foreground wrap-anywhere">{used?.name}</strong></p>
         {efforts.length ? <div role="radiogroup" aria-labelledby={id + 'effort'}>{efforts.map((effort, i) => {
           const isOn = aimed!.effort === effort
           return <Tooltip key={effort} text={isOn ? isAgain : undefined} side="right">

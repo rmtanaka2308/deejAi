@@ -7,6 +7,9 @@ target_include_directories(bridge_host PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(bridge_host PUBLIC deejai_juce_base)
 
 if(BUILD_TESTING)
+    add_test(NAME bridge.openRouter
+        COMMAND "${node_program}" --test "${CMAKE_CURRENT_SOURCE_DIR}/tests/openRouter.test.ts")
+    set_tests_properties(bridge.openRouter PROPERTIES TIMEOUT 30)
     # With the Node that goes with the app, not the one of this computer.
     add_test(NAME bridge.acceptance
         COMMAND "${node_program}" --test "${CMAKE_CURRENT_SOURCE_DIR}/tests/acceptance.test.ts")

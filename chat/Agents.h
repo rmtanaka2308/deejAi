@@ -3,6 +3,7 @@
 #include "AgentLink.h"
 #include "ChatControl.h"
 
+#include <array>
 #include <chrono>
 #include <map>
 #include <memory>
@@ -11,8 +12,10 @@
 
 namespace deejai::chat
 {
+// In the order to show.
+inline constexpr std::array kAgents{Agent::Claude, Agent::Codex, Agent::OpenRouter};
+
 agent::AgentKind kindOf(Agent agent);
-Agent otherThan(Agent agent);
 // The one of the program, as "Claude Code".
 std::string nameOf(Agent agent);
 
@@ -66,7 +69,7 @@ class Agents
     };
     AgentStatus &find(Agent agent);
 
-    std::vector<AgentStatus> agents_{{Agent::Claude}, {Agent::Codex}};
+    std::vector<AgentStatus> agents_{{Agent::Claude}, {Agent::Codex}, {Agent::OpenRouter}};
     std::shared_ptr<Check> check_;
     std::map<Id, AgentStatus> accountStatuses_{};
     std::map<Id, std::shared_ptr<Check>> accountChecks_{};

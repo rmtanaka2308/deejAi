@@ -14,7 +14,7 @@ import {
   isAgentReleased,
   isWindowsBatchShim,
   startAgentSession,
-  type AgentKind,
+  type LocalAgent as AgentKind,
   type BridgeEvent,
 } from '../index.ts'
 import { classifyAgentErrorText } from '../errors.ts'

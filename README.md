@@ -15,9 +15,21 @@ O projeto está em construção. A Sala já toca as suas músicas uma depois da 
 - Motor de áudio em C++ com JUCE e Tracktion Engine
 - Interface em React dentro do WebView do JUCE
 - Windows primeiro, depois Linux e macOS
-- IA pela assinatura que o usuário já tem (Claude Code ou Codex), com as ferramentas do estúdio via MCP
+- IA pela assinatura do Claude Code ou Codex, ou pelos modelos gratuitos do OpenRouter, com as ferramentas do estúdio via MCP
 
 O modelo e o barramento ficam em `core/`. O contrato de comandos fica em `contract/` e o armazenamento em `storage/`. A Sala fica em `room/`: lê os arquivos, monta a mixagem pelo barramento e acompanha a reprodução. Esses módulos e seus testes compilam e ligam sem o Tracktion. No app, só `audio/` usa o Tracktion diretamente. As provas em `probes/` também têm acesso a ele.
+
+## Usar os modelos gratuitos do OpenRouter
+
+Crie uma [chave pessoal no OpenRouter](https://openrouter.ai/settings/keys). Feche o deejAi e, no PowerShell do Windows, execute o comando abaixo. Cole a chave só quando o terminal pedir e aperte Enter. Assim ela fica fora do histórico de comandos.
+
+```powershell
+$env:OPENROUTER_API_KEY = [System.Net.NetworkCredential]::new("", (Read-Host -AsSecureString)).Password
+```
+
+No Linux, use `read -rs OPENROUTER_API_KEY && export OPENROUTER_API_KEY` no Bash. Abra o executável pelo mesmo terminal. A configuração vale para essa sessão. Nunca cole a chave no chat nem a salve no projeto.
+
+Escolha **OpenRouter** no chat. O padrão `openrouter/free` seleciona um modelo gratuito com as ferramentas necessárias. Você pode escolher uma variante gratuita específica na lista. Se ela estiver indisponível, a ponte tenta a seleção gratuita automática. A disponibilidade e os limites variam. A conversa e os resultados de texto das ferramentas vão ao serviço e aos provedores do modelo. O áudio fica no computador.
 
 ## Compilar, testar e abrir no Windows
 

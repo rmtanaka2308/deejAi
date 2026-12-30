@@ -27,7 +27,7 @@ using Code = agent::ErrorCode;
 using Kind = agent::AgentKind;
 using chat::Preferences;
 
-constexpr auto claude = chat::Agent::Claude, codex = chat::Agent::Codex;
+constexpr auto claude = chat::Agent::Claude, codex = chat::Agent::Codex, openRouter = chat::Agent::OpenRouter;
 constexpr auto later = "2026-12-26T21:30:00Z";
 
 agent::Error errorOf(Code code)
@@ -106,23 +106,32 @@ TEST_CASE("The app opens with the choices of the last time and keeps each change
 
 // 2. Checking the agents
 
-TEST_CASE_METHOD(Talk, "Both agents are checked when a project opens and again when asked, always in the same order",
+TEST_CASE_METHOD(Talk, "All agents are checked when a project opens and again when asked, always in the same order",
                  "[chat_agents]")
 {
     CHECK(std::ranges::count(agent.asked, Kind::Claude) == 1);
     CHECK(std::ranges::count(agent.asked, Kind::Codex) == 1);
-    CHECK(client.state().agents == std::vector{chat::AgentStatus{claude, true}, chat::AgentStatus{codex, true}});
+    CHECK(std::ranges::count(agent.asked, Kind::OpenRouter) == 1);
+    const auto known = client.state().agents;
+    REQUIRE(known.size() == 3);
+    CHECK(known[0] == chat::AgentStatus{claude, true});
+    CHECK(known[1] == chat::AgentStatus{codex, true});
+    CHECK(known[2].agent == openRouter);
+    CHECK_FALSE(known[2].ready);
     CHECK_FALSE(client.state().blocked);
 
     client.checkAgents();
-    CHECK(client.state().agents == std::vector{chat::AgentStatus{claude}, chat::AgentStatus{codex}});
+    CHECK(client.state().agents ==
+          std::vector{chat::AgentStatus{claude}, chat::AgentStatus{codex}, chat::AgentStatus{openRouter}});
     CHECK(client.state().blocked);
-    REQUIRE(agent.questions.size() == 2);
+    REQUIRE(agent.questions.size() == 3);
     // The other one answers first.
     std::ranges::find(agent.questions, Kind::Codex, &Agent::Question::kind)->done(agent.codex);
-    CHECK(client.state().agents == std::vector{chat::AgentStatus{claude}, chat::AgentStatus{codex, true}});
+    CHECK(client.state().agents ==
+          std::vector{chat::AgentStatus{claude}, chat::AgentStatus{codex, true}, chat::AgentStatus{openRouter}});
     std::ranges::find(agent.questions, Kind::Claude, &Agent::Question::kind)->done(agent.claude);
-    CHECK(client.state().agents == std::vector{chat::AgentStatus{claude, true}, chat::AgentStatus{codex, true}});
+    CHECK(client.state().agents ==
+          std::vector{chat::AgentStatus{claude, true}, chat::AgentStatus{codex, true}, chat::AgentStatus{openRouter}});
     CHECK_FALSE(client.state().blocked);
 }
 
@@ -142,7 +151,7 @@ TEST_CASE_METHOD(Talk, "An agent that is not ready says why, blocks the requests
     client.checkAgents();
     agent.settle();
     const auto agents = client.state().agents;
-    REQUIRE(agents.size() == 2);
+    REQUIRE(agents.size() == 3);
     CHECK_FALSE(agents.front().ready);
     REQUIRE(agents.front().problem);
     if (saysWhy)
@@ -153,7 +162,7 @@ TEST_CASE_METHOD(Talk, "An agent that is not ready says why, blocks the requests
         CHECK_FALSE(agents.front().problem->text.empty());
         CHECK(agents.front().problem->actions == Actions{Action::CheckAgents});
     }
-    CHECK(agents.back() == chat::AgentStatus{codex, true});
+    CHECK(agents[1] == chat::AgentStatus{codex, true});
     CHECK(client.state().blocked);
     CHECK(client.send({chat::Words{"Ajusta a fila"}}));
     CHECK(client.state().turns.empty());
@@ -414,6 +423,7 @@ TEST_CASE_METHOD(Talk, "Another conversation drops what did not enter and forget
     reach(state);
     const auto before = bus.snapshot();
     const auto old = turn();
+    const auto known = client.state().agents;
     if (switches)
         REQUIRE_FALSE(client.chooseAgent(codex));
     else
@@ -434,7 +444,7 @@ TEST_CASE_METHOD(Talk, "Another conversation drops what did not enter and forget
     CHECK(client.state().turns.empty());
     CHECK(bus.snapshot() == before);
     CHECK(client.state().agent == (switches ? codex : claude));
-    CHECK(client.state().agents == std::vector{chat::AgentStatus{claude, true}, chat::AgentStatus{codex, true}});
+    CHECK(client.state().agents == known);
 
     ask("Outra coisa");
     CHECK(client.state().turns.size() == 1);
@@ -504,7 +514,7 @@ TEST_CASE_METHOD(Talk, "An agent that lost its account in the middle is not read
     begin(false);
     client.agentSaid(agent::Failed{errorOf(Code::NotLoggedIn)});
     const auto agents = client.state().agents;
-    REQUIRE(agents.size() == 2);
+    REQUIRE(agents.size() == 3);
     CHECK_FALSE(agents.front().ready);
     REQUIRE(agents.front().problem);
     CHECK(agents.front().problem->actions == Actions{Action::CheckAgents});
@@ -601,7 +611,7 @@ TEST_CASE("Default account keeps empty configDir so startup CLAUDE_CONFIG_DIR is
           "[chat_agents][accounts]")
 {
     Talk talk{Preferences{}};
-    REQUIRE(talk.client.state().accounts.size() == 2);
+    REQUIRE(talk.client.state().accounts.size() == 3);
     CHECK(talk.client.state().accounts[0].id == chat::kDefaultClaudeAccountId);
     CHECK(talk.client.state().accounts[0].folder.empty());
     CHECK(talk.client.state().accounts[0].isDefault);
@@ -642,9 +652,9 @@ TEST_CASE_METHOD(Talk, "Managing AI accounts validates rules and never deletes t
     // Valid add does not switch the active account automatically.
     REQUIRE_FALSE(scoped.addAccount(claude, "Trabalho", "#3B82F6", workFolder));
     const auto afterAdd = scoped.state();
-    REQUIRE(afterAdd.accounts.size() == 3);
-    const auto workId = afterAdd.accounts[2].id;
-    CHECK(afterAdd.accounts[2].color == "#3b82f6");
+    REQUIRE(afterAdd.accounts.size() == 4);
+    const auto workId = afterAdd.accounts[3].id;
+    CHECK(afterAdd.accounts[3].color == "#3b82f6");
     CHECK(afterAdd.activeAccountId == chat::kDefaultClaudeAccountId);
 
     // Normalized duplicate folder for the same program is refused; same folder for the other program is allowed.

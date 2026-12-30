@@ -476,6 +476,53 @@ TEST_CASE("Each agent says its models, and one that does not has none", "[bridge
     CHECK(app.behaved());
 }
 
+TEST_CASE("OpenRouter goes to the bridge by its name, and its key only by the environment", "[bridge][link][api]")
+{
+    juce::ScopedJuceInitialiser_GUI gui;
+    struct Key
+    {
+        const juce::String before = juce::SystemStats::getEnvironmentVariable("OPENROUTER_API_KEY", {});
+        Key()
+        {
+            setEnvironment("OPENROUTER_API_KEY", "fake-openrouter-key");
+        }
+        ~Key()
+        {
+            setEnvironment("OPENROUTER_API_KEY", before);
+        }
+    } key;
+    App app{R"({"models":[[{"reply":{"models":[
+        {"id":"deepseek/deepseek-chat-v3.1:free","name":"DeepSeek V3.1","efforts":[],"isDefault":false,"isOld":false}]}}]]})"};
+    const auto &status = app.status(AgentKind::OpenRouter);
+    const auto &models = app.models(AgentKind::OpenRouter);
+    const auto &start = app.start(AgentKind::OpenRouter);
+    REQUIRE(app.allAnswered());
+    CHECK(status.status == AgentStatus{AgentKind::OpenRouter, true, true, {}});
+    CHECK(models.models == std::vector{Model{"deepseek/deepseek-chat-v3.1:free", "DeepSeek V3.1"}});
+    REQUIRE(start.worked());
+    app.prompt({}, {"deepseek/deepseek-chat-v3.1:free", {}});
+    REQUIRE(app.allAnswered());
+
+    int named = 0;
+    for (const auto &entry : app.log())
+    {
+        const auto op = entry["op"].toString();
+        if (op == "opened")
+            CHECK(static_cast<bool>(entry["hasOpenRouterKey"]));
+        if (op == "status" || op == "models" || op == "start")
+        {
+            ++named;
+            CHECK(entry["agent"].toString() == "openrouter");
+            CHECK_FALSE(entry.hasProperty("options"));
+        }
+        if (op == "prompt")
+            CHECK(entry["model"].toString() == "deepseek/deepseek-chat-v3.1:free");
+        CHECK_FALSE(juce::JSON::toString(entry).contains("fake-openrouter-key"));
+    }
+    CHECK(named == 3);
+    CHECK(app.behaved());
+}
+
 TEST_CASE("Each text takes its own model and effort to the agent", "[bridge][link][api]")
 {
     juce::ScopedJuceInitialiser_GUI gui;

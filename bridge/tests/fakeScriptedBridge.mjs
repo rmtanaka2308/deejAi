@@ -68,7 +68,8 @@ const server = createServer(socket => {
   })
 })
 server.listen(0, '127.0.0.1', () => {
-  note({ op: 'opened' })
+  // Only whether it came, so that not even a fake key is written.
+  note({ op: 'opened', hasOpenRouterKey: process.env.OPENROUTER_API_KEY === 'fake-openrouter-key' })
   const line = JSON.stringify({ ready: true, pid: process.pid, port: server.address().port, token: 'fake' })
   setTimeout(() => process.stdout.write(`${line}\n`), readyAfterMs)
 })

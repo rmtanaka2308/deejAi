@@ -234,7 +234,7 @@ TEST_CASE("The page has a chat while a project is open", "[chat_host]")
     CHECK(desk.services.chat == nullptr);
 
     desk.open();
-    CHECK(desk.agent->asked.size() == 2);
+    CHECK(desk.agent->asked.size() == 3);
     desk.agent->settle();
     const auto chat = desk.chat();
     CHECK(chat["agent"].str() == "claude");

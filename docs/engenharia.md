@@ -24,7 +24,7 @@ Um app de DJ com IA para iniciantes. Você joga as suas músicas e ele mixa na b
 2. Mudar a mixagem por texto em qualquer modo, com desfazer igual ao da edição manual.
 3. Deixar um iniciante mixar ao vivo sem errar feio.
 4. Estúdio para montar, cortar e fazer mashup. Tudo continua usável à mão, sem IA.
-5. IA usando a assinatura que o usuário já tem (Claude Code ou Codex), sem chave de API.
+5. IA usando a assinatura que o usuário já tem (Claude Code ou Codex), sem chave de API. O OpenRouter é a única exceção, opcional e limitada a modelos gratuitos com ferramentas.
 6. Sala com amigos: votos, gosto em comum e memória do que funcionou.
 
 **Fora de escopo**
@@ -51,7 +51,7 @@ Este arquivo, no repositório, é a versão oficial do documento; toda mudança 
 | Repositório | Público, com licença AGPLv3. |
 | Processo | Claude planeja, orquestra, revisa e integra com testes e revisão aprovados. Codex e Claude escrevem o C++ central, Antigravity escreve React, TypeScript, CI e o C++ fora da thread de áudio, Codex 6.3 cuida do design. A carga é dividida entre os três. O dono do projeto decide produto, visual, arquitetura, dependências e fim de fase. |
 | Estúdio | Multitrack, mixer, efeitos e automação, para montar sets, cortar e fazer mashup. Edição manual e pela IA no mesmo projeto. Instrumentos, piano roll e plugins ficam para o fim. |
-| Conta da IA | Sem chave de API. O app roda o Claude Code ou o Codex já instalados e logados na assinatura do usuário, como faz o T3 Code. |
+| Conta da IA | Claude Code e Codex usam a assinatura já conectada no computador. Para o OpenRouter, o dono do projeto autorizou em 29/12/2026 uma chave pessoal no ambiente, apenas para modelos gratuitos. |
 | Como a IA edita | O estúdio expõe suas funções (cortar, mover, efeitos, volume e o resto) como ferramentas via MCP. |
 | Emendar trechos | Detecta BPM, batidas, tom e blocos de 8, 16 ou 32 batidas. Ajusta o tempo sem mudar o tom e avisa se os tons combinam. Uso por arrastar ou por pedido em texto. |
 | Entrada de arquivos | Qualquer áudio ou vídeo que o FFmpeg abra. |
@@ -79,7 +79,7 @@ Cada requisito tem um código (RF-xx) para que agentes de código e tarefas poss
 | RF-08 | Exportar o projeto ou uma região para WAV, FLAC e MP3. | 3A |
 | RF-09 | Chat com a IA nos três modos, mostrando o que ela vai fazer e o que fez. Entra na Sala (1B), no Ao vivo (2) e no Estúdio (3A). | 1B, 2 e 3A |
 | RF-10 | Toda ação que a pessoa faz em um modo está disponível como ferramenta MCP, com os mesmos parâmetros e validações. Cada fase entrega as ferramentas do que ela cria. | 1B em diante |
-| RF-11 | Escolher o agente (Claude Code ou Codex), ver se está instalado e logado, e mostrar como logar quando não estiver. | 1B |
+| RF-11 | Escolher Claude Code, Codex ou OpenRouter. Verificar a instalação e o login dos programas locais ou a chave pessoal do OpenRouter, e orientar a configuração quando necessário. | 1B |
 | RF-12 | Modo de aprovação: a IA propõe as mudanças, o usuário aceita ou rejeita; ou aplica direto. As mudanças da IA ficam agrupadas em um passo de desfazer por pedido. | 1B |
 | RF-13 | Automação de parâmetros (volume, pan, qualquer parâmetro de efeito). Fase 1: volume e EQ no motor. Nas transições, o volume usa os fades dos clipes, e a curva fica para o EQ e para a Subida ([ADR 0009](adr/0009-transicao-entre-musicas.md)). Fase 3A: curvas editáveis na linha do tempo. | 1 e 3A |
 | RF-14 | Piano roll e instrumentos MIDI simples (sampler e sintetizador básico). | 5 |
@@ -151,7 +151,7 @@ O app tem um dono único do estado: o Modelo do projeto. Interface, IA e modo sa
 | Barramento de comandos | C++ | Recebe comandos tipados, valida, aplica no modelo, registra no desfazer | JUCE UndoManager (sugestão), configurado para não descartar passos: por padrão ele apaga os mais antigos, o que violaria o RF-07 |
 | Interface | C++ ou React | Linha do tempo, mixer, navegador de arquivos, painel de chat | React dentro do WebView do JUCE (decidido em 19/12/2026) |
 | Servidor MCP | C++ | Expõe o barramento de comandos como ferramentas MCP para o agente | Servidor HTTP local em 127.0.0.1 com token (sugestão) |
-| Ponte de agentes | TypeScript (Node) | Inicia e conversa com Claude Code ou Codex, repassa eventos ao chat | Binário oficial `claude` em stream-json para o Claude Code (sugestão; ver decisão 6); codex app-server (JSON-RPC por stdio) para o Codex. Mesmo modelo do T3 Code |
+| Ponte de agentes | TypeScript (Node) | Conecta o agente e repassa eventos ao chat | Claude Code por stream-json, Codex por JSON-RPC e OpenRouter por HTTPS com modelos gratuitos |
 | Importador de mídia | C++ | Abre qualquer áudio ou vídeo e converte para PCM interno | FFmpeg (libavformat, libavcodec, libswresample) |
 | Analisador | C++ | BPM, batidas, downbeats, tom, blocos, seções | Beat This! e libkeyfinder ([ADR 0008](adr/0008-analise-beat-this-e-libkeyfinder.md)) |
 | Separador de stems | Python ou ONNX | Voz, bateria, baixo, outros | Demucs (decidido pelo dono do projeto em 21/12/2026), rodando como processo separado |
@@ -229,14 +229,15 @@ O exemplo abaixo mostra um projeto completo, com campos que ainda não existem, 
 }
 ```
 
-## Integração com a IA: Claude Code e Codex via MCP
+## Integração com a IA via MCP
 
-O app não fala com nenhuma API de modelo. Ele inicia o Claude Code ou o Codex já instalados no PC, logados pelo próprio usuário, e entrega a eles as ferramentas do estúdio, que ficam em um servidor MCP local. É o mesmo modelo do [T3 Code](https://flaviocopes.com/t3-code): um servidor local inicia a ferramenta de cada fornecedor e traduz o protocolo dela para uma interface única.
+O app inicia o Claude Code ou o Codex já instalado no PC, com a conta conectada pelo próprio usuário. Para o OpenRouter, a ponte faz as requisições HTTPS diretamente. Os três usam o servidor MCP local do estúdio e seguem as mesmas regras de edição e desfazer.
 
 **Como cada agente é iniciado**
 
 | Agente | Como a ponte conversa | Login | Como recebe as ferramentas |
 | --- | --- | --- | --- |
+| OpenRouter | API de chat por HTTPS, somente com modelos gratuitos | Chave pessoal em `OPENROUTER_API_KEY` no ambiente da ponte | A ponte anuncia só as ferramentas locais, valida os nomes e executa as chamadas pelo MCP. Envia ao modelo os resultados de texto. Veja o [ADR 0018](adr/0018-openrouter.md). |
 | Claude Code | Binário `claude` oficial, sem modificação, em modo stream-json; ou Claude Agent SDK em TypeScript, que é o que o T3 Code usa | `claude auth login`, feito pelo usuário no fluxo da Anthropic | Arquivo de configuração MCP passado na inicialização, apontando para o servidor local do estúdio. O token não vai no arquivo: o processo do agente o recebe por variável de ambiente |
 | Codex | `codex app-server`: JSON-RPC 2.0 por stdio, uma mensagem JSON por linha ([documentação](https://learn.chatgpt.com/docs/app-server)) | `codex login` ou “Sign in with ChatGPT” | A ponte lê a lista no servidor MCP do estúdio e a entrega em `thread/start` (`dynamicTools`). O Codex pede cada uso à ponte (`item/tool/call`), que chama o servidor. Ele não recebe o endereço nem o token do estúdio |
 
@@ -285,7 +286,7 @@ A IA não ouve o áudio. Para ela mixar, `get_mix_report` devolve números: loud
 
 **Segurança do agente**
 
-- O agente roda sem as ferramentas nativas de arquivo e terminal, só com as do app. É o que garante a RNF-06, e a F1-23 testa isso na CI nos dois agentes.
+- O agente usa apenas as ferramentas do app (RNF-06). A F1-23 testa o isolamento dos dois programas locais. A ponte do OpenRouter recusa chamadas fora da lista anunciada pelo servidor MCP.
 - O servidor MCP escuta só em 127.0.0.1, com um token gerado a cada sessão.
 - O Node e a ponte vão na pasta do app, em `node/` e `bridge/`, e o app só usa esses. Quem instala não precisa ter o Node. A versão é fixa e conferida por hash na compilação, e a ponte vai em TypeScript, que o Node roda direto.
 - Quando o app para a ponte, quando ela cai e quando o app cai, o agente e o que ele iniciou terminam junto. No Windows quem garante é o sistema (Job Object). No Linux é o grupo de processos da ponte, com dois limites: o app e a ponte caírem no mesmo instante, e um processo que mude de grupo por conta própria.
@@ -737,7 +738,7 @@ library/       músicas, fase 1; votos guardados, fase 2; Spotify e MusicBrainz,
 mix/           ordem da fila e transições automáticas, fase 1
 live/          decks ao vivo, fase 2
 mcp/           servidor MCP local (C++), fase 1B
-bridge/        ponte de agentes (TypeScript: Claude Code e Codex), fase 1B
+bridge/        ponte de agentes (TypeScript: Claude Code, Codex e OpenRouter), fase 1B
 room/          sala com ouvintes, fases 1C e 4
 ```
 

@@ -139,7 +139,7 @@ start "TypeScript da interface" npm --prefix ui exec tsc -- --noEmit -p ui
 start "TypeScript da ponte" npm --prefix ui exec tsc -- --noEmit -p bridge
 collect
 # Alone, because its tests have time limits and the checks above would take the processor from them.
-start "Ponte de agentes (aceite)" node --test bridge/tests/acceptance.test.ts bridge/tests/errors.test.ts bridge/tests/models.test.ts
+start "Ponte de agentes (aceite)" node --test bridge/tests/acceptance.test.ts bridge/tests/errors.test.ts bridge/tests/models.test.ts bridge/tests/openRouter.test.ts
 collect
 if [ "${#failed[@]}" -gt 0 ]; then
   printf '\n== Resultado ==\n'
