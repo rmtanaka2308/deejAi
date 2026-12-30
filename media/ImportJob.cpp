@@ -1,7 +1,10 @@
+#include "CoverArt.h"
 #include "ImportJob.h"
 #include "MediaImporter.h"
 #include "MediaInternal.h"
 #include "PlatformFile.h"
+
+#include <fstream>
 
 namespace deejai::media
 {
@@ -74,6 +77,18 @@ JobOutcome runImport(JobContext &context, const std::filesystem::path &source, c
         if (ec)
             return writeError();
         return JobCancelled{};
+    }
+    // Preserve embedded cover art in cache/covers/<id>.cover so it remains available after decoding to WAV (#269).
+    if (const auto cover = readCoverArt(source))
+    {
+        const auto coverDir = detail::toNativeLongPath(project / "cache" / "covers");
+        std::error_code ignored;
+        std::filesystem::create_directories(coverDir, ignored);
+        if (std::ofstream out(detail::toNativeLongPath(project / "cache" / "covers" / (id + ".cover")),
+                              std::ios::binary);
+            out)
+            out.write(reinterpret_cast<const char *>(cover->bytes.data()),
+                      static_cast<std::streamsize>(cover->bytes.size()));
     }
     const auto &info = *decoded.info;
     ImportMediaCommand command{id,         relative,   "sha256:" + info.sourceSha256, info.durationSamples,

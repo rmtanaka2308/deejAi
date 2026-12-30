@@ -13,6 +13,7 @@ add_library(deejai_media STATIC
     CacheFiles.cpp
     ChildProgram.cpp
     ChordAnalysis.cpp
+    CoverArt.cpp
     FlacWriter.cpp
     KeyEnergyAnalysis.cpp
     LogMel.cpp

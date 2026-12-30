@@ -15,8 +15,8 @@ it('has only the buttons that work, in the order of the approved design', () => 
   const queue = ['Mashup', 'Adicionar músicas', 'Adicionar pasta',
     ...['Brisa', 'Lume', 'Pulso'].flatMap(song => [playNow(song), 'Remover ' + song])]
   expect(names(calm))
-    .toEqual(['Projeto', 'Novo projeto', 'Salvar como…', 'Abrir projeto', 'Salvar', 'Desfazer', 'Refazer', ...player, ...queue])
-  expect(names({ ...calm, project: undefined })).toEqual(['Desfazer', 'Refazer', ...player, ...queue])
+    .toEqual(['Projeto', 'Novo projeto', 'Salvar como…', 'Abrir projeto', 'Salvar', 'Letras', 'Desfazer', 'Refazer', ...player, ...queue])
+  expect(names({ ...calm, project: undefined })).toEqual(['Letras', 'Desfazer', 'Refazer', ...player, ...queue])
 })
 
 it('says in the name of Salvar that something is not saved', () => {

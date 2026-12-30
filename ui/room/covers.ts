@@ -1,0 +1,217 @@
+// Cover art loader (embedded file art via /cover/<id>, with Cover Art Archive fallback)
+// and OKLCH hue extractor for song colors and visualizer bars (#269).
+
+export type CoverInfo = {
+  /** Image URL to display (either `/cover/<id>` or Cover Art Archive URL). */
+  url?: string
+  /** One or two dominant OKLCH hues (degrees 0-360), already avoiding green/red status hues. */
+  hues: number[]
+}
+
+const cacheKey = 'deejai.covers.v1'
+const hitTtlMs = 30 * 24 * 60 * 60 * 1000
+const missTtlMs = 7 * 24 * 60 * 60 * 1000
+
+type CachedRemote = { url?: string, at: number }
+
+// Avoid green (--success ~170) and red (--danger ~11) by at least ~40 deg, matching songColors.ts.
+const arcs: [number, number][] = [[56, 125], [215, 326]]
+
+/** Clamp an arbitrary hue (0-360) into the nearest allowed arc so status green/red are never confused with song colors. */
+export function safeHue(hue: number): number {
+  const h = ((hue % 360) + 360) % 360
+  for (const [from, to] of arcs) if (h >= from && h <= to) return Math.round(h)
+  let best = arcs[0][0], bestDist = 360
+  for (const edge of arcs.flat()) {
+    const d = Math.min(Math.abs(h - edge), 360 - Math.abs(h - edge))
+    if (d < bestDist) { bestDist = d; best = edge }
+  }
+  return best
+}
+
+/** Circular distance in degrees between two hues. */
+export function hueDistance(a: number, b: number): number {
+  const d = Math.abs((((a - b) % 360) + 360) % 360)
+  return Math.min(d, 360 - d)
+}
+
+/** Convert sRGB (0..255) to OKLCH { l, c, h }. */
+export function rgbToOklch(r255: number, g255: number, b255: number): { l: number, c: number, h: number } {
+  const lin = (v: number) => {
+    const s = v / 255
+    return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4
+  }
+  const r = lin(r255), g = lin(g255), b = lin(b255)
+  const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b)
+  const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b)
+  const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b)
+  const L = 0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s
+  const A = 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s
+  const B = 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s
+  const c = Math.hypot(A, B)
+  const h = ((Math.atan2(B, A) * 180) / Math.PI + 360) % 360
+  return { l: L, c, h }
+}
+
+/**
+ * Extracts 0, 1 or 2 dominant safe OKLCH hues from raw RGBA pixel data.
+ * Grayscale / very dark / very washed-out covers return [] so the caller falls back to drawn colors.
+ */
+export function extractHuesFromRgba(data: Uint8ClampedArray): number[] {
+  // 36 bins of 10 degrees each, weighted by chroma so vivid tones win over muddy backgrounds.
+  const bins = new Float64Array(36)
+  let totalWeight = 0
+  for (let i = 0; i + 3 < data.length; i += 4) {
+    if (data[i + 3] < 128) continue
+    const { l, c, h } = rgbToOklch(data[i], data[i + 1], data[i + 2])
+    if (c < 0.045 || l < 0.12 || l > 0.94) continue
+    const bin = Math.floor(h / 10) % 36
+    const w = c * (1 - Math.abs(l - 0.55))
+    bins[bin] += w
+    totalWeight += w
+  }
+  if (totalWeight < 0.5) return []
+  const ranked = [...bins].map((w, i) => ({ w, hue: i * 10 + 5 })).sort((a, b) => b.w - a.w)
+  const first = safeHue(ranked[0].hue)
+  const secondCandidate = ranked.find(item => item.w >= ranked[0].w * 0.35 && hueDistance(safeHue(item.hue), first) >= 45)
+  return secondCandidate ? [first, safeHue(secondCandidate.hue)] : [first]
+}
+
+function readRemoteCache(): Record<string, CachedRemote> {
+  try {
+    const raw = localStorage.getItem(cacheKey)
+    if (!raw) return {}
+    const parsed: unknown = JSON.parse(raw)
+    return parsed && typeof parsed === 'object' ? parsed as Record<string, CachedRemote> : {}
+  } catch { return {} }
+}
+
+function writeRemoteCache(cache: Record<string, CachedRemote>) {
+  try { localStorage.setItem(cacheKey, JSON.stringify(cache)) } catch { /* ignore quota */ }
+}
+
+function cleanQuery(text: string): string {
+  return text
+    .replace(/\([^)]*(?:remaster|live|official|lyrics|audio|video|edit|version|feat\.?|ft\.?)[^)]*\)/gi, ' ')
+    .replace(/\[[^\]]*\]/g, ' ')
+    .replace(/\b(?:feat\.?|ft\.?)\s+.*/i, ' ')
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+let lastRemoteAt = 0
+async function rateLimitedFetch(url: string, init?: RequestInit): Promise<Response> {
+  const wait = Math.max(0, 1100 - (Date.now() - lastRemoteAt))
+  if (wait > 0) await new Promise(r => setTimeout(r, wait))
+  lastRemoteAt = Date.now()
+  return fetch(url, init)
+}
+
+async function fetchCoverArtArchive(name: string, artist?: string): Promise<string | undefined> {
+  const title = cleanQuery(name)
+  if (!title) return undefined
+  const art = artist ? cleanQuery(artist) : ''
+  const key = `${title.toLowerCase()}|${art.toLowerCase()}`
+  const cache = readRemoteCache()
+  const hit = cache[key]
+  if (hit) {
+    const ttl = hit.url ? hitTtlMs : missTtlMs
+    if (Date.now() - hit.at < ttl) return hit.url
+  }
+  try {
+    const q = art ? `recording:"${title}" AND artist:"${art}"` : `recording:"${title}"`
+    const res = await rateLimitedFetch(
+      `https://musicbrainz.org/ws/2/recording/?query=${encodeURIComponent(q)}&fmt=json&limit=3`,
+      { headers: { Accept: 'application/json' } },
+    )
+    if (!res.ok) return undefined
+    const json = await res.json() as { recordings?: { releases?: { id?: string }[] }[] }
+    const releaseIds = (json.recordings ?? []).flatMap(r => (r.releases ?? []).map(rel => rel.id).filter((id): id is string => !!id))
+    for (const releaseId of releaseIds.slice(0, 3)) {
+      const caaUrl = `https://coverartarchive.org/release/${encodeURIComponent(releaseId)}/front-250`
+      const check = await fetch(caaUrl, { method: 'HEAD' })
+      if (check.ok) {
+        cache[key] = { url: check.url || caaUrl, at: Date.now() }
+        writeRemoteCache(cache)
+        return cache[key].url
+      }
+    }
+    cache[key] = { at: Date.now() }
+    writeRemoteCache(cache)
+    return undefined
+  } catch {
+    return undefined
+  }
+}
+
+function loadImageHues(url: string): Promise<number[]> {
+  return new Promise(resolve => {
+    if (typeof Image === 'undefined' || typeof document === 'undefined') return resolve([])
+    const img = new Image()
+    img.crossOrigin = 'anonymous'
+    img.onload = () => {
+      try {
+        const size = 24
+        const canvas = document.createElement('canvas')
+        canvas.width = size
+        canvas.height = size
+        const ctx = canvas.getContext('2d', { willReadFrequently: true })
+        if (!ctx) return resolve([])
+        ctx.drawImage(img, 0, 0, size, size)
+        const pixels = ctx.getImageData(0, 0, size, size).data
+        resolve(extractHuesFromRgba(pixels))
+      } catch {
+        resolve([])
+      }
+    }
+    img.onerror = () => resolve([])
+    img.src = url
+  })
+}
+
+const store = new Map<string, CoverInfo>()
+const inflight = new Set<string>()
+const listeners = new Set<() => void>()
+let version = 0
+
+function emit() {
+  ++version
+  for (const fn of listeners) fn()
+}
+
+export function subscribeCovers(fn: () => void) {
+  listeners.add(fn)
+  return () => { listeners.delete(fn) }
+}
+
+export function coverSnapshot() { return version }
+
+export function getCover(songId: string): CoverInfo | undefined {
+  return store.get(songId)
+}
+
+/** Lazily loads embedded cover (`/cover/<id>`) or Cover Art Archive fallback and extracts OKLCH hues. */
+export function ensureCover(song: { id: string, name: string, artist?: string }) {
+  if (store.has(song.id) || inflight.has(song.id)) return
+  if (typeof fetch === 'undefined' || typeof window === 'undefined') return
+  // In jsdom/test environments without a real HTTP origin, skip network calls.
+  if (!window.location?.origin || window.location.origin === 'null') return
+  inflight.add(song.id)
+  void (async () => {
+    try {
+      const localUrl = `/cover/${encodeURIComponent(song.id)}`
+      let url: string | undefined
+      try {
+        const res = await fetch(localUrl)
+        if (res.ok && res.headers.get('content-type')?.startsWith('image/')) url = localUrl
+      } catch { /* no embedded cover or offline */ }
+      if (!url) url = await fetchCoverArtArchive(song.name, song.artist)
+      const hues = url ? await loadImageHues(url) : []
+      store.set(song.id, { url, hues })
+      emit()
+    } finally {
+      inflight.delete(song.id)
+    }
+  })()
+}

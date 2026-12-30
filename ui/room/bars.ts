@@ -1,6 +1,6 @@
 /** How strong a song is in each bar now, from its lowest sounds to its highest, in dB above silence. */
 export type Levels = Float32Array
-type Sound = { id: string, color: string }
+type Sound = { id: string, color: string, color2?: string }
 export type Scene = {
   playing: boolean, song: Sound
   /** The song that comes in, during a change, and how much of the change has passed, from 0 to 1. */
@@ -108,21 +108,28 @@ export function createBars(canvas: HTMLCanvasElement) {
       voice.lift = still ? Number(voice.leaving) : clamp(voice.lift + (voice.leaving ? dt : -dt) / move)
       const growth = towards(voice.space, voice.share, dt, smooth) - voice.space
       voice.space = still ? voice.share : voice.space + Math.sign(growth) * Math.min(Math.abs(growth), dt / move)
-      const { sound: { id, color }, size, mark, share } = voice, hanging = gently(voice.lift)
+      const { sound: { id, color, color2 }, size, mark, share } = voice, hanging = gently(voice.lift)
       const levels = scene!.playing && share && !still ? scene!.levels(id) : undefined
       const moves = follow(voice, count, dt, levels), stays = moves || share > 0 || (voice.leaving && voice.lift < 1)
       moving ||= moves
       // The song that comes in takes the floor as the other one leaves it.
       const free = leaving && voice !== leaving ? gently(leaving.lift) : 1, room = tallest * roomy(voice.space) * free
       // The strength only depends on the place, so a bar never changes at once.
-      const fade = (high: number, low: number) => {
+      const fade = (tone: string, high: number, low: number) => {
         const colors = pen.createLinearGradient(0, 0, 0, height)
-        colors.addColorStop(wordsEnd, paint(color, high))
-        colors.addColorStop(1, paint(color, low))
+        colors.addColorStop(wordsEnd, paint(tone, high))
+        colors.addColorStop(1, paint(tone, low))
         return colors
       }
       const tops = size.map(size => (height - size * room) * (1 - hanging))
-      fill(size.map((size, i) => [i * step + gap / 2, tops[i], step - gap, size * room]), fade(strength.words, strength.floor))
+      const barBoxes = size.map((size, i) => [i * step + gap / 2, tops[i], step - gap, size * room])
+      if (color2) {
+        const half = Math.ceil(count / 2)
+        fill(barBoxes.slice(0, half), fade(color, strength.words, strength.floor))
+        fill(barBoxes.slice(half), fade(color2, strength.words, strength.floor))
+      } else {
+        fill(barBoxes, fade(color, strength.words, strength.floor))
+      }
       // Under the ceiling the marks would cross the words. On the floor they would look like a dashed border, so there
       // they fade away.
       if (still || hanging === 1) return stays
@@ -130,7 +137,7 @@ export function createBars(canvas: HTMLCanvasElement) {
         ? [[i * step + gap / 2, tops[i] - (mark - size[i]) * room - 2 * thin, step - gap, thin]] : [])
       const crosses = ([x, y, w, h]: number[]) =>
         words.some(({ left, right, top, bottom }) => x < right && x + w > left && y < bottom && y + h > top)
-      fill(marks.filter(mark => !crosses(mark)), fade(strength.mark * free * (1 - hanging), 0))
+      fill(marks.filter(mark => !crosses(mark)), fade(color, strength.mark * free * (1 - hanging), 0))
       fill(marks.filter(crosses), paint(color, strength.words * free * (1 - hanging)))
       return stays
     })
@@ -165,8 +172,9 @@ export function createBars(canvas: HTMLCanvasElement) {
   return {
     show(now: Scene) {
       // A canvas does not know the variables of the page.
-      const known = ({ id, color }: Sound) =>
-        ({ id, color: color.replace(/var\((.+?)\)/g, (_, name) => css.getPropertyValue(name)) })
+      const resolveVar = (c: string) => c.replace(/var\((.+?)\)/g, (_, name) => css.getPropertyValue(name))
+      const known = ({ id, color, color2 }: Sound) =>
+        ({ id, color: resolveVar(color), ...color2 ? { color2: resolveVar(color2) } : {} })
       still = parseFloat(css.getPropertyValue('--motion-fast')) === 0
       const songs = [now.song, now.next].filter(sound => !!sound).map(known), sharing = songs.length > 1
       const before = [scene?.next, scene?.song].filter(sound => !!sound)

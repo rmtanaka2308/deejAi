@@ -1,15 +1,16 @@
 import { Layers, Pause, Play, Shuffle, SkipBack, SkipForward } from 'lucide-react'
-import { use, useEffect, useId, useLayoutEffect, useRef } from 'react'
+import { use, useEffect, useId, useLayoutEffect, useRef, useSyncExternalStore } from 'react'
 import { Action } from './Action'
 import { createBars, type Scene } from './bars'
 import { BridgeLink, type BridgeEntry } from './BridgeLink'
 import { ChangeButton } from './ChangeButton'
+import { coverSnapshot, ensureCover, getCover, subscribeCovers } from './covers'
 import { IconButton } from './IconButton'
 import { MashupNow } from './Mashup'
 import { nextSongOf, seekWaits, visibleQueue } from './rules'
 import { clock, longTransition, mashupOf, mashupStep, seconds, shortTransition } from './texts'
 import type { MashupWork, Playback, RoomAction, RoomState } from './state'
-import { songColors } from './songColors'
+import { songColorPairs } from './songColors'
 import { Volume } from './Volume'
 import { useSeek } from './useSeek'
 import type { SongPress } from './useSongChange'
@@ -31,7 +32,7 @@ function Preparing({ playback, queue }: Pick<RoomState, 'playback' | 'queue'>) {
 }
 
 /** What is playing. The screen shows little, and what it only hints at is written for who hears it. */
-function Now({ playback, color }: { playback: Playback, color: ReturnType<typeof songColors> }) {
+function Now({ playback, color, coverUrl }: { playback: Playback, color: (song: { id: string }) => string, coverUrl?: string }) {
   const { song, mix, bridge } = playback
   if (bridge && !mix) {
     const stateWord = { playing: 'tocando', paused: 'em pausa', stopped: 'pronto' }[playback.state]
@@ -44,13 +45,19 @@ function Now({ playback, color }: { playback: Playback, color: ReturnType<typeof
   }
   const artists = [song.artist, mix?.to.artist].filter(Boolean).join(' → ')
   const speed = !mix && song.bpm ? Math.round(song.bpm) + ' BPM' : ''
+  const title = <>
+    <h2 className="display name">{mix ? <><span style={{ color: color(song) }}>{song.name}</span> <small>→</small>{' '}
+      <span style={{ color: color(mix.to) }}>{mix.to.name}</span></> : song.name}</h2>
+    <span className="soft name">{[artists, speed].filter(Boolean).join(' · ')}</span>
+  </>
   return <>
     <p className="spoken">{status(playback)}</p>
     {bridge && mix && <span className="bridge-now"><Layers aria-hidden="true" />
       Mashup · {playback.state === 'paused' ? 'em pausa' : 'trocando'}</span>}
-    <h2 className="display name">{mix ? <><span style={{ color: color(song) }}>{song.name}</span> <small>→</small>{' '}
-      <span style={{ color: color(mix.to) }}>{mix.to.name}</span></> : song.name}</h2>
-    <span className="soft name">{[artists, speed].filter(Boolean).join(' · ')}</span>
+    {coverUrl ? <div className="now-with-cover">
+      <img className="song-cover" src={coverUrl} alt="" aria-hidden="true" />
+      <div className="now-text">{title}</div>
+    </div> : title}
     {mix && <p className="spoken">{longTransition(mix.transition)}</p>}
   </>
 }
@@ -104,6 +111,7 @@ export function Player({ playback, queue, blocked, output, shuffle, editorSongId
   coming: boolean
   change: (press: SongPress) => void
 }) {
+  useSyncExternalStore(subscribeCovers, coverSnapshot, coverSnapshot)
   const started = playback && (playback.state !== 'stopped' || queue.every(s => s.ready)) ? playback : undefined
   const mix = started?.mix
   const bridge = queue[0]?.bridge ? queue[0] as BridgeEntry : undefined
@@ -112,15 +120,25 @@ export function Player({ playback, queue, blocked, output, shuffle, editorSongId
   const waits = seekWaits({ playback: started, queue }) ? 'Espere a troca terminar para avançar ou voltar.' : undefined
   const { point, end, bar } = useSeek(started, !!waits, act)
   const [help, whyPlay] = [useId(), useId()]
-  const color = songColors([playback?.song, playback?.mix?.to, ...queue].filter(song => !!song))
+  const activeSongs = [playback?.song, playback?.mix?.to, ...queue].filter(song => !!song)
+  useEffect(() => {
+    if (playback?.song && !playback.bridge) ensureCover(playback.song)
+    if (playback?.mix?.to) ensureCover(playback.mix.to)
+    if (next && !next.bridge) ensureCover(next)
+  }, [playback?.song?.id, playback?.mix?.to?.id, next?.id, playback?.bridge, next?.bridge])
+  const colors = songColorPairs(activeSongs)
+  const color = (song: { id: string }) => colors(song).color
+  const coverUrl = started && !started.bridge
+    ? getCover(mix && mix.elapsed >= mix.total / 2 ? mix.to.id : started.song.id)?.url
+    : undefined
   const [verb, action] = playback?.state === 'playing' ? ['Pausar', 'pause'] as const : ['Tocar', 'play'] as const
   const cannotPlay = action === 'play' ? blocked.play : undefined
-  const sound = ({ id }: { id: string }) => ({ id, color: color({ id }) })
+  const sound = ({ id }: { id: string }) => ({ id, ...colors({ id }) })
   return <section className="panel player" aria-label="Reprodução">
     {started && levels && <Bars levels={levels} playing={started.state === 'playing'}
       song={sound(started.song)} next={mix && sound(mix.to)} part={end ? Math.min(1, point / end) : 0} />}
     <div className="now">
-      {started ? <Now playback={started} color={color} /> : <Preparing playback={playback} queue={queue} />}
+      {started ? <Now playback={started} color={color} coverUrl={coverUrl} /> : <Preparing playback={playback} queue={queue} />}
       {cannotPlay && <small className="below" id={whyPlay}>{cannotPlay}</small>}
     </div>
     {/* The big one stays in the middle, also when it is alone. */}
