@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent, type RefObject } from 'react'
-import { firstFree, isRefusal, visibleQueue } from './rules'
+import { firstFree, isRefusal, splitsBridge, visibleQueue } from './rules'
 import type { Notice, PlayedSong, QueuedSong, RoomAction } from './state'
 import { useDrag } from './useDrag'
 
@@ -49,10 +49,12 @@ export function useRequeue(list: RefObject<HTMLElement | null>, sala: Sala) {
     open({ id }, place, late) {
       const { queue, spot } = latest.current
       const visible = visibleQueue(queue)
-      const can = place !== undefined && place >= firstFree(queue, id)
+      const splits = place !== undefined && place !== end && splitsBridge(queue, place)
+      const can = place !== undefined && place >= firstFree(queue, id) && !splits
       const next = !can ? undefined : { songId: id, place: visible.length ? place : end }
       if (next?.place !== spot?.place) change(next)
-      return can || (late || place !== undefined ? 'Aqui a música já está tocando ou vai começar. Solte mais abaixo.'
+      return can || (splits ? 'Não dá para colocar uma música no meio de um mashup.'
+        : late || place !== undefined ? 'Aqui a música já está tocando ou vai começar. Solte mais abaixo.'
         : 'Solte na fila, acima da linha.')
     },
     end(key) {

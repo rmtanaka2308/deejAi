@@ -10,7 +10,7 @@ import { MashupButton, MashupProgress } from './Mashup'
 import { Notices } from './Notices'
 import { Card, Played } from './Played'
 import { Ring } from './Ring'
-import { nextSongOf, visibleQueue } from './rules'
+import { bridgeBlock, nextSongOf, visibleQueue } from './rules'
 import { clock, longTransition, shortTransition, suggestionsOff, suggestionsOffWithOrder, transitions } from './texts'
 import type { QueuedSong, RoomAction, RoomState } from './state'
 import { Suggestion } from './Suggestion'
@@ -40,6 +40,8 @@ type Cells = Act & {
   song: QueuedSong, place: number
   /** The bridge mashup that leads into this song, when there is one. */
   incomingBridge?: BridgeEntry
+  /** Whether this song is part of an active mashup block. */
+  inMashup?: boolean
   /** How to move it with the keys, only while it is being moved. */
   moving?: string
   /** Its transition is open in the editor. */
@@ -49,9 +51,10 @@ type Cells = Act & {
   change: (press: SongPress) => void
 }
 
-function Cells({ song, place, incomingBridge, moving, editing, coming, help, change, act }: Cells & { help?: string }) {
+function Cells({ song, place, incomingBridge, inMashup, moving, editing, coming, help, change, act }: Cells & { help?: string }) {
   const { id, name, artist, transition, transitionBlocked, blocked } = song
-  const bridgeBlocked = incomingBridge?.blocked ?? blocked
+  const bridgeBlocked = incomingBridge ? incomingBridge.blocked : blocked
+  const removeBlocked = blocked ?? (inMashup ? 'Esta música faz parte de um mashup. Tire o mashup no × primeiro.' : undefined)
   return <>
     <ChangeButton icon={Play} name={`Tocar ${name} agora`} tip="Tocar agora" className="play" blocked={song.playBlocked}
       songId={id} coming={coming} change={change} data-play="" />
@@ -71,7 +74,8 @@ function Cells({ song, place, incomingBridge, moving, editing, coming, help, cha
         aria-expanded={editing} onClick={() => act(editing ? { type: 'cancelTransition' } : { type: 'editTransition', songId: id })}>
         Transição · {shortTransition(transition)}</Action>}
     {song.seconds !== undefined && <span className="number accent">{clock(song.seconds)}</span>}
-    <IconButton icon={Trash2} name={'Remover ' + name} tip="Remover" className="icon remove" blocked={blocked} reasonId={help} data-remove=""
+    <IconButton icon={Trash2} name={'Remover ' + name} tip="Remover" className="icon remove" blocked={removeBlocked}
+      reasonId={blocked ? help : undefined} data-remove=""
       onClick={() => act({ type: 'removeSong', songId: id })} />
   </>
 }
@@ -85,8 +89,8 @@ const Row = memo(function Row({ space, hint, handlers, ...cells }: Cells & {
   handlers: ReturnType<typeof useMove>['handlers']
 }) {
   const help = useId()
-  const { song: { id, name, blocked }, moving } = cells
-  const look = (blocked ? '' : ' loose') + (space ? ' space' : moving ? ' moving' : '')
+  const { song: { id, name, blocked }, inMashup, moving } = cells
+  const look = (blocked ? '' : ' loose') + (inMashup ? ' in-mashup' : '') + (space ? ' space' : moving ? ' moving' : '')
   return <li className={'row line' + look} data-song={id} aria-label={name} aria-describedby={blocked || moving ? help : hint}
     {...handlers(cells.song)}><Cells {...cells} help={help} /></li>
 })
@@ -159,19 +163,22 @@ export const Queue = memo(function Queue({
     }}>
       <ol>{(() => {
         let shown = 0
+        const heldIds = held ? new Set(bridgeBlock(songs, held.song.id).songs.map(s => s.id)) : undefined
         return songs.map((song, index) => {
           if (song.bridge) {
             // A bridge right after the playing song is shown in "A seguir" (Player.tsx).
             if (index === 0) return null
-            return <li key={song.id} className="bridge-link">
+            return <li key={song.id} className={'bridge-link' + (heldIds?.has(song.id) ? ' space' : '')}>
               <BridgeLink bridge={song as BridgeEntry} act={act} />
             </li>
           }
           const visual = shown++
           const incomingBridge = songs[index - 1]?.bridge ? songs[index - 1] as BridgeEntry : undefined
-          const space = held?.song.id === song.id || !!card && song.replacesId === card.song.id
+          const outgoingBridge = songs[index + 1]?.bridge ? songs[index + 1] as BridgeEntry : undefined
+          const inMashup = !!incomingBridge || !!outgoingBridge
+          const space = !!heldIds?.has(song.id) || !!card && song.replacesId === card.song.id
           return <Fragment key={song.id}>{gap?.index === visual && <Space {...gap} />}<Row song={song}
-            incomingBridge={incomingBridge}
+            incomingBridge={incomingBridge} inMashup={inMashup}
             place={visual + (gap && gap.index <= visual ? 2 : 1)} moving={moving?.songId === song.id && !space ? help : undefined}
             space={space} hint={hint} editing={editor?.songId === song.id}
             coming={coming && song.id === nextSongId} handlers={handlers} change={change} act={act} /></Fragment>

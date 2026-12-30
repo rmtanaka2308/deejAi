@@ -38,6 +38,15 @@ export async function testMashupBridge(expect: Expect) {
       .find(b => /Mashup.*Brisa.*Lume/i.test(b.ariaLabel ?? b.textContent ?? ''))
     expect(!!trigger, 'a button represents the mashup link between Brisa and Lume', 'none')
     expect(!button(screen.place, 'Tirar mashup'), 'while closed, "Tirar mashup" is not in the tab order or screen', 'present')
+    const unlink = button(screen.place, 'Tirar mashup entre Brisa e Lume')
+    expect(!!unlink && unlink.checkVisibility(), 'a direct × button beside the mashup link unlinks it', unlink?.outerHTML ?? 'none')
+    if (unlink) {
+      screen.asked()
+      unlink.click()
+      await pass(20)
+      expect(JSON.stringify(screen.asked()) === JSON.stringify([{ type: 'removeSong', songId: 'm1' }]),
+        'clicking × removes the bridge song directly', screen.asked())
+    }
     if (trigger) {
       enter(trigger)
       flushSync(() => trigger.click())

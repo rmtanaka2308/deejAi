@@ -73,7 +73,7 @@ export function useMove(
     end(key) { press({ key }) },
   })
   const { held } = drag
-  useSlide(list, row => row.getAttribute('data-song') === held?.song.id)
+  useSlide(list, row => row.classList.contains('space') || row.getAttribute('data-song') === held?.song.id)
   // The songs may have changed places under a pointer that is still.
   useEffect(() => { drag.follow() }, [known])
   useEffect(() => {

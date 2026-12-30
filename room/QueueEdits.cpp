@@ -2,6 +2,7 @@
 
 #include "AutoOrder.h"
 #include "ShuffleOrder.h"
+#include "Timeline.h"
 
 #include <algorithm>
 #include <iterator>
@@ -41,7 +42,7 @@ QueueEdit putEntry(const ProjectSnapshot &project, const Held &held, const Queue
         return commands;
     auto queue = project.queue;
     queue.push_back(entry);
-    auto moved = moveSong(queue, held, entry.id, after);
+    auto moved = moveSong(queue, held, entry.id, after, project.media);
     if (auto *moves = std::get_if<std::vector<Command>>(&moved))
         moves->insert(moves->begin(), commands.begin(), commands.end());
     return moved;
@@ -197,7 +198,41 @@ std::vector<std::size_t> enterDraw(std::vector<QueueEntry> &queue, const Held &h
         places.assign(std::ranges::find(free, places.front()), free.end());
     return places;
 }
+const MediaItem *mediaOf(const QueueEntry &entry, const std::vector<MediaItem> &media)
+{
+    if (!entry.mediaId)
+        return nullptr;
+    const auto found = std::ranges::find(media, *entry.mediaId, &MediaItem::id);
+    return found == media.end() ? nullptr : &*found;
+}
 } // namespace
+
+bool isBridgeAt(const std::vector<QueueEntry> &queue, const std::vector<MediaItem> &media, std::size_t index)
+{
+    if (media.empty() || index == 0 || index + 1 >= queue.size())
+        return false;
+    const auto *from = mediaOf(queue[index - 1], media);
+    const auto *mid = mediaOf(queue[index], media);
+    const auto *to = mediaOf(queue[index + 1], media);
+    return from && mid && to && goesOn(*from, *mid) && goesOn(*mid, *to);
+}
+
+BridgeBlock bridgeBlock(const std::vector<QueueEntry> &queue, const std::vector<MediaItem> &media, std::size_t index)
+{
+    if (media.empty() || index >= queue.size())
+        return {index, index};
+    std::size_t first = index, last = index;
+    if (isBridgeAt(queue, media, index))
+    {
+        first = index - 1;
+        last = index + 1;
+    }
+    while (first >= 2 && isBridgeAt(queue, media, first - 1))
+        first -= 2;
+    while (last + 2 < queue.size() && isBridgeAt(queue, media, last + 1))
+        last += 2;
+    return {first, last};
+}
 
 // The file of the project has an id for a name, so that one comes last.
 std::string fileNameOf(const ProjectSnapshot &project, const MediaItem &media)
@@ -282,12 +317,18 @@ QueueEdit putBack(const ProjectSnapshot &project, const Held &held, const Id &so
 }
 
 QueueEdit moveSong(const std::vector<QueueEntry> &queue, const Held &held, const Id &song,
-                   const std::optional<Id> &after)
+                   const std::optional<Id> &after, const std::vector<MediaItem> &media)
 {
     if (auto error = cannotChange(queue, held, song))
         return *std::move(error);
     if (after && find(queue, *after) == queue.end())
         return notInQueue();
+    const auto from = find(queue, song);
+    const auto block = bridgeBlock(queue, media, std::size_t(from - queue.begin()));
+    if (block.isBlock())
+        for (std::size_t i = block.first; i <= block.last; ++i)
+            if (const auto *why = held.whyNot(queue[i].id))
+                return CommandError{ErrorCode::InvalidTarget, *why};
     // A draft may have lost a song that started in the meantime, so these are the last ones that it still has.
     std::optional<Id> heard;
     auto fixed = queue.begin();
@@ -306,19 +347,40 @@ QueueEdit moveSong(const std::vector<QueueEntry> &queue, const Held &held, const
     }
     // Without a song that is still to come, it goes right after the one that plays.
     const auto before = after && !alreadyPlayed ? after : heard;
-    const auto from = find(queue, song), to = before ? find(queue, *before) + 1 : queue.begin();
+    const auto to = before ? find(queue, *before) + 1 : queue.begin();
+    const auto blockBegin = queue.begin() + std::ptrdiff_t(block.first);
+    const auto blockEnd = queue.begin() + std::ptrdiff_t(block.last) + 1;
     // It is already there.
-    if (to == from || to == from + 1)
+    if (to >= blockBegin && to <= blockEnd)
         return std::vector<Command>{};
+    if (before)
+    {
+        const auto afterIndex = std::size_t(find(queue, *before) - queue.begin());
+        const auto targetBlock = bridgeBlock(queue, media, afterIndex);
+        if (targetBlock.isBlock() && afterIndex < targetBlock.last)
+            return CommandError{ErrorCode::InvalidTarget, kSplitsMashup};
+    }
     if (to < fixed)
         return CommandError{ErrorCode::InvalidTarget, kChangeIsNear};
-    return std::vector<Command>{MoveInQueueCommand{song, before}};
+    std::vector<Command> commands;
+    auto prev = before;
+    for (std::size_t i = block.first; i <= block.last; ++i)
+    {
+        commands.push_back(MoveInQueueCommand{queue[i].id, prev});
+        prev = queue[i].id;
+    }
+    return commands;
 }
 
-QueueEdit removeSong(const std::vector<QueueEntry> &queue, const Held &held, const Id &song)
+QueueEdit removeSong(const std::vector<QueueEntry> &queue, const Held &held, const Id &song,
+                     const std::vector<MediaItem> &media)
 {
     if (auto error = cannotChange(queue, held, song))
         return *std::move(error);
+    const auto index = std::size_t(find(queue, song) - queue.begin());
+    const auto block = bridgeBlock(queue, media, index);
+    if (block.isBlock() && !isBridgeAt(queue, media, index))
+        return CommandError{ErrorCode::InvalidTarget, kInMashup};
     return std::vector<Command>{RemoveFromQueueCommand{song}};
 }
 
