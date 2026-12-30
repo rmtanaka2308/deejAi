@@ -41,6 +41,7 @@ class AppBrowser final : public Browser
 
     // JUCE restarts its promise ids on every page, so an answer must not outlive its page.
     int pageLoads = 0;
+    std::function<void(const juce::String &url)> onOpenLyricsWindow;
 
   private:
     void visibilityChanged() override;
@@ -138,6 +139,7 @@ class App : public juce::JUCEApplication, private juce::AsyncUpdater
     void closePressed();
     void lookForQuestion();
     void warn(const char *title, const juce::String &message, std::function<void(int)> closed);
+    void openLyricsWindow(const juce::String &url);
     void projectChanged(const ChangeEvent &event);
     void jobChanged(const JobStatus &status);
     void handleAsyncUpdate() override;
@@ -189,6 +191,7 @@ class App : public juce::JUCEApplication, private juce::AsyncUpdater
     std::unique_ptr<ChatHost> chat;
     std::unique_ptr<juce::FileChooser> chooser, folderChooser;
     std::unique_ptr<juce::DocumentWindow> window;
+    std::unique_ptr<juce::DocumentWindow> lyricsWindow;
     std::unique_ptr<SongFiles> songFiles;
 };
 } // namespace deejai

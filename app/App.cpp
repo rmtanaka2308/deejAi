@@ -144,6 +144,11 @@ bool AppBrowser::pageAboutToLoad(const juce::String &url)
 
 void AppBrowser::newWindowAttemptingToLoad(const juce::String &url)
 {
+    if (url.contains("view=lyrics") && onOpenLyricsWindow)
+    {
+        onOpenLyricsWindow(url);
+        return;
+    }
     if (isAllowedHelpUrl(url))
         juce::URL(url).launchInDefaultBrowser();
 }
@@ -205,6 +210,8 @@ void App::initialise(const juce::String &)
         sessionFolder->startCleanup();
     services.project = saver.get();
     window = std::make_unique<Window>(options, *session, services, [this] { closePressed(); });
+    if (auto *b = browser())
+        b->onOpenLyricsWindow = [this](const juce::String &url) { openLyricsWindow(url); };
     songFiles = std::make_unique<SongFiles>(*browser());
 }
 
@@ -290,6 +297,7 @@ void App::shutdown()
     chooser.reset();
     folderChooser.reset();
     songFiles.reset();
+    lyricsWindow.reset();
     window.reset();
     services.chooseMediaFile = nullptr;
     services.chooseSongs = nullptr;
@@ -345,6 +353,45 @@ CommandBus &App::bus() const
 AppBrowser *App::browser() const
 {
     return window != nullptr ? static_cast<AppBrowser *>(window->getContentComponent()) : nullptr;
+}
+
+void App::openLyricsWindow(const juce::String &url)
+{
+    if (lyricsWindow != nullptr)
+    {
+        lyricsWindow->setMinimised(false);
+        lyricsWindow->toFront(true);
+        return;
+    }
+    struct LyricsWindow final : juce::DocumentWindow
+    {
+        std::function<void()> onClose;
+        LyricsWindow(const Browser::Options &opts, const juce::String &targetUrl, std::function<void()> closeCb)
+            : DocumentWindow("deejAi — Letras", juce::Colour(0xff0b0f17),
+                             DocumentWindow::minimiseButton | DocumentWindow::closeButton),
+              onClose(std::move(closeCb))
+        {
+            setUsingNativeTitleBar(true);
+            auto *view = new Browser(opts);
+            setContentOwned(view, false);
+            setResizable(true, false);
+            setResizeLimits(300, 360, 1200, 1600);
+            centreWithSize(420, 680);
+            setVisible(true);
+            view->goToURL(targetUrl);
+        }
+        void closeButtonPressed() override
+        {
+            if (onClose)
+                onClose();
+        }
+    };
+    auto opts = pageOptions(pageFiles);
+    if (!useProfile(opts, profileFolder()))
+        return;
+    lyricsWindow = std::make_unique<LyricsWindow>(opts, url, [this] {
+        juce::MessageManager::callAsync([this] { lyricsWindow.reset(); });
+    });
 }
 
 Browser::Options App::browserOptions()

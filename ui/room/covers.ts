@@ -1,5 +1,6 @@
-// Cover art loader (embedded file art via /cover/<id>, with Cover Art Archive fallback)
-// and OKLCH hue extractor for song colors and visualizer bars (#269).
+// Cover art loader (embedded file art via /cover/<id>, MusicBrainz/Cover Art Archive,
+// and Spotify OAuth PKCE fallback) + OKLCH hue extractor for song colors and visualizer bars (#269).
+import { isSpotifyConnected, searchSpotifyCover } from './spotify'
 
 export type CoverInfo = {
   /** Image URL to display (either `/cover/<id>` or Cover Art Archive URL). */
@@ -290,7 +291,19 @@ export function getCover(songId: string): CoverInfo | undefined {
   return store.get(songId)
 }
 
-/** Lazily loads embedded cover (`/cover/<id>`) or Cover Art Archive fallback and extracts OKLCH hues. */
+/** Clears cached cover misses (e.g. right after connecting Spotify) so visible songs retry immediately. */
+export function clearCoverMisses() {
+  for (const [id, info] of store) if (!info.url) store.delete(id)
+  retryAfter.clear()
+  try {
+    const cache = readRemoteCache()
+    for (const key of Object.keys(cache)) if (!cache[key]?.url) delete cache[key]
+    writeRemoteCache(cache)
+  } catch { /* ignore */ }
+  emit()
+}
+
+/** Lazily loads embedded cover (`/cover/<id>`), MusicBrainz/Cover Art Archive, or Spotify fallback and extracts OKLCH hues. */
 export function ensureCover(song: { id: string, name: string, artist?: string }) {
   if (store.has(song.id) || inflight.has(song.id)) return
   const cooldown = retryAfter.get(song.id)
@@ -307,9 +320,20 @@ export function ensureCover(song: { id: string, name: string, artist?: string })
         if (res.ok && res.headers.get('content-type')?.startsWith('image/')) url = localUrl
       } catch { /* no embedded cover or offline */ }
       if (!url && remoteEnabled) {
-        const remote = await fetchCoverArtArchive(song.name, song.artist)
-        if (remote.status === 'found') url = remote.url
-        else if (remote.status === 'retry') {
+        const spotifyReady = isSpotifyConnected()
+        // When Spotify fallback is connected, don't wait 12s on MusicBrainz 503 retries before falling back.
+        const remote = await fetchCoverArtArchive(
+          song.name,
+          song.artist,
+          spotifyReady ? { retryWaits: [1000] } : undefined,
+        )
+        if (remote.status === 'found') {
+          url = remote.url
+        } else if (spotifyReady) {
+          const title = cleanCoverQuery(song.name)
+          const artist = song.artist ? cleanCoverQuery(song.artist) : undefined
+          if (title) url = await searchSpotifyCover(title, artist)
+        } else if (remote.status === 'retry') {
           // Temporary failure: do not lock out the song for the session; retry after a short cooldown.
           retryAfter.set(song.id, Date.now() + retryCooldownMs)
           return

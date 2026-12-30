@@ -1,9 +1,14 @@
 import { ArrowLeft, CircleCheck, Download, KeyRound, LoaderCircle, LockKeyhole, RotateCw, TriangleAlert, X, type LucideIcon } from 'lucide-react'
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { isKnown, missedText, solutionText, stateText, stepOf, type SetupStep } from '../chat/setup'
 import type { ChatAct, ChatState } from '../chat/state'
 import { agentNames } from '../chat/texts'
 import type { ChatAgent, ChatAgentKind } from '../contract.generated'
+import { clearCoverMisses } from '../room/covers'
+import {
+  connectSpotify, disconnectSpotify, getSpotifyClientId, isSpotifyConnected, SPOTIFY_REDIRECT_URI, spotifySnapshot,
+  subscribeSpotify,
+} from '../room/spotify'
 import { Button } from './Button'
 import { Dialog, DialogContent, DialogTitle } from './Dialog'
 import { IconButton } from './IconButton'
@@ -112,13 +117,75 @@ const looks: Record<SetupStep, [LucideIcon, string]> = {
   error: [TriangleAlert, 'text-destructive'], locked: [LockKeyhole, 'text-muted-foreground'],
 }
 
+function SpotifySettings({ say }: { say: (words: string) => void }) {
+  useSyncExternalStore(subscribeSpotify, spotifySnapshot, spotifySnapshot)
+  const connected = isSpotifyConnected()
+  const [clientId, setClientId] = useState(getSpotifyClientId)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string>()
+  const abortRef = useRef<AbortController | null>(null)
+  useEffect(() => () => abortRef.current?.abort(), [])
+
+  async function onConnect() {
+    abortRef.current?.abort()
+    const controller = new AbortController()
+    abortRef.current = controller
+    setBusy(true)
+    setError(undefined)
+    const res = await connectSpotify(clientId, controller.signal)
+    setBusy(false)
+    if (res.ok) {
+      clearCoverMisses()
+      say('Spotify conectado para capas.')
+    } else {
+      setError(res.error)
+      say(res.error)
+    }
+  }
+
+  return <section aria-label="Spotify (fallback de capas)" className="flex flex-col gap-2">
+    <div className="flex items-center justify-between">
+      <h3 className="font-semibold">Spotify (fallback de capas)</h3>
+      <span className={'flex items-center gap-1 text-sm [&_svg]:size-4 ' + (connected ? 'text-success' : 'text-muted-foreground')}>
+        {connected ? <><CircleCheck />Conectado</> : 'Desconectado'}
+      </span>
+    </div>
+    <div className="flex flex-col gap-2 rounded-lg border border-border bg-background p-3 text-sm">
+      <p className="text-muted-foreground">
+        Usado só quando o arquivo não tem capa e o MusicBrainz não encontra. Crie um app em{' '}
+        <a href="https://developer.spotify.com/dashboard" target="_blank" rel="noreferrer" className="underline">
+          Spotify Dashboard
+        </a>{' '}
+        com Redirect URI <code className="select-all">{SPOTIFY_REDIRECT_URI}</code> e cole o Client ID abaixo.
+      </p>
+      <div className="flex items-center gap-2">
+        <input
+          type="text"
+          value={clientId}
+          onChange={e => setClientId(e.target.value)}
+          placeholder="Client ID do Spotify"
+          aria-label="Client ID do Spotify"
+          disabled={busy}
+          className="min-w-0 flex-1 rounded border border-border bg-background px-2 py-1 text-sm"
+        />
+        {connected ? <Button variant="outline" onClick={() => { disconnectSpotify(); say('Spotify desconectado.') }}>
+          Desconectar
+        </Button> : <Button variant="outline" disabled={busy || !clientId.trim()} onClick={() => void onConnect()}>
+          {busy ? 'Aguardando login…' : 'Conectar Spotify'}
+        </Button>}
+      </div>
+      {error && <p className="text-destructive">{error}</p>}
+    </div>
+  </section>
+}
+
 function Settings({ setup: { latest, checking, problem, check, solve }, agents, say }: { setup: Setup, agents: ChatAgent[], say: (words: string) => void }) {
   const was = useRef(checking)
   useEffect(() => {
     if (was.current && !checking) say('Verificação concluída.')
     was.current = checking
   }, [checking, say])
-  if (problem) return <div className={body}><p>{problem}</p></div>
+  if (problem) return <div className={body}><p>{problem}</p><SpotifySettings say={say} /></div>
   // The one that is locked stays so, whatever the check says.
   const rows = agents.map((status, i) => stepOf(latest[i]) === 'locked' ? latest[i] : status)
   const first = rows.find(status => solutionText(status))?.agent
@@ -141,7 +208,8 @@ function Settings({ setup: { latest, checking, problem, check, solve }, agents, 
           onClick={() => solve(agent)}>{action}</Button>}
       </li>
     })}</ul>
-  </section></div>
+  </section>
+  <SpotifySettings say={say} /></div>
 }
 
 /** The settings and the guide are the same window. `returnTo` gives what gets the focus when it closes. */
