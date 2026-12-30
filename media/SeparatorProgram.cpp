@@ -96,8 +96,41 @@ SeparatorIdentity SeparatorProgram::identity() const
     return {"htdemucs-955717e8", "1", 44100};
 }
 
+std::optional<SeparatorProgram::VerifiedStamp> SeparatorProgram::currentStamp() const
+{
+    std::error_code error;
+    const auto programPath = detail::toNativeLongPath(program_);
+    const auto weightsPath = detail::toNativeLongPath(weights_);
+    const auto programSize = fs::file_size(programPath, error);
+    if (error)
+        return {};
+    const auto programTime = fs::last_write_time(programPath, error);
+    if (error)
+        return {};
+    const auto weightsSize = fs::file_size(weightsPath, error);
+    if (error)
+        return {};
+    const auto weightsTime = fs::last_write_time(weightsPath, error);
+    if (error)
+        return {};
+    return VerifiedStamp{programSize, programTime, weightsSize, weightsTime};
+}
+
 std::optional<SeparationError> SeparatorProgram::missing(const std::function<void()> &poll) const
 {
+    const auto stamp = currentStamp();
+    if (stamp)
+    {
+        const std::lock_guard lock(verifiedMutex_);
+        if (verified_ && *verified_ == *stamp)
+            return {};
+    }
+    else
+    {
+        const std::lock_guard lock(verifiedMutex_);
+        verified_.reset();
+    }
+
     // Without arguments it ends at once, but the system had to open it, with its libraries.
     detail::ChildProgram program({program_});
     for (std::string ignored; program.follow(ignored);)
@@ -121,7 +154,14 @@ std::optional<SeparationError> SeparatorProgram::missing(const std::function<voi
         return SeparationError{Code::ModelMissing, "Cannot read the weights: " + message};
     }
     if (weightsSha256_.empty() || *hash == weightsSha256_)
+    {
+        if (const auto verified = currentStamp())
+        {
+            const std::lock_guard lock(verifiedMutex_);
+            verified_ = verified;
+        }
         return {};
+    }
     if (weightsUnusable_)
         weightsUnusable_();
     return SeparationError{Code::ModelMissing, "The weights were not those of the model"};
@@ -158,7 +198,14 @@ SeparationResult SeparatorProgram::separate(const SeparationRequest &request)
     if (request.part && end.cause == End::Cause::Exited && end.code == 2)
         return failed(Code::OtherVersion, "The separator is of another version, without --from and --to: " + last);
     if (const auto problem = problemOf(end))
+    {
+        if (*problem == Code::Unavailable || *problem == Code::ModelMissing)
+        {
+            const std::lock_guard lock(verifiedMutex_);
+            verified_.reset();
+        }
         return failed(*problem, last);
+    }
 
     for (std::size_t i = 0; i < kStemCount; ++i)
     {

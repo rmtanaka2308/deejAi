@@ -168,7 +168,8 @@ class ChildProgram::Process
         const auto mode = ::SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
         PROCESS_INFORMATION started{};
         open = open && ::CreateProcessW(words[0].c_str(), line.data(), nullptr, nullptr, TRUE,
-                                        CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
+                                        BELOW_NORMAL_PRIORITY_CLASS | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT |
+                                            EXTENDED_STARTUPINFO_PRESENT,
                                         environment.data(), nullptr, &startup.StartupInfo, &started);
         ::SetErrorMode(mode);
         ::DeleteProcThreadAttributeList(startup.lpAttributeList);

@@ -63,6 +63,40 @@ struct Bar
     std::array<float, 12> notes{};
 };
 
+struct EnergyIndex
+{
+    std::vector<std::int64_t> starts;
+    std::vector<double> prefixSum;
+    // Smallest index p >= i such that energy[p .. p + kPauseWindows - 1] are all <= kSilenceDbfs, or size if none.
+    std::vector<std::size_t> nextPause;
+
+    explicit EnergyIndex(const std::vector<media::EnergyPoint> &energy)
+        : starts(energy.size()), prefixSum(energy.size() + 1, 0.0), nextPause(energy.size() + 1, energy.size())
+    {
+        for (std::size_t i = 0; i < energy.size(); ++i)
+        {
+            starts[i] = energy[i].startSample;
+            prefixSum[i + 1] = prefixSum[i] + energy[i].rmsDbfs;
+        }
+        std::size_t pauseAt = energy.size();
+        int quietRun = 0;
+        for (std::size_t i = energy.size(); i-- > 0;)
+        {
+            quietRun = energy[i].rmsDbfs <= kSilenceDbfs ? quietRun + 1 : 0;
+            if (quietRun >= kPauseWindows)
+                pauseAt = i;
+            nextPause[i] = pauseAt;
+        }
+    }
+
+    double levelOf(std::size_t begin, std::size_t end) const
+    {
+        if (end <= begin || nextPause[begin] + kPauseWindows <= end)
+            return -std::numeric_limits<double>::infinity();
+        return (prefixSum[end] - prefixSum[begin]) / static_cast<double>(end - begin);
+    }
+};
+
 struct PreparedSong
 {
     const Id &id;
@@ -71,26 +105,8 @@ struct PreparedSong
     std::vector<Excerpt> excerpts;
     std::vector<int> backingChoices;
     std::vector<Bar> bars{};
+    EnergyIndex energy;
 };
-
-// Average in dB to give quiet passages more weight. A full pause rules out
-// the excerpt even if the rest is loud enough to carry the average.
-double levelOf(std::span<const media::EnergyPoint> energy, std::int64_t end)
-{
-    double sum = 0;
-    int count = 0, quiet = 0;
-    for (const auto &window : energy)
-    {
-        if (window.startSample >= end)
-            break;
-        quiet = window.rmsDbfs <= kSilenceDbfs ? quiet + 1 : 0;
-        if (quiet >= kPauseWindows)
-            return -std::numeric_limits<double>::infinity();
-        sum += window.rmsDbfs;
-        ++count;
-    }
-    return count ? sum / count : -std::numeric_limits<double>::infinity();
-}
 
 // The grid stores whole blocks of eight. A final partial block can still complete
 // an excerpt if its marked beats follow the same clock, without crossing a gap.
@@ -145,12 +161,14 @@ int maxBeatsAt(double bpm)
 }
 
 // Calls found(beats, excerpt) for each place where an excerpt can be, from the start of the song on.
-template <class Found> void forEachPlace(const media::AudioAnalysis &analysis, double bpm, Found found)
+template <class Found>
+void forEachPlace(const media::AudioAnalysis &analysis, double bpm, const EnergyIndex &energy, Found found)
 {
     const auto &blocks = analysis.grid.blocks8;
-    const auto &energy = analysis.keyEnergy.energy;
     const auto rate = analysis.sampleRate;
     const int maxBeats = maxBeatsAt(bpm);
+    const auto energyCount = energy.starts.size();
+    std::size_t winBegin = 0;
     for (std::size_t first = 0; first < blocks.size();)
     {
         // A LongGap song is usable only within one continuous run of its main tempo.
@@ -163,7 +181,9 @@ template <class Found> void forEachPlace(const media::AudioAnalysis &analysis, d
             const auto start = blocks[first].startSample;
             if (!std::ranges::binary_search(analysis.beats.downbeats, start))
                 continue;
-            const auto windows = std::ranges::lower_bound(energy, start, {}, &media::EnergyPoint::startSample);
+            while (winBegin < energyCount && energy.starts[winBegin] < start)
+                ++winBegin;
+            std::size_t winEnd = winBegin;
             for (int beats = 2; beats <= maxBeats; beats += 2)
             {
                 const double seconds = beats * 60 / bpm;
@@ -173,8 +193,48 @@ template <class Found> void forEachPlace(const media::AudioAnalysis &analysis, d
                 // Beat marks have 20 ms resolution. The excerpt itself follows the exact tempo.
                 if (end > analysis.durationSamples || end > until + rate / 50)
                     break;
-                found(beats, Excerpt{start, end, levelOf({windows, energy.end()}, end)});
+                while (winEnd < energyCount && energy.starts[winEnd] < end)
+                    ++winEnd;
+                found(beats, Excerpt{start, end, energy.levelOf(winBegin, winEnd)});
             }
+        }
+    }
+}
+
+// Same as forEachPlace, but only for a single beat length.
+template <class Found>
+void forEachPlaceOfLength(const media::AudioAnalysis &analysis, double bpm, const EnergyIndex &energy, int beats,
+                          Found found)
+{
+    const double seconds = beats * 60 / bpm;
+    if (seconds < kMinMashupSeconds)
+        return;
+    const auto &blocks = analysis.grid.blocks8;
+    const auto rate = analysis.sampleRate;
+    const auto lengthSamples = std::llround(seconds * rate);
+    const auto energyCount = energy.starts.size();
+    std::size_t winBegin = 0, winEnd = 0;
+    for (std::size_t first = 0; first < blocks.size();)
+    {
+        auto last = first;
+        while (last + 1 < blocks.size() && blocks[last].endSample == blocks[last + 1].startSample)
+            ++last;
+        const auto until = runEnd(analysis, blocks[last].endSample);
+        for (; first <= last; ++first)
+        {
+            const auto start = blocks[first].startSample;
+            if (!std::ranges::binary_search(analysis.beats.downbeats, start))
+                continue;
+            const auto end = start + lengthSamples;
+            if (end > analysis.durationSamples || end > until + rate / 50)
+                continue;
+            while (winBegin < energyCount && energy.starts[winBegin] < start)
+                ++winBegin;
+            if (winEnd < winBegin)
+                winEnd = winBegin;
+            while (winEnd < energyCount && energy.starts[winEnd] < end)
+                ++winEnd;
+            found(Excerpt{start, end, energy.levelOf(winBegin, winEnd)});
         }
     }
 }
@@ -193,7 +253,7 @@ void chooseExcerpts(PreparedSong &song, const media::AudioAnalysis &analysis)
     const double bpm = *song.traits.bpm;
     const int maxBeats = maxBeatsAt(bpm);
     song.excerpts.resize(maxBeats + 1);
-    forEachPlace(analysis, bpm, [&](int beats, const Excerpt &place) {
+    forEachPlace(analysis, bpm, song.energy, [&](int beats, const Excerpt &place) {
         auto &best = song.excerpts[beats];
         if (place.level > best.level)
             best = place;
@@ -287,7 +347,7 @@ std::variant<PreparedSong, MashupObstacle> prepare(const MashupSong &input)
         return MashupObstacle::NoSteadyBeat;
     if (!traits.key)
         return MashupObstacle::NoKey;
-    PreparedSong song{input.mediaId, std::move(traits), {}, {}};
+    PreparedSong song{input.mediaId, std::move(traits), {}, {}, {}, EnergyIndex(analysis.keyEnergy.energy)};
     chooseExcerpts(song, analysis);
     song.bars = barsOf(analysis);
     // At half tempo the voice may need only half of its last bar.
@@ -332,8 +392,9 @@ std::variant<std::vector<PreparedSong>, MashupRefusal> prepare(const MashupSong 
 std::vector<Excerpt> loudExcerpts(const PreparedSong &song, const media::AudioAnalysis &analysis, int beats)
 {
     std::vector<Excerpt> excerpts;
-    forEachPlace(analysis, *song.traits.bpm, [&](int length, const Excerpt &place) {
-        if (length == beats && place.level >= song.excerpts[beats].level - kMaxQuieterDb)
+    const double floor = song.excerpts[beats].level - kMaxQuieterDb;
+    forEachPlaceOfLength(analysis, *song.traits.bpm, song.energy, beats, [&](const Excerpt &place) {
+        if (place.level >= floor)
             excerpts.push_back(place);
     });
     for (auto &excerpt : excerpts)

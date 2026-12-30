@@ -743,4 +743,49 @@ TEST_CASE("Preselecting mashups for 200 four-minute songs takes less than 100 ms
     }
     CHECK(best < 100);
 }
+
+TEST_CASE("Recalculating bridge mashups for 52 four-minute songs stays fast", "[mashupPerformance]")
+{
+    std::vector<AudioAnalysis> analyses;
+    std::vector<MashupSong> songs;
+    analyses.reserve(52);
+    for (unsigned i = 0; i < 52; ++i)
+    {
+        const int bpm = 120 + static_cast<int>(i % 5);
+        analyses.push_back(test::music(id(i), bpm, i % 2 ? "8B" : "3B", test::Beat::Steady, bpm * 4));
+        test::setChords(analyses.back(), {kC, kG, kAm, kF});
+        songs.push_back({id(i), &analyses.back()});
+    }
+    double bestAny = 1e9;
+    for (int run = 0; run < 3; ++run)
+    {
+        const auto start = std::chrono::steady_clock::now();
+        std::size_t accepted = 0;
+        for (std::size_t i = 0; i + 1 < songs.size(); ++i)
+            if (std::holds_alternative<MashupSuggestion>(matchBridge(songs[i], songs[i + 1], kAnyVoice)))
+                ++accepted;
+        const std::chrono::duration<double, std::milli> elapsed = std::chrono::steady_clock::now() - start;
+        REQUIRE(accepted == 51);
+        bestAny = std::min(bestAny, elapsed.count());
+    }
+    double bestScan = 1e9;
+    for (int run = 0; run < 3; ++run)
+    {
+        const auto start = std::chrono::steady_clock::now();
+        std::size_t checked = 0;
+        for (std::size_t i = 0; i + 1 < songs.size(); ++i)
+        {
+            const auto res = matchBridge(songs[i], songs[i + 1], [&](const MashupExcerpt &) -> std::optional<double> {
+                ++checked;
+                return {};
+            });
+            REQUIRE(std::holds_alternative<MashupRefusal>(res));
+        }
+        const std::chrono::duration<double, std::milli> elapsed = std::chrono::steady_clock::now() - start;
+        REQUIRE(checked > 51);
+        bestScan = std::min(bestScan, elapsed.count());
+    }
+    CHECK(bestAny < 100);
+    CHECK(bestScan < 200);
+}
 } // namespace
