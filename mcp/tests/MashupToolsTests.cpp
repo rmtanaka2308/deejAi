@@ -17,7 +17,9 @@
 #include <algorithm>
 #include <chrono>
 #include <fstream>
+#include <functional>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <utility>
@@ -38,6 +40,12 @@ const std::string isReady = "Mashup adicionado entre “Maré” e “Lume”.",
                   isBusy = "Espere a separação terminar ou cancele para escolher outro par.",
                   apart = "As velocidades são distantes, e as batidas brigariam.",
                   isFull = "Por enquanto, a fila aceita até 100 músicas.";
+// About the two songs of a mashup that is on its way, and about a repeated one (#595).
+const std::string isParted = "“Maré” e “Lume” não estão mais em seguida na fila, então o mashup entrou no fim dela. "
+                             "Coloque-o entre as duas para ligá-las.",
+                  isRepeated = "Já existe um mashup com a voz de “Maré” e a base de “Lume” na fila. Use esse ou tire-o "
+                               "da fila antes de fazer outro.",
+                  inARow = "Os dois mashups são das mesmas músicas e tocariam um após o outro. Escolha outro lugar.";
 
 // What the person reads about what the AI asked for.
 std::string making(const std::string &voice, const std::string &base)
@@ -56,6 +64,8 @@ struct Ai
     Id request;
     // Of the last one that ended.
     DraftSession::Outcome outcome = DraftSession::Outcome::Gone;
+    // Why the project did not take it.
+    std::string whyNot;
 
     explicit Ai(Desk &d)
         : desk(d),
@@ -107,6 +117,7 @@ struct Ai
         mcp::RoomTools::Ending ending;
         const auto end = [&](const DraftSession::Answer &answer) {
             outcome = answer.outcome;
+            whyNot = answer.error ? answer.error->message : "";
             ending = tools.end(outcome);
         };
         drafts.apply(request, end, tools.played());
@@ -806,7 +817,7 @@ TEST_CASE("The new song enters at the end in a step of its own, also when its so
 
     desk.holdSeparating = false;
     const auto notice = desk.waitEnd();
-    CHECK(notice.text == "Mashup adicionado ao fim da fila.");
+    CHECK(notice.text == isParted);
     CHECK(notice.canUndo);
     CHECK(desk.names() == Names{"Farol", "Vento", newSong});
     REQUIRE(desk.undo());
@@ -896,6 +907,244 @@ TEST_CASE("The person and the AI act on the mashup at the same time, and none ta
         REQUIRE(desk.waitUntil([&] { return desk.names().size() == 4; }));
         desk.finishJobs();
         CHECK(desk.names() == Names{"Maré", "Lume", "Farol", "Voz de Maré com a base de Farol"});
+    }
+}
+
+// The two songs of a mashup that is on its way (#595).
+
+TEST_CASE("While a mashup is made, neither shuffle nor the automatic order parts the two songs that it joins",
+          "[mashup_tools]")
+{
+    const bool shuffles = GENERATE(true, false);
+    // The answer about the order may also come from before the mashup started.
+    const bool asksBefore = GENERATE(true, false);
+    if (shuffles && asksBefore)
+        return;
+    CAPTURE(shuffles, asksBefore);
+    std::vector<std::function<void()>> orders;
+    room::Ordering ordering;
+    ordering.randomSeed = 7;
+    if (!shuffles)
+        ordering.inBackground = [&](std::function<void()> work) { orders.push_back(std::move(work)); };
+    Desk desk(std::move(ordering));
+    const auto answer = [&] {
+        for (int i = 0; i < 4; ++i)
+        {
+            for (const auto &work : std::exchange(orders, {}))
+                work();
+            desk.turns();
+        }
+    };
+    desk.add("Maré");
+    desk.playAt(1);
+    desk.add("Lume", {.bpm = 126, .key = "3A"});
+    answer();
+    REQUIRE(desk.names() == Names{"Maré", "Lume"});
+    // Closer to the first song than the second one is, so the app would put them between the two.
+    const auto addOthers = [&] {
+        for (const auto *name : {"Farol", "Vento", "Brisa", "Areia"})
+            desk.add(name);
+    };
+    desk.holdSeparating = true;
+    if (asksBefore)
+    {
+        addOthers();
+        REQUIRE_FALSE(orders.empty());
+    }
+    REQUIRE_FALSE(desk.room->makeMashup(desk.id("Maré"), desk.id("Lume")));
+    if (!asksBefore)
+        addOthers();
+    answer();
+    for (int i = 0; shuffles && i < 6; ++i)
+    {
+        REQUIRE_FALSE(desk.room->setShuffle(i % 2 == 0));
+        desk.turns();
+    }
+    const auto now = desk.names();
+    REQUIRE(now.size() == 6);
+    CHECK(Names{now[0], now[1]} == Names{"Maré", "Lume"});
+    desk.holdSeparating = false;
+    CHECK(desk.waitEnd().text == isReady);
+    const auto then = desk.names();
+    CHECK(Names{then[0], then[1], then[2]} == Names{"Maré", newSong, "Lume"});
+}
+
+TEST_CASE("A mashup whose songs the person parted says so, and still joins them once it is put between them",
+          "[mashup_tools]")
+{
+    const auto step = GENERATE(Step::Separating, Step::Building);
+    CAPTURE(static_cast<int>(step));
+    Desk desk;
+    for (const auto *name : {"Maré", "Lume", "Farol"})
+        desk.add(name);
+    desk.playAt(1);
+    (step == Step::Separating ? desk.holdSeparating : desk.holdBuilding) = true;
+    REQUIRE_FALSE(desk.room->makeMashup(desk.id("Maré"), desk.id("Lume")));
+    desk.waitStep(step);
+    REQUIRE_FALSE(desk.room->move(desk.id("Farol"), desk.id("Maré")));
+    desk.holdSeparating = desk.holdBuilding = false;
+    const auto notice = desk.waitEnd();
+    CHECK(notice.tone == room::Notice::Tone::Success);
+    CHECK(notice.text == isParted);
+    CHECK(notice.canUndo);
+    REQUIRE(desk.names() == Names{"Maré", "Farol", "Lume", newSong});
+    // There it joins nothing.
+    CHECK_FALSE(desk.room->state().queue.back().bridge);
+
+    // Once it is the next one, the second song goes on from it, instead of playing the same base again.
+    REQUIRE_FALSE(desk.room->move(desk.id(newSong), desk.id("Maré")));
+    REQUIRE_FALSE(desk.room->move(desk.id("Lume"), desk.id(newSong)));
+    desk.turns();
+    REQUIRE(desk.names() == Names{"Maré", newSong, "Lume", "Farol"});
+    const auto next = desk.room->state().queue.front();
+    REQUIRE(next.bridge);
+    CHECK(next.bridge->voice == "Maré");
+    CHECK(next.bridge->base == "Lume");
+}
+
+TEST_CASE("A pair whose mashup is still to come gets no other one, wherever that one is", "[mashup_tools]")
+{
+    Desk desk;
+    for (const auto *name : {"Maré", "Lume", "Farol"})
+        desk.add(name);
+    desk.make("Maré", "Lume");
+    const auto isRefused = [&] {
+        const auto before = desk.jobs->list().size();
+        const auto error = desk.room->makeMashup(desk.id("Maré"), desk.id("Lume"));
+        REQUIRE(error);
+        CHECK(error->message == isRepeated);
+        Ai ai(desk);
+        CHECK(ai.refusal("make_mashup", ai.pair("Maré", "Lume")) == isRepeated);
+        CHECK(desk.jobs->list().size() == before);
+    };
+
+    SECTION("Away from its two songs, which are in a row again")
+    {
+        REQUIRE_FALSE(desk.room->move(desk.id(newSong), desk.id("Farol")));
+        desk.turns();
+        REQUIRE(desk.names() == Names{"Maré", "Lume", "Farol", newSong});
+        isRefused();
+        // Without it, they get one again.
+        REQUIRE_FALSE(desk.room->remove(desk.id(newSong)));
+        desk.make("Maré", "Lume");
+        CHECK(desk.names() == Names{"Maré", newSong, "Lume", "Farol"});
+    }
+    SECTION("When only one of the two is next to it")
+    {
+        REQUIRE_FALSE(desk.room->move(desk.id("Lume"), desk.id("Farol")));
+        desk.turns();
+        REQUIRE(desk.names() == Names{"Maré", newSong, "Farol", "Lume"});
+        isRefused();
+    }
+    SECTION("When it comes back while the other one is made")
+    {
+        const auto step = GENERATE(Step::Separating, Step::Building);
+        CAPTURE(static_cast<int>(step));
+        REQUIRE_FALSE(desk.room->remove(desk.id(newSong)));
+        desk.turns();
+        const auto files = desk.files();
+        (step == Step::Separating ? desk.holdSeparating : desk.holdBuilding) = true;
+        REQUIRE_FALSE(desk.room->makeMashup(desk.id("Maré"), desk.id("Lume")));
+        desk.waitStep(step);
+        REQUIRE(desk.undo());
+        const auto before = desk.bus.snapshot();
+        REQUIRE(desk.names() == Names{"Maré", newSong, "Lume", "Farol"});
+        desk.holdSeparating = desk.holdBuilding = false;
+        const auto notice = desk.waitEnd();
+        CHECK(notice.tone == room::Notice::Tone::Error);
+        CHECK(notice.text == isRepeated);
+        CHECK_FALSE(notice.canRetry);
+        CHECK((desk.bus.snapshot() == before));
+        CHECK(desk.files() == files);
+    }
+    SECTION("When the request of the AI ends after the person made it")
+    {
+        REQUIRE_FALSE(desk.room->remove(desk.id(newSong)));
+        desk.turns();
+        Ai ai(desk);
+        ai.use("make_mashup", ai.pair("Maré", "Lume"));
+        desk.make("Maré", "Lume");
+        const auto ending = ai.apply();
+        REQUIRE(ending.error);
+        CHECK(ending.error->message == isRepeated);
+        CHECK(desk.names() == Names{"Maré", newSong, "Lume", "Farol"});
+    }
+}
+
+TEST_CASE("Moving a song never leaves two mashups of the same pair one after the other", "[mashup_tools]")
+{
+    Desk desk;
+    for (const auto *name : {"Maré", "Lume", "Farol"})
+        desk.add(name);
+    desk.make("Maré", "Lume");
+    const auto media = desk.media(newSong);
+    const auto copy = generateId();
+    REQUIRE(desk.bus.executeGroup("Add", {AddToQueueCommand{copy, "Outra vez.wav"}, LinkQueueEntryCommand{copy, media}})
+                .ok);
+    desk.turns();
+    const Names before{"Maré", newSong, "Lume", "Farol", "Outra vez"};
+    REQUIRE(desk.names() == before);
+    for (const auto &after : {desk.id(newSong), desk.id("Maré")})
+    {
+        const auto error = desk.room->move(copy, after);
+        REQUIRE(error);
+        CHECK(error->message == inARow);
+        Ai ai(desk);
+        ai.use("move_in_queue", {{"songId", copy}, {"afterId", after}});
+        CHECK(ai.apply().happened.empty());
+        CHECK(ai.outcome == DraftSession::Outcome::Refused);
+        CHECK(ai.whyNot == "O pedido não entrou. " + inARow);
+        CHECK(desk.names() == before);
+    }
+    // Elsewhere it is a choice like any other.
+    CHECK_FALSE(desk.room->move(copy, desk.id("Lume")));
+    CHECK(desk.names() == Names{"Maré", newSong, "Lume", "Outra vez", "Farol"});
+}
+
+TEST_CASE("Other pairs, other places of the same songs and a mashup that played do not count as a repeated one",
+          "[mashup_tools]")
+{
+    Desk desk;
+    for (const auto *name : {"Maré", "Lume", "Farol", "Vento"})
+        desk.add(name);
+    desk.make("Maré", "Lume");
+
+    SECTION("Other pairs, also of songs that are not in a row")
+    {
+        desk.make("Lume", "Maré");
+        desk.make("Maré", "Vento");
+        CHECK(desk.names() == Names{"Maré", newSong, "Lume", "Farol", "Vento", "Voz de Lume com a base de Maré",
+                                    "Voz de Maré com a base de Vento"});
+    }
+    SECTION("The same songs once more in the queue")
+    {
+        desk.addAgain("Maré");
+        desk.addAgain("Lume");
+        desk.make("Maré (2)", "Lume (2)");
+        CHECK(desk.names() == Names{"Maré", newSong, "Lume", "Farol", "Vento", "Maré (2)", newSong, "Lume (2)"});
+    }
+    SECTION("After it played")
+    {
+        const auto start = [&](const std::string &name) {
+            for (const auto &track : desk.bus.snapshot().tracks)
+                for (const auto &clip : track.clips)
+                    if (clip.mediaId == desk.media(name))
+                        return clip.startBeat * 60 / desk.bus.snapshot().tempo.bpm;
+            FAIL("Not in the mix");
+            return 0.0;
+        };
+        desk.playAt(start("Farol") + 10);
+        REQUIRE(desk.room->state().playback->song.name == "Farol");
+        const auto again = [&](const std::string &name) {
+            const auto old = desk.id(name);
+            REQUIRE_FALSE(desk.room->requeueSong(old, std::nullopt));
+            desk.turns();
+            const auto queue = desk.bus.snapshot().queue;
+            return std::ranges::find(queue, old, &QueueEntry::replacesEntryId)->id;
+        };
+        const auto voice = again("Maré"), base = again("Lume");
+        CHECK_FALSE(desk.room->makeMashup(voice, base));
+        CHECK(desk.waitEnd().text == isReady);
     }
 }
 

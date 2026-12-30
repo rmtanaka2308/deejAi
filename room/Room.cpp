@@ -387,8 +387,10 @@ struct Room::Impl
         : bus(b), jobs(j), transport(t), analyses(a), changed(std::move(c)), progressed(std::move(p)),
           mixedAhead(limit), ordering(std::move(o)), draws(ordering.randomSeed.value_or(std::random_device{}())),
           changes(std::move(r)), hasMashups(bool(m.stems)),
-          mashups(std::move(m), j, b,
-                  [this](const Id &voice, const Id &base) { return gapBetween(project().queue, voice, base); })
+          mashups(
+              std::move(m), j, b,
+              [this](const Id &voice, const Id &base) { return gapBetween(project().queue, voice, base); },
+              [this](const Mashups::Recipe &recipe) { return whyRepeated(project().queue, recipe); })
     {
         // A mix that is opened keeps its order.
         for (const auto &entry : project().queue)
@@ -1301,12 +1303,18 @@ struct Room::Impl
     // Shuffle (RF-31).
 
     // Whether the sound of this song of the queue goes on in the one after it, or the one before it goes on in this
-    // one. The app never puts another song between a mashup and the two that it joins (#536).
+    // one. The app never puts another song between a mashup and the two that it joins (#536), nor between these two
+    // while it is being made (#595).
     bool isJoined(const std::vector<QueueEntry> &queue, std::size_t index) const
     {
         project();
+        const auto coming = mashups.joining();
         const auto isJoinedToNext = [&](std::size_t i) {
-            if (!hasBridge || i + 1 >= queue.size())
+            if (i + 1 >= queue.size())
+                return false;
+            if (coming && queue[i].id == coming->first && queue[i + 1].id == coming->second)
+                return true;
+            if (!hasBridge)
                 return false;
             const auto *from = mediaOf(queue[i], project()), *to = mediaOf(queue[i + 1], project());
             return from && to && goesOn(*from, *to);
@@ -2364,6 +2372,12 @@ struct Room::Impl
             count > kMaxQueued && count > songsToCome(project().queue, now))
             return refused("O pedido não entrou porque, por enquanto, a fila aceita até " + std::to_string(kMaxQueued) +
                            " músicas.");
+        const bool moves = std::ranges::any_of(edits, [](const Command &command) {
+            const auto *moved = std::get_if<MoveInQueueCommand>(&command);
+            return moved && moved->fixed;
+        });
+        if (const auto error = moves ? repeatsInARow(after.queue) : std::nullopt)
+            return refused("O pedido não entrou. " + error->message);
         auto plan = planWith(edits, after, when);
         if (const auto checks = immediateChecks.lock())
             for (const auto &check : *checks)
@@ -2408,6 +2422,8 @@ struct Room::Impl
         if (commands.empty())
             return {};
         place(next.queue, song, std::get<MoveInQueueCommand>(commands.front()).afterId);
+        if (auto error = repeatsInARow(next.queue))
+            return error;
         return edit("Mudar a ordem da fila", commands, next, when);
     }
 
@@ -2449,7 +2465,11 @@ struct Room::Impl
             return enter("Colocar na fila de novo", {}, plan);
         }
         if (const auto *moved = std::get_if<MoveInQueueCommand>(&commands.back()))
+        {
             place(next.queue, added.id, moved->afterId);
+            if (auto error = repeatsInARow(next.queue))
+                return error;
+        }
         return edit("Colocar na fila de novo", commands, next, when);
     }
 
@@ -2589,14 +2609,56 @@ struct Room::Impl
                     songs.push_back({entry.id, media->id, std::move(analysis)});
         return songs;
     }
-    // The pairs of these songs that already are a mashup of this queue. The same music may come from two files.
+    // The same music may come from two files.
+    std::string musicOf(const Id &mediaId) const
+    {
+        const auto media = std::ranges::find(project().media, mediaId, &MediaItem::id);
+        // One that is no longer there is only the same as itself.
+        return media == project().media.end() || media->hash.empty() ? mediaId : media->hash;
+    }
+    // The music of the voice and of the base, when this is a mashup.
+    std::optional<std::pair<std::string, std::string>> pairOf(const QueueEntry &entry) const
+    {
+        const auto *media = mediaOf(entry, project());
+        if (!media || !media->mashup)
+            return {};
+        return std::pair{musicOf(media->mashup->voice.mediaId), musicOf(media->mashup->base.mediaId)};
+    }
+    // Another mashup of the same pair that plays or is still to come (#595). One that joins these songs in other places
+    // of the queue is not a repeated one, because the person put them there twice.
+    std::optional<std::string> whyRepeated(const std::vector<QueueEntry> &queue, const Mashups::Recipe &recipe) const
+    {
+        const std::pair pair{musicOf(recipe.voice.mediaId), musicOf(recipe.base.mediaId)};
+        for (std::size_t i = 0; i < queue.size(); ++i)
+        {
+            if (pairOf(queue[i]) != pair || isOver(queue[i].id))
+                continue;
+            if (bridgeAt(queue, i) && queue[i - 1].id != recipe.voice.entry && queue[i + 1].id != recipe.base.entry)
+                continue;
+            return "Já existe um mashup com a voz de “" + recipe.voice.name + "” e a base de “" + recipe.base.name +
+                   "” na fila. Use esse ou tire-o da fila antes de fazer outro.";
+        }
+        return {};
+    }
+    // Whether a queue would play two mashups of the same pair one after the other, and the one of now does not.
+    std::optional<CommandError> repeatsInARow(const std::vector<QueueEntry> &queue) const
+    {
+        const auto &now = project().queue;
+        for (std::size_t i = 0; i + 1 < queue.size(); ++i)
+        {
+            const auto pair = pairOf(queue[i]);
+            if (!pair || pair != pairOf(queue[i + 1]) || isOver(queue[i].id))
+                continue;
+            const auto was = std::ranges::find(now, queue[i].id, &QueueEntry::id);
+            if (now.end() - was < 2 || (was + 1)->id != queue[i + 1].id)
+                return refused("Os dois mashups são das mesmas músicas e tocariam um após o outro. Escolha outro "
+                               "lugar.");
+        }
+        return {};
+    }
+    // The pairs of these songs that already are a mashup of this queue.
     Mashups::Made madeIn(const std::vector<QueueEntry> &queue, const std::vector<Mashups::Song> &songs) const
     {
-        const auto hashOf = [&](const Id &mediaId) {
-            const auto media = std::ranges::find(project().media, mediaId, &MediaItem::id);
-            // One that is no longer there is only the same as itself.
-            return media == project().media.end() || media->hash.empty() ? mediaId : media->hash;
-        };
         std::vector<std::string> hashes;
         Mashups::Made made;
         for (const auto &entry : queue)
@@ -2605,9 +2667,8 @@ struct Room::Impl
                 continue;
             if (hashes.empty())
                 for (const auto &song : songs)
-                    hashes.push_back(hashOf(song.mediaId));
-            const auto &recipe = *mediaOf(entry, project())->mashup;
-            const auto voice = hashOf(recipe.voice.mediaId), base = hashOf(recipe.base.mediaId);
+                    hashes.push_back(musicOf(song.mediaId));
+            const auto [voice, base] = pairOf(entry).value();
             for (std::size_t v = 0; v < songs.size(); ++v)
                 for (std::size_t b = 0; hashes[v] == voice && b < songs.size(); ++b)
                     if (hashes[b] == base)
@@ -2733,9 +2794,13 @@ struct Room::Impl
             return refused("“" + std::get<Mashups::Song>(voiceSong).name + "” e “" +
                            std::get<Mashups::Song>(baseSong).name + "” já têm um mashup entre elas.");
         // When the first one is over there is nothing left to join, and the mashup is a song like any other.
-        return Mashups::match(std::get<Mashups::Song>(std::move(voiceSong)),
-                              std::get<Mashups::Song>(std::move(baseSong)),
-                              isOver(voice) ? std::nullopt : gapBetween(queue, voice, base));
+        auto recipe =
+            Mashups::match(std::get<Mashups::Song>(std::move(voiceSong)), std::get<Mashups::Song>(std::move(baseSong)),
+                           isOver(voice) ? std::nullopt : gapBetween(queue, voice, base));
+        if (const auto *found = std::get_if<Mashups::Recipe>(&recipe))
+            if (auto why = whyRepeated(queue, *found))
+                return refused(*std::move(why));
+        return recipe;
     }
     std::optional<CommandError> makeMashup(const Id &voice, const Id &base)
     {
@@ -2763,6 +2828,9 @@ struct Room::Impl
         // Songs may still fill it before the new one is ready, which then enters anyway.
         if (auto full = whyFull(project().queue, held(moment())))
             return refused(*std::move(full));
+        // The other one may have entered since the person or the AI asked for this one.
+        if (auto why = whyRepeated(project().queue, recipe))
+            return refused(*std::move(why));
         // The person who gives up on one to make another does not have to wait for the first to stop.
         if (mashups.isStopping() && !nextMashup)
         {
@@ -2773,6 +2841,9 @@ struct Room::Impl
         LastMashup started{generateId(), recipe.voice.name, recipe.base.name, Mashup{}};
         if (auto error = mashups.make(std::move(recipe)))
             return error;
+        // An order that was asked for before may still part the two songs.
+        if (mashups.joining())
+            calculation.reset();
         editing.reset();
         latestMashup = std::move(started);
         latestMashupEntry.clear();

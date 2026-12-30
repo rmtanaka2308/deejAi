@@ -4813,6 +4813,32 @@ TEST_CASE("Whatever changes in the queue around a mashup, nothing is missing or 
     undo();
 }
 
+// What the person did when they heard the same passage twice (#595).
+TEST_CASE("A mashup that ended at the end of the queue joins its two songs once it is moved between them", "[bridge]")
+{
+    Bridging session;
+    session.addSteps("Maré", {.volumeDb = -3});
+    session.addSteps("Lume", {.beats = 88, .volumeDb = -6});
+    session.addSteps("Farol", {.beats = 72});
+    session.settle(3);
+    const auto voice = session.place("Maré"), base = session.place("Lume"), other = session.place("Farol");
+    session.separator->hold = true;
+    session.start();
+    session.waitStep("separating");
+    REQUIRE_FALSE(session.room->move(other, voice));
+    session.separator->hold = false;
+    CHECK(session.waitEnd()["text"].str().find("não estão mais em seguida") != std::string::npos);
+    session.ready(4);
+    session.requireMix({"Maré", "Farol", "Lume", bridgeName});
+
+    REQUIRE_FALSE(session.room->move(other, session.song(bridgeName).entryId));
+    REQUIRE_FALSE(session.room->move(session.song(bridgeName).entryId, voice));
+    session.ready(4);
+    session.requireMix({"Maré", bridgeName, "Lume", "Farol"});
+    session.checkVoiceGoesOn();
+    session.checkBaseGoesOn();
+}
+
 TEST_CASE("Somebody sings in the whole mashup, even when the loudest part of the song has no voice", "[bridge]")
 {
     const bool sings = GENERATE(true, false);

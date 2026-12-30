@@ -134,9 +134,7 @@ std::string whyNotSeparated(const JobError &error, const std::string &name)
 // that do not join two songs (ADR 0016).
 void enterQueue(JobSuccess &song, const Id &entry, const std::optional<Id> &after = {})
 {
-    auto &made = std::get<ImportMediaCommand>(song.commands.front());
-    // Only there does it join its two songs.
-    made.mashup->bridge = after.has_value();
+    const auto &made = std::get<ImportMediaCommand>(song.commands.front());
     const auto media = made.id;
     auto fileName = made.title + ".wav";
     // In the name of a file they would look like a folder.
@@ -152,8 +150,10 @@ void enterQueue(JobSuccess &song, const Id &entry, const std::optional<Id> &afte
 }
 } // namespace
 
-Mashups::Mashups(MashupTools tools, JobManager &jobs, const CommandBus &bus, GapBetween gapBetween)
-    : tools_(std::move(tools)), jobs_(jobs), bus_(bus), gapBetween_(std::move(gapBetween))
+Mashups::Mashups(MashupTools tools, JobManager &jobs, const CommandBus &bus, GapBetween gapBetween,
+                 WhyRepeated whyRepeated)
+    : tools_(std::move(tools)), jobs_(jobs), bus_(bus), gapBetween_(std::move(gapBetween)),
+      whyRepeated_(std::move(whyRepeated))
 {
     if (const auto &project = tools_.files.directory(); !project.empty())
         media::removeUnfinishedMashups(project);
@@ -442,12 +442,13 @@ std::optional<Mashups::End> Mashups::build()
     mashup.voiceSemitones = parts.reason.voiceSemitones;
     // Each part goes on as loud as its song plays. In the file, and not in the volume of the track, because a track has
     // only one volume and a limit for it.
-    if (joins)
+    // Also when something came between the two, because the person may still put it there (#595).
+    if (isBridge)
         mashup.volumes = media::MashupVolumes{voice.volumeDb, base.volumeDb};
     auto prepared = media::prepareMashupJob(
         std::move(mashup),
-        {parts.voice, parts.backing, parts.reason.voiceSpeed, parts.reason.voiceSemitones, 0, 0, joins}, tools_.render,
-        bus_, tools_.files.directory());
+        {parts.voice, parts.backing, parts.reason.voiceSpeed, parts.reason.voiceSemitones, 0, 0, isBridge},
+        tools_.render, bus_, tools_.files.directory());
     auto *job = std::get_if<JobDefinition>(&prepared);
     if (!job)
         return stop(Notice::Tone::Error, media::kMashupFailed);
@@ -470,21 +471,23 @@ std::optional<Mashups::End> Mashups::build()
 std::optional<JobError> Mashups::place(JobSuccess &song)
 {
     const auto &made = std::get<ImportMediaCommand>(song.commands.front());
-    const auto gap = made.mashup->bridge ? gapOf(making_->recipe) : std::nullopt;
+    // An undo may have brought back another one of the same pair meanwhile.
+    if (auto why = whyRepeated_ ? whyRepeated_(making_->recipe) : std::nullopt)
+    {
+        media::discardMashup(made, tools_.files);
+        return JobError{ErrorCode::InvalidTarget, "job", *std::move(why)};
+    }
+    const auto gap = gapOf(making_->recipe);
     if (gap && gap->played > made.mashup->voice.startSample)
     {
         media::discardMashup(made, tools_.files);
         return JobError{ErrorCode::InvalidTarget, "job", tooLate(making_->recipe.voice.name)};
     }
     making_->isBetween = gap.has_value();
-    if (!gap)
-    {
-        enterQueue(song, making_->entry);
-        return {};
-    }
     // The file already has the volumes of the two songs.
-    std::get<ImportResult>(song.result).gainDb = 0;
-    enterQueue(song, making_->entry, making_->recipe.voice.entry);
+    if (making_->recipe.isBridge)
+        std::get<ImportResult>(song.result).gainDb = 0;
+    enterQueue(song, making_->entry, gap ? std::optional(making_->recipe.voice.entry) : std::nullopt);
     return {};
 }
 
@@ -495,7 +498,10 @@ Mashups::End Mashups::finish(const JobStatus &status)
     if (status.state == JobState::Done)
         return {Notice::Tone::Success,
                 making.isBetween ? "Mashup adicionado entre “" + voice.name + "” e “" + base.name + "”."
-                                 : "Mashup adicionado ao fim da fila.",
+                : isBridge       ? "“" + voice.name + "” e “" + base.name +
+                                 "” não estão mais em seguida na fila, então o mashup entrou no fim dela. Coloque-o "
+                                 "entre as duas para ligá-las."
+                           : "Mashup adicionado ao fim da fila.",
                 making.entry};
     if (status.state == JobState::Cancelled)
         return {Notice::Tone::Info, "Mashup cancelado", {}, std::move(making.recipe)};
