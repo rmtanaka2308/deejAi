@@ -144,7 +144,7 @@ export function Guide({ agent, step, status, system, checking, missed, onCheck, 
         <ol className="flex list-none flex-col gap-4">
           <Do icon={KeyRound} title={`Defina ${guide.envVar} no ambiente antes de iniciar o deejAi`}>
             <Command text={guide.example[system]} say={say} />
-            <span className={small}>Configure a variável fora do app (com a sua chave pessoal) e reinicie o deejAi.</span>
+            <span className={small}>Crie uma chave em openrouter.ai/settings/keys. Execute o comando no {system === 'windows' ? 'PowerShell' : 'Bash'}, cole a chave quando o terminal pedir e pressione Enter. Feche o deejAi e abra o executável pelo mesmo terminal.</span>
           </Do>
           <Do icon={Info} title="Só modelos gratuitos e envio de dados">
             <span className={small}>{`${freeOnly} ${privacy}`}</span>

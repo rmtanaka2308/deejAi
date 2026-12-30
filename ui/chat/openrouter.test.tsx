@@ -53,6 +53,7 @@ describe('OpenRouter identity and model filtering', () => {
         models: [
           freeModel('openrouter/free', 'OpenRouter Free', { isDefault: true }),
           freeModel('openai/gpt-4o', 'GPT-4o (paid)'),
+          freeModel('example/dj:online:free', 'Modelo com extra pago'),
           freeModel('meta-llama/llama-3.3-70b-instruct:free', 'Llama 3.3 70B Free'),
           freeModel('anthropic/claude-sonnet-4', 'Sonnet (paid)'),
         ],
@@ -167,8 +168,8 @@ describe('OpenRouter status, errors and configuration guide', () => {
 
   it('guides setting OPENROUTER_API_KEY before launch without asking for a secret or CLI login', () => {
     for (const [system, envExample] of [
-      ['windows', '$env:OPENROUTER_API_KEY="SUA_CHAVE"'],
-      ['linux', 'export OPENROUTER_API_KEY="SUA_CHAVE"'],
+      ['windows', 'Read-Host -AsSecureString'],
+      ['linux', 'read -rs OPENROUTER_API_KEY'],
     ] as const) {
       const html = renderToStaticMarkup(
         <Guide agent="openrouter" step="login" system={system} checking={false} missed={false}
@@ -178,6 +179,7 @@ describe('OpenRouter status, errors and configuration guide', () => {
       const shown = text(html)
       expect(shown).toContain('OPENROUTER_API_KEY')
       expect(shown).toContain(envExample)
+      expect(shown).toContain('mesmo terminal')
       expect(shown).toContain('conta padrão única')
       expect(shown).toContain('sem pasta')
       expect(shown).toContain('sem login por CLI')

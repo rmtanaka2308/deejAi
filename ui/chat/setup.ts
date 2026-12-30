@@ -84,8 +84,8 @@ export const guides: Record<ChatAgentKind, Guide> = {
     short: 'Modelos grátis via API',
     envVar: 'OPENROUTER_API_KEY',
     example: {
-      windows: '$env:OPENROUTER_API_KEY="SUA_CHAVE"',
-      linux: 'export OPENROUTER_API_KEY="SUA_CHAVE"',
+      windows: '$env:OPENROUTER_API_KEY = [System.Net.NetworkCredential]::new("", (Read-Host -AsSecureString)).Password',
+      linux: 'read -rs OPENROUTER_API_KEY && export OPENROUTER_API_KEY',
     },
   },
 }

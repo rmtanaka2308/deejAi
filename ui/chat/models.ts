@@ -4,7 +4,8 @@ import { plain } from './draft'
 import type { ChatState } from './state'
 import { agentNames, openRouterDefaultModel, usualModel } from './texts'
 
-export const isFreeOpenRouterModelId = (id: string) => id === openRouterDefaultModel || id.endsWith(':free')
+export const isFreeOpenRouterModelId = (id: string) =>
+  id.length <= 200 && (id === openRouterDefaultModel || /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+:free$/.test(id))
 
 export type ModelRow = {
   agent: ChatAgentKind

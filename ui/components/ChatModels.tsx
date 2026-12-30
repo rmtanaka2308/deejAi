@@ -1,7 +1,7 @@
 import { Check, ChevronDown, ChevronUp, CircleX, CodeXml, LoaderCircle, Route, Search, Sparkle, TriangleAlert, type LucideIcon } from 'lucide-react'
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject, type SyntheticEvent } from 'react'
 import { modelRows, type ModelRow } from '../chat/models'
-import { solutionText, stateText, stepOf } from '../chat/setup'
+import { solutionText, stateText } from '../chat/setup'
 import type { ChatAct, ChatState } from '../chat/state'
 import { agentNames, effortNames, modelInUse, modelSpoken, openRouterDefaultModel, problemText, usualModel } from '../chat/texts'
 import type { ChatAgentKind, ChatEffort } from '../contract.generated'
@@ -107,17 +107,15 @@ function ModelList({ chat, act, say, first, search, close, openGuide }: Props & 
   const used = aimed?.ready ? modelInUse(aimed) : undefined
   const aimedOpenRouter = aimed?.agent === 'openrouter'
   // The levels belong to that model, so they leave while another agent is in sight.
-  const rawEfforts = searching || tab === aimed?.agent
-    ? aimedOpenRouter ? [] : aimed?.models?.find(({ id }) => id === used?.id)?.efforts
+  const showEffort = !away && (searching ? !aimedOpenRouter : tab !== 'openrouter')
+  const efforts = showEffort && (searching || tab === aimed?.agent)
+    ? aimed?.models?.find(({ id }) => id === used?.id)?.efforts
     : undefined
-  const efforts = rawEfforts
   const isOther = turns.length > 0 && !away && (searching ? !!rows[active] && rows[active].agent !== chosen : tab !== chosen)
   const note = failed && refusal ? refusal
     : isOther ? 'Trocar de agente começa uma conversa nova.'
     : !away && !searching && tab === 'openrouter'
-      ? seen.models?.length
-        ? 'Só modelos grátis (:free) com ferramentas. Padrão: openrouter/free. Sem esforço.'
-        : 'Só modelos grátis (:free) com ferramentas. Padrão: openrouter/free. Os outros modelos aparecem aqui quando o OpenRouter informa a lista.'
+      ? 'O padrão openrouter/free escolhe um modelo gratuito que aceita as ferramentas do DJ.'
     : !away && !searching && !seen.models?.length ? `Os outros modelos aparecem aqui quando o ${agentNames[tab]} informa a lista.`
     : efforts?.length ? 'Mais esforço pensa melhor, demora mais e gasta mais da sua cota.' : undefined
 
@@ -213,7 +211,7 @@ function ModelList({ chat, act, say, first, search, close, openGuide }: Props & 
   return <div ref={box} data-slot="chat-models" onKeyDownCapture={onKeyDownCapture} onKeyDown={onKeyDown}
     onFocus={alone(kept.onFocus)} onClick={alone(kept.onClick)} onBlur={alone(kept.onBlur)}
     className="flex h-[18lh] min-h-0 w-[66ch] max-w-full flex-col">
-    <div className={'grid min-h-0 flex-1 ' + (away ? 'grid-cols-[auto_minmax(0,1fr)]' : 'grid-cols-[auto_minmax(0,1fr)_min(20ch,40%)]')}>
+    <div className={'grid min-h-0 flex-1 ' + (!showEffort ? 'grid-cols-[auto_minmax(0,1fr)]' : 'grid-cols-[auto_minmax(0,1fr)_min(20ch,40%)]')}>
       <div role="toolbar" aria-label="IA" aria-orientation="vertical" className="flex flex-col gap-1 border-r border-border bg-background p-1">
         {agents.map(({ agent, ready, problem }) => {
           const name = agentNames[agent] + (ready ? '' : problem ? ', não está pronto' : ', verificando'), here = !searching && agent === tab
@@ -263,9 +261,9 @@ function ModelList({ chat, act, say, first, search, close, openGuide }: Props & 
           {!count && <p className="p-4 text-center text-muted-foreground">Nenhum modelo encontrado.</p>}
         </div>}
       </div>
-      {!away && <div className="min-h-0 overflow-y-auto border-l border-border bg-background p-1">{efforts && <>
+      {showEffort && <div className="min-h-0 overflow-y-auto border-l border-border bg-background p-1">{efforts && <>
         <p id={id + 'effort'} className="px-2 py-1 text-sm text-muted-foreground">Esforço
-          <strong className="block font-semibold text-foreground wrap-anywhere">{used?.name ?? openRouterDefaultModel}</strong></p>
+          <strong className="block font-semibold text-foreground wrap-anywhere">{used?.name}</strong></p>
         {efforts.length ? <div role="radiogroup" aria-labelledby={id + 'effort'}>{efforts.map((effort, i) => {
           const isOn = aimed!.effort === effort
           return <Tooltip key={effort} text={isOn ? isAgain : undefined} side="right">
@@ -273,7 +271,7 @@ function ModelList({ chat, act, say, first, search, close, openGuide }: Props & 
               onClick={() => void level(effort)} className={option + 'hover:bg-secondary ' + (isOn ? 'bg-secondary' : '')}>
               <Bars effort={effort} />{effortNames[effort]}{isOn && <Check className="ml-auto text-primary" />}</div>
           </Tooltip>
-        })}</div> : <p className="px-2 py-1 text-sm text-muted-foreground">{aimedOpenRouter ? 'Sem esforço neste agente.' : 'Este modelo não tem níveis.'}</p>}
+        })}</div> : <p className="px-2 py-1 text-sm text-muted-foreground">Este modelo não tem níveis.</p>}
         <span hidden id={id + 'again'}>{isAgain}</span>
       </>}</div>}
     </div>
