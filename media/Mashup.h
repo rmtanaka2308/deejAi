@@ -51,6 +51,8 @@ struct MashupOptions
     // the sum may pass full scale there: it is limited where it is heard, like the sum of any two songs. Absent, the
     // voice gets the loudness of the base, and the sum fits.
     std::optional<MashupVolumes> volumes;
+    // Keep the shared voice at the start and base at the end complementary to the room's 5 ms fades.
+    bool bridge = false;
 
     // Never overwritten. Temporary files go to the same folder and are gone when the call returns.
     std::filesystem::path outputPath;
