@@ -28,6 +28,24 @@ inline constexpr auto kNotOverYet = "Só dá para colocar de novo na fila uma m�
 inline constexpr auto kAlreadyBack = "Esta música já voltou para a fila.";
 inline constexpr auto kNotInQueue = "Esta música não está mais na fila.";
 inline constexpr auto kNotInProject = "Esta música não está no projeto.";
+inline constexpr auto kSplitsMashup =
+    "Não dá para colocar uma música no meio de um mashup. Tire o mashup no × primeiro.";
+inline constexpr auto kInMashup = "Esta música faz parte de um mashup. Tire o mashup no × primeiro.";
+inline constexpr auto kPlayInMashup =
+    "Esta música faz parte de um mashup. Toque a primeira música do mashup ou tire o mashup no ×.";
+
+// Contiguous range [first, last] of entries joined by active bridge mashups containing `index`.
+struct BridgeBlock
+{
+    std::size_t first = 0;
+    std::size_t last = 0;
+    bool isBlock() const
+    {
+        return first < last;
+    }
+};
+bool isBridgeAt(const std::vector<QueueEntry> &queue, const std::vector<MediaItem> &media, std::size_t index);
+BridgeBlock bridgeBlock(const std::vector<QueueEntry> &queue, const std::vector<MediaItem> &media, std::size_t index);
 
 // What the playback keeps in its place. It always comes from the project, also for the queue of a draft.
 struct Held
@@ -73,12 +91,15 @@ QueueEdit putSong(const ProjectSnapshot &project, const Held &held, const Id &me
 // one, and then the place is of the person, or at the end.
 QueueEdit putBack(const ProjectSnapshot &project, const Held &held, const Id &song,
                   const std::optional<Id> &after = std::nullopt);
-// Without `after`, or with one that already played, the song becomes the next one.
+// Without `after`, or with one that already played, the song becomes the next one. When `media` is given, songs joined
+// by an active bridge mashup move as a single block and nothing can enter in the middle of a block.
 QueueEdit moveSong(const std::vector<QueueEntry> &queue, const Held &held, const Id &song,
-                   const std::optional<Id> &after);
+                   const std::optional<Id> &after, const std::vector<MediaItem> &media = {});
 // Only out of the queue. The Sala takes it out of the mix when this enters the project, so a clip that it moved in the
-// meantime is no conflict with the request.
-QueueEdit removeSong(const std::vector<QueueEntry> &queue, const Held &held, const Id &song);
+// meantime is no conflict with the request. When `media` is given, a song joined by an active bridge mashup cannot be
+// removed directly; only removing the bridge itself unlinks them.
+QueueEdit removeSong(const std::vector<QueueEntry> &queue, const Held &held, const Id &song,
+                     const std::vector<MediaItem> &media = {});
 // Turns shuffle on or off (RF-31). On, it draws a place for each song that is free, by the rules of ShuffleOrder.h: one
 // move for each of them, not fixed and in the order of the queue, which is how refit() knows the order. Off, the queue
 // stays, and the app orders it later. No commands when it already is so.

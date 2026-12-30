@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { Transport } from '../commands'
 import type { RoomStatus } from '../contract.generated'
 import { createRoom } from './connection'
-import { announcement, applyDraft, moveKey, moveTo, startMove } from './rules'
+import { announcement, applyDraft, bridgeBlock, moveKey, moveTo, preview, splitsBridge, startMove } from './rules'
 import { scenes } from './scenes'
 import type { QueuedSong, RoomState } from './state'
 import { show } from './testing'
@@ -43,7 +43,7 @@ it('shows a bridge mashup as a link icon between its two songs, outside queue co
   expect(page.html).not.toContain('>04<')
   expect(page.names.some(name => name.includes('Tocar Voz de Brisa'))).toBe(false)
   expect(page.names.some(name => name.includes('Remover Voz de Brisa'))).toBe(false)
-  const link = page.button(/Mashup.*Brisa.*Lume/i)
+  const link = page.button(/^Mashup.*Brisa.*Lume/i)
   expect(link.props['aria-expanded']).toBeDefined()
 
   // Separated or non-bridge mashup remains a normal song row.
@@ -56,14 +56,21 @@ it('shows a bridge mashup as a link icon between its two songs, outside queue co
   expect(normal.button('Remover Voz de Brisa com a base de Lume')).toBeDefined()
 })
 
-// Criterion 2: closed bridge detail exposes neither focusable nor readable "Tirar mashup";
-// once opened, it shows voice, base and lets the person remove the mashup (or explains why it is blocked).
-it('keeps bridge details out of focus and screen readers while closed, and shows voice, base and remove when opened', () => {
+// Criterion 2 (#554, #611): closed bridge detail keeps Voz/Base details closed, while offering a direct × button
+// beside "Mashup · pronto" to unlink the two songs without accidentally removing either song row.
+it('keeps bridge details closed while exposing a direct × button to unlink and blocking row removal', () => {
   const closed = show(bridgedQueue)
-  const link = closed.button(/Mashup.*Brisa.*Lume/i)
+  const link = closed.button(/^Mashup.*Brisa.*Lume/i)
   expect(link.props['aria-expanded']).toBe(false)
-  expect(closed.buttons.some(({ name }) => /Tirar mashup/i.test(name))).toBe(false)
-  expect(closed.heard).not.toMatch(/Tirar mashup/i)
+  expect(closed.heard).not.toMatch(/Voz:/i)
+  // Direct × button unlinks only the bridge mashup.
+  expect(closed.click('Tirar mashup entre Brisa e Lume')).toEqual([{ type: 'removeSong', songId: 'm1' }])
+  // Removing either joined song row directly is blocked while the mashup links them.
+  expect(closed.button('Remover Brisa').props['aria-disabled']).toBe(true)
+  expect(closed.button('Remover Lume').props['aria-disabled']).toBe(true)
+  expect(closed.button('Remover Pulso').props['aria-disabled']).toBeUndefined()
+  expect(closed.click('Remover Brisa')).toEqual([])
+  expect(closed.click('Remover Lume')).toEqual([])
 })
 
 // Criterion 3: when the first song plays, "A seguir" shows the next song (not the mashup) and indicates mashup;
@@ -185,20 +192,30 @@ it('offers Mashup in the transition editor when the pair fits, blocks it with re
   })
 })
 
-// Criterion 6: moving a song across a bridge lands in the exact visual place.
-it('moves songs by keyboard and pointer to the visual place across a bridge', () => {
+// Criterion 6 (#554, #611): mashup-linked songs move as a single block and nothing can be inserted between them.
+it('moves mashup-linked songs as a single block and prevents inserting another song between them', () => {
   const { queue } = bridgedQueue
   // Visual list is [brisa (1), lume (2), pulso (3)]; m1 bridges brisa -> lume.
+  expect(bridgeBlock(queue, 'brisa').songs.map(s => s.id)).toEqual(['brisa', 'm1', 'lume'])
+  expect(bridgeBlock(queue, 'lume').songs.map(s => s.id)).toEqual(['brisa', 'm1', 'lume'])
+  expect(splitsBridge(queue, 1)).toBe(true)
+  expect(splitsBridge(queue, 0)).toBe(false)
+  expect(splitsBridge(queue, 2)).toBe(false)
+
+  // Moving pulso up jumps over the [brisa, m1, lume] block instead of landing between brisa and lume.
   const fromPulso = startMove(queue, 'pulso')
   const up = moveKey({ key: 'ArrowUp' }, fromPulso, queue)
-  expect(up?.say).toBe('Pulso, posição 2 de 3.')
+  expect(up?.say).toBe('Pulso, posição 1 de 3.')
   const confirmed = moveKey({ key: 'Enter' }, up!.move!, queue)
-  expect(confirmed?.action).toEqual({ type: 'moveSong', songId: 'pulso', afterId: 'brisa' })
+  expect(confirmed?.action).toEqual({ type: 'moveSong', songId: 'pulso', afterId: undefined })
 
   // Dropping pulso at visual index 2 (after lume) must use afterId = 'lume', not 'm1'.
   expect(moveTo(queue, 'pulso', 2)).toEqual({ songId: 'pulso', afterId: 'lume' })
-  // Dropping brisa at visual index 1 (after lume) must use afterId = 'lume'.
-  expect(moveTo(queue, 'brisa', 1)).toEqual({ songId: 'brisa', afterId: 'lume' })
+  // Moving either brisa or lume moves the whole [brisa, m1, lume] block after pulso.
+  const movedBlock = moveTo(queue, 'brisa', 1)
+  expect(movedBlock).toEqual({ songId: 'brisa', afterId: 'pulso' })
+  expect(preview(queue, movedBlock).songs.map(s => s.id)).toEqual(['pulso', 'brisa', 'm1', 'lume'])
+  expect(preview(queue, moveTo(queue, 'lume', 1)).songs.map(s => s.id)).toEqual(['pulso', 'brisa', 'm1', 'lume'])
   // Confirming lume without moving is a no-op even though raw queue has m1 before it.
   expect(moveKey({ key: 'Enter' }, startMove(queue, 'lume'), queue)?.action).toBeUndefined()
 })

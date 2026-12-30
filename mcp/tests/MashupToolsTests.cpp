@@ -1009,7 +1009,7 @@ TEST_CASE("A pair whose mashup is still to come gets no other one, wherever that
 
     SECTION("Away from its two songs, which are in a row again")
     {
-        REQUIRE_FALSE(desk.room->move(desk.id(newSong), desk.id("Farol")));
+        REQUIRE(desk.bus.execute(MoveInQueueCommand{desk.id(newSong), desk.id("Farol")}).ok);
         desk.turns();
         REQUIRE(desk.names() == Names{"Maré", "Lume", "Farol", newSong});
         isRefused();
@@ -1020,7 +1020,7 @@ TEST_CASE("A pair whose mashup is still to come gets no other one, wherever that
     }
     SECTION("When only one of the two is next to it")
     {
-        REQUIRE_FALSE(desk.room->move(desk.id("Lume"), desk.id("Farol")));
+        REQUIRE(desk.bus.execute(MoveInQueueCommand{desk.id("Lume"), desk.id("Farol")}).ok);
         desk.turns();
         REQUIRE(desk.names() == Names{"Maré", newSong, "Farol", "Lume"});
         isRefused();
@@ -1071,9 +1071,20 @@ TEST_CASE("Moving a song never leaves two mashups of the same pair one after the
     REQUIRE(desk.bus.executeGroup("Add", {AddToQueueCommand{copy, "Outra vez.wav"}, LinkQueueEntryCommand{copy, media}})
                 .ok);
     desk.turns();
-    const Names before{"Maré", newSong, "Lume", "Farol", "Outra vez"};
-    REQUIRE(desk.names() == before);
+    // Inside an active bridge block, moving another song there is refused because it would split the mashup.
     for (const auto &after : {desk.id(newSong), desk.id("Maré")})
+    {
+        const auto error = desk.room->move(copy, after);
+        REQUIRE(error);
+        CHECK(error->message == room::kSplitsMashup);
+    }
+    // Away from the pair, two standalone mashups of the same pair still cannot end up in a row.
+    REQUIRE(desk.bus.execute(MoveInQueueCommand{desk.id(newSong), desk.id("Farol")}).ok);
+    REQUIRE(desk.bus.execute(MoveInQueueCommand{copy, desk.id("Lume")}).ok);
+    desk.turns();
+    const Names before{"Maré", "Lume", "Outra vez", "Farol", newSong};
+    REQUIRE(desk.names() == before);
+    for (const auto &after : {desk.id("Farol"), desk.id(newSong)})
     {
         const auto error = desk.room->move(copy, after);
         REQUIRE(error);
@@ -1086,8 +1097,8 @@ TEST_CASE("Moving a song never leaves two mashups of the same pair one after the
         CHECK(desk.names() == before);
     }
     // Elsewhere it is a choice like any other.
-    CHECK_FALSE(desk.room->move(copy, desk.id("Lume")));
-    CHECK(desk.names() == Names{"Maré", newSong, "Lume", "Outra vez", "Farol"});
+    CHECK_FALSE(desk.room->move(copy, desk.id("Maré")));
+    CHECK(desk.names() == Names{"Maré", "Outra vez", "Lume", "Farol", newSong});
 }
 
 TEST_CASE("Other pairs, other places of the same songs and a mashup that played do not count as a repeated one",

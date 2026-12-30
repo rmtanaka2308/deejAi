@@ -2210,7 +2210,7 @@ struct Room::Impl
         if (editing->bridge)
         {
             auto next = project();
-            const auto removed = removeSong(next.queue, held(when), *editing->bridge);
+            const auto removed = removeSong(next.queue, held(when), *editing->bridge, next.media);
             if (const auto *error = std::get_if<CommandError>(&removed))
                 return *error;
             std::erase_if(next.queue, [&](const QueueEntry &entry) { return entry.id == *editing->bridge; });
@@ -2415,13 +2415,15 @@ struct Room::Impl
         follow();
         const auto when = moment();
         auto next = project();
-        const auto moved = moveSong(next.queue, held(when), song, after);
+        const auto moved = moveSong(next.queue, held(when), song, after, next.media);
         if (const auto *error = std::get_if<CommandError>(&moved))
             return *error;
         const auto &commands = std::get<std::vector<Command>>(moved);
         if (commands.empty())
             return {};
-        place(next.queue, song, std::get<MoveInQueueCommand>(commands.front()).afterId);
+        for (const auto &command : commands)
+            if (const auto *step = std::get_if<MoveInQueueCommand>(&command))
+                place(next.queue, step->entryId, step->afterId);
         if (auto error = repeatsInARow(next.queue))
             return error;
         return edit("Mudar a ordem da fila", commands, next, when);
@@ -2432,7 +2434,7 @@ struct Room::Impl
         follow();
         const auto when = moment();
         auto next = project();
-        const auto removed = removeSong(next.queue, held(when), song);
+        const auto removed = removeSong(next.queue, held(when), song, next.media);
         if (const auto *error = std::get_if<CommandError>(&removed))
             return *error;
         std::erase_if(next.queue, [&](const QueueEntry &entry) { return entry.id == song; });
@@ -3213,20 +3215,33 @@ struct Room::Impl
                                                const std::optional<std::string> &leaving) const
     {
         const auto &songs = timeline().songs;
+        const auto &queue = project().queue;
+        const auto entry = std::ranges::find(queue, id, &QueueEntry::id);
         const auto song = std::ranges::find(songs, id, &PlacedSong::entryId);
         if (song == songs.end())
         {
-            const auto entry = std::ranges::find(project().queue, id, &QueueEntry::id);
-            if (entry == project().queue.end())
+            if (entry == queue.end())
                 return CommandError{ErrorCode::NotFound, kNotInQueue};
             if (!isRead(*entry))
                 return refused(kSongIsBeingRead);
             if (songs.empty())
                 return refused("Não foi possível trocar de música agora. Tente de novo.");
+            if (hasBridge)
+            {
+                const auto idx = std::size_t(entry - queue.begin());
+                if (const auto block = bridgeBlock(queue, project().media, idx); block.isBlock() && idx > block.first)
+                    return refused(kPlayInMashup);
+            }
             return leaving ? std::optional(refused(*leaving)) : std::nullopt;
         }
         if (std::size_t(song - songs.begin()) <= currentIndex(timeline(), when.now))
             return refused(kAlreadyPlayed);
+        if (hasBridge && entry != queue.end())
+        {
+            const auto idx = std::size_t(entry - queue.begin());
+            if (const auto block = bridgeBlock(queue, project().media, idx); block.isBlock() && idx > block.first)
+                return refused(kPlayInMashup);
+        }
         return leaving ? std::optional(refused(*leaving)) : std::nullopt;
     }
 
@@ -3430,20 +3445,34 @@ struct Room::Impl
             return changeTo(song, how, current + 1, when, {}, inCurrentStep, requested);
         const auto entering = isUnheard ? current : current + 1;
         const auto after = entering > 0 ? std::optional(songs[entering - 1].entryId) : std::nullopt;
-        return changeTo(song, isUnheard ? SongChange::Cut : how, entering, when, MoveInQueueCommand{song, after},
-                        inCurrentStep, requested);
+        std::vector<MoveInQueueCommand> moves;
+        const auto &queue = project().queue;
+        const auto entry = std::ranges::find(queue, song, &QueueEntry::id);
+        if (hasBridge && entry != queue.end())
+        {
+            const auto block = bridgeBlock(queue, project().media, std::size_t(entry - queue.begin()));
+            auto prev = after;
+            for (std::size_t i = block.first; i <= block.last; ++i)
+            {
+                moves.push_back(MoveInQueueCommand{queue[i].id, prev});
+                prev = queue[i].id;
+            }
+        }
+        else
+            moves.push_back(MoveInQueueCommand{song, after});
+        return changeTo(song, isUnheard ? SongChange::Cut : how, entering, when, std::move(moves), inCurrentStep,
+                        requested);
     }
 
     // Makes `song` the one at the place `entering` of the mix, and leads the playback there. `moving` is what the
     // person did to the queue, if anything.
     std::optional<CommandError> changeTo(const Id song, SongChange how, std::size_t entering, const Moment &when,
-                                         const std::optional<MoveInQueueCommand> &moving = {},
-                                         bool inCurrentStep = false,
+                                         std::vector<MoveInQueueCommand> moving = {}, bool inCurrentStep = false,
                                          const std::optional<ImmediateTransition> &requested = {})
     {
         auto after = project();
-        if (moving)
-            place(after.queue, song, moving->afterId);
+        for (const auto &step : moving)
+            place(after.queue, step.entryId, step.afterId);
         auto heard = timeline();
         std::optional<mix::TransitionWish> wish;
         if (requested)
@@ -3521,14 +3550,14 @@ struct Room::Impl
         }
         else
             leaving->skip = {when.now - heard.songs[entering - 1].start,
-                             moving || inCurrentStep ? std::optional(song) : std::nullopt, std::nullopt, wish};
+                             !moving.empty() || inCurrentStep ? std::optional(song) : std::nullopt, std::nullopt, wish};
 
         auto plan = bring(after, after.queue, heard, keep, from);
-        if (moving)
-            plan.commands.insert(plan.commands.begin(), *moving);
+        if (!moving.empty())
+            plan.commands.insert(plan.commands.begin(), moving.begin(), moving.end());
         // Without commands, the change that was coming already starts on that bar.
         if (!plan.commands.empty())
-            if (const auto result = moving && !inCurrentStep
+            if (const auto result = !moving.empty() && !inCurrentStep
                                         ? bus.executeGroup("Tocar uma música da fila", plan.commands)
                                         : bus.executeAutomaticGroup("Ir para a próxima", plan.commands);
                 !result.ok)
@@ -3537,8 +3566,8 @@ struct Room::Impl
                     leaving->skip = before;
                 return CommandError{result.error->code, "Não foi possível trocar de música agora. Tente de novo."};
             }
-        if (moving)
-            isWantedThere(song);
+        for (const auto &step : moving)
+            isWantedThere(step.entryId);
         remember(plan);
         // This change is of now, so going back to before it gives the song its end again.
         keepOpened(entering);
@@ -3761,15 +3790,28 @@ struct Room::Impl
             queued.ready = song != mix.songs.end() || isRead(entry);
             queued.song = song != mix.songs.end() ? describe(*song) : describeEntry(entry);
             queued.reading = isBeingRead(entry.id);
+            const auto at = std::ranges::find(fullQueue, entry.id, &QueueEntry::id);
             if (const auto *why = untouchable.whyNot(entry.id))
                 queued.blocked = *why;
+            else if (hasBridge && at != fullQueue.end())
+            {
+                const auto idx = std::size_t(at - fullQueue.begin());
+                const auto block = bridgeBlock(fullQueue, project().media, idx);
+                if (block.isBlock() && !isBridgeAt(fullQueue, project().media, idx))
+                    for (std::size_t i = block.first; i <= block.last; ++i)
+                        if (const auto *why = untouchable.whyNot(fullQueue[i].id))
+                        {
+                            queued.blocked = *why;
+                            break;
+                        }
+            }
             if (const auto error = cannotPlaySong(entry.id, when, leaving))
                 queued.playBlocked = error->message;
             queued.transition = transitionInto(entry.id, when);
             if (queued.ready && !queued.transition)
                 queued.transitionBlocked = whyNoTransition(entry.id, when);
             queued.replaces = entry.replacesEntryId;
-            if (const auto at = std::ranges::find(fullQueue, entry.id, &QueueEntry::id); at != fullQueue.end())
+            if (at != fullQueue.end())
                 queued.bridge = bridgeAt(fullQueue, std::size_t(at - fullQueue.begin()));
             now.queue.push_back(std::move(queued));
         }

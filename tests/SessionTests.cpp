@@ -4791,38 +4791,69 @@ TEST_CASE("Whatever changes in the queue around a mashup, nothing is missing or 
     session.checkVoiceGoesOn();
     session.checkBaseGoesOn();
 
-    // One change at a time, each one undone before the next.
+    // Songs joined by a ready bridge behave as a single block (#611):
+    // neither endpoint can be removed directly, nothing can be inserted between them,
+    // and moving either song moves the whole block together (with undo/redo).
     const auto mashup = session.song(bridgeName).entryId;
     const auto undo = [&] {
         session.step("undo", 4);
         CHECK((session.bus().snapshot() == whole));
     };
+
+    // Removing either endpoint directly is refused; the block stays intact.
+    const auto removeVoice = session.room->remove(voice);
+    REQUIRE(removeVoice.has_value());
+    CHECK(removeVoice->message == room::kInMashup);
+    const auto removeBase = session.room->remove(base);
+    REQUIRE(removeBase.has_value());
+    CHECK(removeBase->message == room::kInMashup);
+    CHECK((session.bus().snapshot() == whole));
+
+    // Playing the second song directly is refused so the block is not split.
+    const auto playBase = session.room->playSong(base, room::SongChange::Cut);
+    REQUIRE(playBase.has_value());
+    CHECK(playBase->message == room::kPlayInMashup);
+
+    // Only removing the bridge itself (e.g. clicking ×) unlinks the two songs, restoring the original transition.
     session.act("removeSong", "songId", mashup);
     session.ready(3);
     CHECK((session.places() == without));
     undo();
 
-    session.act("removeSong", "songId", voice);
-    session.ready(3);
-    session.requireMix({"Farol", bridgeName, "Lume"});
-    session.checkBaseGoesOn();
-    undo();
+    // Add another upcoming song to test split refusal and moving the whole block around it.
+    session.addSteps("Brisa", {.beats = 72});
+    session.ready(5);
+    const auto brisa = session.place("Brisa");
+    const auto withBrisa = session.bus().snapshot();
 
-    session.act("removeSong", "songId", base);
-    session.ready(3);
-    session.requireMix({"Farol", "Maré", bridgeName});
+    // Inserting another song in the middle of the mashup block is refused.
+    const auto splitAfterVoice = session.room->move(brisa, voice);
+    REQUIRE(splitAfterVoice.has_value());
+    CHECK(splitAfterVoice->message == room::kSplitsMashup);
+    const auto splitAfterBridge = session.room->move(brisa, mashup);
+    REQUIRE(splitAfterBridge.has_value());
+    CHECK(splitAfterBridge->message == room::kSplitsMashup);
+    CHECK((session.bus().snapshot() == withBrisa));
+
+    // Moving either endpoint moves the whole [Maré, bridge, Lume] block together, and undo/redo preserves it.
+    REQUIRE_FALSE(session.room->move(voice, brisa));
+    session.ready(5);
+    session.requireMix({"Farol", "Brisa", "Maré", bridgeName, "Lume"});
     session.checkVoiceGoesOn();
-    undo();
-
-    // Away from there it is a song like any other, and the two meet as before.
-    REQUIRE_FALSE(session.room->move(mashup, base));
-    session.ready(4);
-    session.requireMix({"Farol", "Maré", "Lume", bridgeName});
-    const auto apart = session.places();
-    CHECK((apart[1] == without[1]));
-    CHECK(apart[2].start == without[2].start);
-    CHECK(apart[2].clip.sourceOffsetSamples == without[2].clip.sourceOffsetSamples);
-    undo();
+    session.checkBaseGoesOn();
+    session.step("undo", 5);
+    CHECK((session.bus().snapshot() == withBrisa));
+    session.step("redo", 5);
+    session.requireMix({"Farol", "Brisa", "Maré", bridgeName, "Lume"});
+    session.step("undo", 5);
+    // Moving by the second endpoint moves the same block as a unit.
+    REQUIRE_FALSE(session.room->move(base, brisa));
+    session.ready(5);
+    session.requireMix({"Farol", "Brisa", "Maré", bridgeName, "Lume"});
+    session.checkVoiceGoesOn();
+    session.checkBaseGoesOn();
+    session.step("undo", 5);
+    CHECK((session.bus().snapshot() == withBrisa));
 }
 
 // What the person did when they heard the same passage twice (#595).
@@ -4937,11 +4968,14 @@ TEST_CASE("Two quiet recordings make a mashup that plays, and the queue goes on 
     session.requireMix({"Maré", bridgeName, "Lume"});
 
     session.addSteps("Farol", {.beats = 72});
-    session.ready(4);
-    session.requireMix({"Maré", bridgeName, "Lume", "Farol"});
-    REQUIRE_FALSE(session.room->move(session.place("Farol"), session.place("Maré")));
-    session.ready(4);
-    session.requireMix({"Maré", "Farol", bridgeName, "Lume"});
+    session.addSteps("Brisa", {.beats = 72});
+    session.ready(5);
+    session.requireMix({"Maré", bridgeName, "Lume", "Farol", "Brisa"});
+    CHECK(session.room->move(session.place("Farol"), session.place("Maré")).has_value());
+    REQUIRE_FALSE(session.room->move(session.place("Brisa"), session.place("Lume")));
+    session.ready(5);
+    session.requireMix({"Maré", bridgeName, "Lume", "Brisa", "Farol"});
+    session.act("removeSong", "songId", session.place("Brisa"));
     session.act("removeSong", "songId", session.place("Farol"));
     session.ready(3);
     session.requireMix({"Maré", bridgeName, "Lume"});

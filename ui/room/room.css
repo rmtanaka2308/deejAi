@@ -241,24 +241,30 @@
 
 /* Bridge mashup link between two neighboring songs (BridgeLink.tsx). */
 .room .bridge-link { position: relative; display: flex; justify-content: center; }
+.room .bridge-link.space { opacity: 0; pointer-events: none; }
 .room .bridge-control { display: flex; flex-direction: column; align-items: center; gap: var(--space-xs); width: 100%; }
 .room .bridge-control.compact { align-items: flex-end; }
+.room .bridge-chip {
+  display: inline-flex;
+  align-items: stretch;
+  margin-block: calc(-1 * var(--space-md));
+  position: relative;
+  z-index: 1;
+}
+.room .bridge-chip.compact { margin-block: 0; }
 .room .bridge-icon {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: var(--space-xs);
   min-height: calc(var(--space-xl) + var(--space-xs));
-  margin-block: calc(-1 * var(--space-md));
   padding: var(--space-xs) var(--space-sm);
-  border-radius: var(--space-xl);
+  border-radius: var(--space-xl) 0 0 var(--space-xl);
   background: var(--surface-panel);
   border-color: var(--action);
   color: var(--action);
   font-size: var(--size-small);
   white-space: nowrap;
-  position: relative;
-  z-index: 1;
 }
 .room .bridge-pill {
   display: inline-flex;
@@ -266,11 +272,27 @@
   gap: var(--space-xs);
   min-height: calc(var(--space-xl) + var(--space-xs));
   padding: var(--space-xs) var(--space-sm);
+  border-radius: var(--radius-medium) 0 0 var(--radius-medium);
   font-size: var(--size-small);
   border-color: var(--action);
   color: var(--action);
 }
-.room :is(.bridge-icon, .bridge-pill, .bridge-change, .bridge-detail) svg { width: var(--space-lg); height: var(--space-lg); flex: none; }
+.room .bridge-unlink {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: calc(var(--space-xl) + var(--space-xs));
+  padding: var(--space-xs) var(--space-sm);
+  border-left: 0;
+  border-radius: 0 var(--space-xl) var(--space-xl) 0;
+  background: var(--surface-panel);
+  border-color: var(--action);
+  color: var(--action);
+}
+.room .bridge-chip.compact .bridge-unlink { border-radius: 0 var(--radius-medium) var(--radius-medium) 0; }
+.room .bridge-unlink:not([aria-disabled]):hover { color: var(--danger); border-color: var(--danger); }
+.room :is(.bridge-icon, .bridge-pill, .bridge-unlink, .bridge-change, .bridge-detail) svg { width: var(--space-lg); height: var(--space-lg); flex: none; }
+.room .songs .line.in-mashup { box-shadow: inset 2px 0 0 var(--action); }
 .room .bridge-change { display: inline-flex; align-items: center; gap: var(--space-xs); border-color: var(--action); color: var(--action); }
 .room .bridge-detail {
   display: flex;

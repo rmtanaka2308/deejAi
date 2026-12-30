@@ -1,4 +1,4 @@
-import { AudioLines, Layers, Mic, Trash2 } from 'lucide-react'
+import { AudioLines, Layers, Mic, Trash2, X } from 'lucide-react'
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { Action } from './Action'
 import type { Bridge, QueuedSong, RoomAction } from './state'
@@ -60,10 +60,19 @@ export function BridgeLink({ bridge, nextSongId, editing, compact, act }: {
     onBlur={event => {
       if (open && event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setOpen(false)
     }}>
-    <button ref={opener} type="button" className={compact ? 'bridge-pill' : 'bridge-icon'}
-      aria-label={label} aria-expanded={open} data-tip={tip} onClick={() => setOpen(was => !was)}>
-      <Layers aria-hidden="true" /><span>Mashup · {statusText}</span>
-    </button>
+    <div className={compact ? 'bridge-chip compact' : 'bridge-chip'}>
+      <button ref={opener} type="button" className={compact ? 'bridge-pill' : 'bridge-icon'}
+        aria-label={label} aria-expanded={open} data-tip={tip} onClick={() => setOpen(was => !was)}>
+        <Layers aria-hidden="true" /><span>Mashup · {statusText}</span>
+      </button>
+      <Action className="bridge-unlink" blocked={bridge.blocked}
+        aria-label={`Tirar mashup entre ${voice} e ${base}`}
+        data-tip={bridge.blocked ? `Tirar mashup. ${bridge.blocked}` : 'Tirar mashup e separar as músicas'}
+        onClick={() => {
+          close()
+          act({ type: 'removeSong', songId: bridge.id })
+        }}><X aria-hidden="true" /></Action>
+    </div>
     {open && <div ref={detail} className="panel bridge-detail" role="region" aria-labelledby={heading}>
       <span id={heading} className="spoken">{label}</span>
       <div className="bridge-parts">

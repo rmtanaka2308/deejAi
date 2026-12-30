@@ -114,7 +114,7 @@ export function useDrag<S extends Song = QueuedSong>(
       const { offsetTop, offsetHeight } = other
       // Without a space, it goes where its middle is.
       const edge = !row ? y + now.height / 2 : offsetTop < row.offsetTop ? y : y + now.height
-      return other !== row && offsetTop + offsetHeight / 2 < edge
+      return other !== row && !other.classList.contains('space') && offsetTop + offsetHeight / 2 < edge
     }).length
     const answer = outside && overLine(now) ? open(now.song, Infinity)
       : open(now.song, over(now) ? place : undefined, outside && overPlayer(now))

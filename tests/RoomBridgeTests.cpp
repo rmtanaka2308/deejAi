@@ -89,7 +89,12 @@ TEST_CASE("The Sala marks a bridge on the queue and playback, and clears it when
     separate.turns();
     const auto sepBridge = bridgeEntryId(separate, "Maré", "Lume");
     REQUIRE(rowOf(separate, sepBridge).bridge == expected);
-    REQUIRE_FALSE(separate.room->move(separate.id("Farol"), separate.id("Maré")));
+    // Moving another song into the middle of the block is refused (#611);
+    // if a saved queue or direct command separates the pair, the bridge clears and becomes a normal row again.
+    const auto split = separate.room->move(separate.id("Farol"), separate.id("Maré"));
+    REQUIRE(split.has_value());
+    CHECK(split->message == room::kSplitsMashup);
+    REQUIRE(separate.bus.execute(MoveInQueueCommand{separate.id("Farol"), separate.id("Maré")}).ok);
     separate.turns();
     CHECK_FALSE(rowOf(separate, sepBridge).bridge);
 }

@@ -64,28 +64,81 @@ export const visibleQueue = (queue: QueuedSong[]) => queue.filter(s => !s.bridge
 /** The next song after the current one, skipping a bridge mashup that joins them. */
 export const nextSongOf = (queue: QueuedSong[]) => queue[0]?.bridge ? queue[1] : queue[0]
 
-/** The queue as it would be after the move, and the 1-based visible place of the song in it. */
+/** Contiguous slice of songs joined by active bridge mashups containing `songId`. */
+export function bridgeBlock(queue: QueuedSong[], songId: string) {
+  const index = queue.findIndex(s => s.id === songId)
+  if (index < 0) return { first: -1, last: -1, songs: [] as QueuedSong[] }
+  const isBridgeAt = (i: number) => i > 0 && i + 1 < queue.length && !!queue[i]?.bridge
+  let first = index, last = index
+  if (isBridgeAt(index)) {
+    first = index - 1
+    last = index + 1
+  }
+  while (first >= 2 && isBridgeAt(first - 1)) first -= 2
+  while (last + 2 < queue.length && isBridgeAt(last + 1)) last += 2
+  return { first, last, songs: queue.slice(first, last + 1) }
+}
+
+/** Whether inserting at visible position `index` among `queue` (excluding `excludeIds`) splits a mashup block. */
+export function splitsBridge(queue: QueuedSong[], index: number, excludeIds?: Set<string>): boolean {
+  const remaining = excludeIds ? queue.filter(s => !excludeIds.has(s.id)) : queue
+  if (index === 0) return !!remaining[0]?.bridge
+  const others = visibleQueue(remaining)
+  if (index <= 0 || index >= others.length) return false
+  const before = remaining.findIndex(s => s.id === others[index - 1].id)
+  return before >= 0 && !!remaining[before + 1]?.bridge
+}
+
+/** The queue as it would be after the move, and the 1-based visible place of the moved song (or block start) in it. */
 export function preview(queue: QueuedSong[], { songId, afterId }: Move) {
-  const songs = queue.filter(s => s.id !== songId)
+  const block = bridgeBlock(queue, songId)
+  const ids = new Set(block.songs.map(s => s.id))
+  const songs = queue.filter(s => !ids.has(s.id))
   const index = songs.findIndex(s => s.id === afterId) + 1
-  songs.splice(index, 0, ...queue.filter(s => s.id === songId))
-  const place = visibleQueue(songs).findIndex(s => s.id === songId) + 1
+  songs.splice(index, 0, ...block.songs)
+  const anchor = block.songs[0]?.id ?? songId
+  const place = visibleQueue(songs).findIndex(s => s.id === anchor) + 1
   return { songs, place: place || index + 1 }
 }
 
-/** Where a song is now, as the start of a move. */
+/** Where a song (or its mashup block) is now, as the start of a move. */
 export function startMove(queue: QueuedSong[], songId: string): Move {
-  return { songId, afterId: queue[queue.findIndex(s => s.id === songId) - 1]?.id }
+  const block = bridgeBlock(queue, songId)
+  const first = block.first >= 0 ? block.first : queue.findIndex(s => s.id === songId)
+  return { songId, afterId: queue[first - 1]?.id }
 }
 
 /** The first place a song can go to, counted among the other visible songs. Nothing goes before a transition about to start. */
-export const firstFree = (queue: QueuedSong[], songId: string) =>
-  queue.filter(s => !s.bridge && s.id !== songId).map(s => !!s.blocked).lastIndexOf(true) + 1
+export function firstFree(queue: QueuedSong[], songId: string) {
+  const ids = new Set(bridgeBlock(queue, songId).songs.map(s => s.id))
+  ids.add(songId)
+  return queue.filter(s => !s.bridge && !ids.has(s.id)).map(s => !!s.blocked).lastIndexOf(true) + 1
+}
 
-/** The move to a place counted among the other visible songs, or to the closest one that is free. */
-export function moveTo(queue: QueuedSong[], songId: string, index: number): Move {
-  const others = queue.filter(s => !s.bridge && s.id !== songId)
-  const target = Math.min(Math.max(index, firstFree(queue, songId)), others.length)
+/** The move to a place counted among the other visible songs, or to the closest one that is free and does not split a mashup. */
+export function moveTo(queue: QueuedSong[], songId: string, index: number, direction = 0): Move {
+  const block = bridgeBlock(queue, songId)
+  const ids = new Set(block.songs.map(s => s.id))
+  ids.add(songId)
+  const others = queue.filter(s => !s.bridge && !ids.has(s.id))
+  const min = firstFree(queue, songId)
+  let target = Math.min(Math.max(index, min), others.length)
+  if (splitsBridge(queue, target, ids)) {
+    if (direction < 0) {
+      while (target > min && splitsBridge(queue, target, ids)) target--
+      while (target < others.length && splitsBridge(queue, target, ids)) target++
+    } else if (direction > 0) {
+      while (target < others.length && splitsBridge(queue, target, ids)) target++
+      while (target > min && splitsBridge(queue, target, ids)) target--
+    } else {
+      let up = target, down = target
+      while (up > min && splitsBridge(queue, up, ids)) up--
+      while (down < others.length && splitsBridge(queue, down, ids)) down++
+      const upOk = !splitsBridge(queue, up, ids) && up >= min
+      const downOk = !splitsBridge(queue, down, ids) && down <= others.length
+      target = upOk && (!downOk || target - up <= down - target) ? up : downOk ? down : target
+    }
+  }
   const home = startMove(queue, songId)
   // Returning to its own visual spot keeps any adjacent bridge intact instead of splitting it.
   if (queue.some(s => s.id === songId) && preview(queue, home).place - 1 === target) return home
@@ -109,7 +162,8 @@ export function moveKey({ key }: Key, move: Move, queue: QueuedSong[]): MoveStep
   const from = startMove(queue, move.songId)
   const count = visibleQueue(queue).length
   if (key === 'ArrowUp' || key === 'ArrowDown') {
-    const next = moveTo(queue, move.songId, place - 1 + (key === 'ArrowUp' ? -1 : 1))
+    const dir = key === 'ArrowUp' ? -1 : 1
+    const next = moveTo(queue, move.songId, place - 1 + dir, dir)
     return { move: next, say: `${name}, posição ${preview(queue, next).place} de ${count}.` }
   }
   if (key === 'Escape') return { say: `${name} voltou para a posição ${preview(queue, from).place}.` }

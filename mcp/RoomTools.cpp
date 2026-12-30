@@ -463,6 +463,10 @@ struct RoomTools::Impl
         const auto end = held.songs.begin() + std::ptrdiff_t(held.started);
         if (std::ranges::find(held.songs.begin(), end, song, &Held::Song::id) != end)
             return refusal(room::kAlreadyPlayed);
+        const auto songIndex = std::size_t(entry - project.queue.begin());
+        if (const auto block = room::bridgeBlock(project.queue, project.media, songIndex);
+            block.isBlock() && songIndex > block.first)
+            return refusal(room::kPlayInMashup);
 
         std::optional<room::Room::ImmediateCheck> check;
         if (transition)
@@ -480,7 +484,7 @@ struct RoomTools::Impl
             for (const auto &other : held.songs)
                 if (isQueued(project, other.id))
                     last = other.id;
-            const auto moved = room::moveSong(project.queue, held, song, last);
+            const auto moved = room::moveSong(project.queue, held, song, last, project.media);
             if (const auto *error = std::get_if<CommandError>(&moved))
                 return refusal(error->message);
             commands = std::get<std::vector<Command>>(moved);
@@ -806,7 +810,9 @@ std::vector<Tool> RoomTools::tools()
                     return refusal("Não dá para inserir uma música no meio de uma passagem ou mashup protegido.");
             }
             return impl->edit(draft, "Mudar a ordem da fila",
-                              room::moveSong(draft.snapshot().queue, impl->services.room.held(), song, after), song);
+                              room::moveSong(draft.snapshot().queue, impl->services.room.held(), song, after,
+                                             draft.snapshot().media),
+                              song);
         }));
     tools.push_back(impl->tool(
         "remove_from_queue",
@@ -817,8 +823,10 @@ std::vector<Tool> RoomTools::tools()
             if (impl->restrictions.automatic)
                 return refusal("No modo automático, a IA não pode remover músicas da fila.");
             const auto song = idIn(arguments, "songId");
-            return impl->edit(draft, "Tirar da fila",
-                              room::removeSong(draft.snapshot().queue, impl->services.room.held(), song), song);
+            return impl->edit(
+                draft, "Tirar da fila",
+                room::removeSong(draft.snapshot().queue, impl->services.room.held(), song, draft.snapshot().media),
+                song);
         }));
     tools.push_back(impl->tool(
         "set_shuffle",
