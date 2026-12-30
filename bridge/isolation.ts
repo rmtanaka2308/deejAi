@@ -73,7 +73,7 @@ const CLAUDE_KEPT_VARS = new Set(
 function shouldStripSessionVar(key: string): boolean {
   const upper = key.toUpperCase()
   // The app itself may have been opened by a program that belongs to another session.
-  if (upper === 'CLAUDECODE' || upper === SESSION_TOKEN_VAR) return true
+  if (upper === 'CLAUDECODE' || upper === SESSION_TOKEN_VAR || upper === 'OPENROUTER_API_KEY') return true
   return upper.startsWith('CLAUDE_CODE_') && !CLAUDE_KEPT_VARS.has(upper)
 }
 
@@ -88,6 +88,7 @@ export function buildChildEnv(
   }
   if (!overrides) return env
   for (const [key, value] of Object.entries(overrides)) {
+    if (key.toUpperCase() === 'OPENROUTER_API_KEY') continue
     if (value === undefined) {
       delete env[key]
     } else {

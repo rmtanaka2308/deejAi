@@ -97,14 +97,20 @@ struct Agent final : agent::AgentLink
     std::vector<Kind> asked;
     // The same for the models. A list that is empty stands for a program that does not say.
     std::vector<ModelsQuestion> modelQuestions;
-    std::vector<agent::Model> claudeModels, codexModels;
+    std::vector<agent::Model> claudeModels, codexModels, openRouterModels;
     // What settle() answers.
     agent::AgentStatus claude{Kind::Claude, true, true, {}}, codex{Kind::Codex, true, true, {}};
+    // Most people have no key of it.
+    agent::AgentStatus openRouter{Kind::OpenRouter, true, false, {}};
     std::optional<agent::Error> doesNotOpen{};
 
     std::vector<Start> starts;
     std::optional<Start> conversation{};
 
+    const agent::AgentStatus &statusOf(Kind kind) const
+    {
+        return kind == Kind::Claude ? claude : kind == Kind::Codex ? codex : openRouter;
+    }
     // Answers what the chat asked about the agents and the conversations, and what it asks for because of that.
     void settle()
     {
@@ -113,9 +119,9 @@ struct Agent final : agent::AgentLink
             if (round == 100)
                 throw std::runtime_error("The chat never stops asking.");
             for (auto &[kind, configDir, done] : std::exchange(questions, {}))
-                done(kind == Kind::Claude ? claude : codex);
+                done(statusOf(kind));
             for (auto &[kind, configDir, done] : std::exchange(modelQuestions, {}))
-                done(kind == Kind::Claude ? claudeModels : codexModels);
+                done(kind == Kind::Claude ? claudeModels : kind == Kind::Codex ? codexModels : openRouterModels);
             for (auto &answer : std::exchange(waiting, {}))
                 answer();
         }

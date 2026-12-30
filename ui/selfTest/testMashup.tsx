@@ -32,7 +32,7 @@ export async function testMashup(expect: Expect) {
   }
   async function choose(list: string, song: string) {
     const select = find(list) as HTMLSelectElement
-    select.value = calm.queue.find(({ name }) => name === song)!.id
+    select.value = [...calm.played ?? [], calm.playback!.song, ...calm.queue].find(({ name }) => name === song)!.id
     select.dispatchEvent(new Event('change', { bubbles: true }))
     await pass(20)
   }
@@ -50,11 +50,24 @@ export async function testMashup(expect: Expect) {
     return motion()
   }
   focusIs('Escolher voz', 'when the choice opens')
-  await choose('Escolher voz', 'Brisa')
-  await accepts('brisa', 'lume', 'after choosing Brisa for the voice')
+  // Tocando agora (Maré) and Próxima (Brisa) are removed from the <select> options and used via shortcuts.
+  const voiceOptions = [...(find('Escolher voz') as HTMLSelectElement).options].filter(opt => opt.value).map(opt => opt.text)
+  const baseOptions = [...(find('Escolher base') as HTMLSelectElement).options].filter(opt => opt.value).map(opt => opt.text)
+  expect(!voiceOptions.includes('Maré') && !voiceOptions.includes('Brisa'), 'Tocando agora and Próxima are removed from Voz options', voiceOptions)
+  expect(!baseOptions.includes('Maré') && !baseOptions.includes('Brisa'), 'Tocando agora and Próxima are removed from Base options', baseOptions)
+  await use('Voz: próxima, Brisa')
+  expect(find('Voz: próxima, Brisa')?.getAttribute('aria-pressed') === 'true', 'Próxima shortcut stays pressed in Voz', find('Voz: próxima, Brisa')?.outerHTML ?? '')
+  await accepts('brisa', 'lume', 'after choosing Próxima (Brisa) for the voice')
   await use('Inverter voz e base')
   focusIs('Inverter voz e base', 'after changing the sides')
+  expect(find('Base: próxima, Brisa')?.getAttribute('aria-pressed') === 'true', 'after swap, Próxima shortcut is pressed in Base', find('Base: próxima, Brisa')?.outerHTML ?? '')
   await accepts('lume', 'brisa', 'after changing the sides')
+  await use('Voz: tocando agora, Maré')
+  expect(find('Base: tocando agora, Maré')?.getAttribute('aria-disabled') === 'true', 'choosing Maré in Voz blocks Maré in Base', find('Base: tocando agora, Maré')?.outerHTML ?? '')
+  await accepts('mare', 'brisa', 'after choosing Tocando agora (Maré) for the voice')
+  await choose('Escolher voz', 'Pulso')
+  expect(find('Voz: tocando agora, Maré')?.getAttribute('aria-pressed') === 'false', 'manual choice clears shortcut pressed state', find('Voz: tocando agora, Maré')?.outerHTML ?? '')
+  await accepts('pulso', 'brisa', 'after choosing Pulso manually for the voice')
   await use('Escolher Pulso sobre Cais')
   focusIs('Escolher voz', 'after choosing a suggestion')
   await accepts('pulso', 'cais', 'after choosing the suggestion of Pulso over Cais')

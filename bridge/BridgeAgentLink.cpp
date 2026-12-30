@@ -127,7 +127,16 @@ Error bridgeLost()
 
 const char *nameOf(AgentKind kind)
 {
-    return kind == AgentKind::Claude ? "claude" : "codex";
+    switch (kind)
+    {
+    case AgentKind::Claude:
+        return "claude";
+    case AgentKind::Codex:
+        return "codex";
+    case AgentKind::OpenRouter:
+        return "openrouter";
+    }
+    return "";
 }
 
 // Claude Code puts the name of the server before the one of the tool; Codex does not.

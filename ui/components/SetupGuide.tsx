@@ -1,6 +1,6 @@
-import { Check, Clock, CodeXml, Copy, Download, ExternalLink, Globe, Grid2x2, KeyRound, LoaderCircle, LockKeyhole, RotateCw, Sparkle, Terminal, TriangleAlert, type LucideIcon } from 'lucide-react'
+import { Check, Clock, CodeXml, Copy, Download, ExternalLink, Globe, Grid2x2, Info, KeyRound, LoaderCircle, LockKeyhole, RotateCw, Route, Sparkle, Terminal, TriangleAlert, type LucideIcon } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { copyText, guides, missedText, type SetupStep } from '../chat/setup'
+import { copyText, guides, isEnvGuide, missedText, type SetupStep } from '../chat/setup'
 import { agentNames } from '../chat/texts'
 import type { ChatAgent, ChatAgentKind, ChatSystem } from '../contract.generated'
 import { Button } from './Button'
@@ -10,8 +10,12 @@ const spin = '[animation:turn_var(--motion-turn)]'
 export const body = 'flex min-h-0 flex-col gap-6 overflow-y-auto px-6 py-6 narrow:gap-4 narrow:px-4 narrow:py-4'
 const foot = 'flex flex-wrap items-center gap-3 border-t border-border px-6 py-3 narrow:px-4 [&_button]:ml-auto narrow:[&_button]:w-full'
 const small = 'text-sm text-muted-foreground'
-/** Both are drawings of ours, and not the marks of the companies. */
-const marks = { claude: [Sparkle, 'var(--track-peach)'], codex: [CodeXml, 'var(--track-mint)'] } as const
+/** All are drawings of ours, and not the marks of the companies. */
+const marks: Record<ChatAgentKind, readonly [LucideIcon, string]> = {
+  claude: [Sparkle, 'var(--track-peach)'],
+  codex: [CodeXml, 'var(--track-mint)'],
+  openrouter: [Route, 'var(--track-lilac)'],
+}
 
 export function Mark({ agent, big }: { agent: ChatAgentKind, big?: boolean }) {
   const [Icon, color] = marks[agent]
@@ -100,11 +104,14 @@ function Big({ icon: Icon, look, title, children }: { icon: LucideIcon, look: st
 }
 
 export function Choice({ agents, onPick }: { agents: ChatAgentKind[], onPick: (agent: ChatAgentKind) => void }) {
+  const hasOpenRouter = agents.includes('openrouter')
   return <div className={body}>
-    <div className="grid grid-cols-2 gap-3">{agents.map((agent, i) => <button type="button" key={agent} data-first={!i || undefined} onClick={() => onPick(agent)}
+    <div className={'grid gap-3 ' + (agents.length >= 3 ? 'grid-cols-3 narrow:grid-cols-1' : 'grid-cols-2')}>{agents.map((agent, i) => <button type="button" key={agent} data-first={!i || undefined} onClick={() => onPick(agent)}
       className="flex cursor-pointer flex-col items-center gap-2 rounded-sm border border-input bg-background px-3 py-4 font-semibold hover:border-primary">
       <Mark agent={agent} big />{agentNames[agent]}<span className={'font-[400] ' + small}>{guides[agent].short}</span></button>)}</div>
-    <Note icon={LockKeyhole}>A IA roda no seu computador, com a sua conta. O deejAi nunca vê a sua senha.</Note>
+    <Note icon={LockKeyhole}>{hasOpenRouter
+      ? 'Claude Code e Codex rodam no seu computador com a sua conta. No OpenRouter, a conversa e os resultados de ferramentas são enviados ao serviço e aos provedores (só modelos gratuitos). O deejAi nunca pede senhas ou chaves na tela.'
+      : 'A IA roda no seu computador, com a sua conta. O deejAi nunca vê a sua senha.'}</Note>
   </div>
 }
 
@@ -113,19 +120,54 @@ export function Guide({ agent, step, status, system, checking, missed, onCheck, 
   agent: ChatAgentKind, step: SetupStep, status?: ChatAgent, system: ChatSystem, checking: boolean, missed: boolean
   onCheck: () => void, onTalk: () => void, say: (words: string) => void
 }) {
-  const name = agentNames[agent], { account, program, help, success, login, update, [system]: own } = guides[agent]
+  const name = agentNames[agent], guide = guides[agent]
   const alert = missed && <Notice>{missedText(agent, step)}</Notice>
+  const check = (first?: boolean) => <Button data-retry data-first={first || undefined} aria-busy={checking} onClick={onCheck}>
+    <RotateCw className={checking ? spin : undefined} />{checking ? 'Verificando…' : 'Verificar de novo'}</Button>
+
+  if (step === 'checking') return <div className={body}><Big icon={LoaderCircle} look={'border-popover! text-muted-foreground [&_svg]:' + spin}
+    title={`Procurando o ${name}…`}>Leva alguns segundos.</Big></div>
+  if (isEnvGuide(guide)) {
+    const privacy = 'Ao enviar, a conversa e os resultados de ferramentas serão enviados ao OpenRouter e aos provedores do modelo escolhido. O áudio fica no computador.'
+    const freeOnly = 'Só modelos gratuitos com ferramentas (padrão openrouter/free e modelos :free), sem esforço.'
+    if (step === 'ready') return <>
+      <div className={body}>
+        <Big icon={Check} look="text-success" title="Tudo pronto">{freeOnly}</Big>
+        <Note icon={Info}>{privacy}</Note>
+      </div>
+      <div className={foot}><Button data-first onClick={onTalk}><Terminal />Conversar com o {name}</Button></div>
+    </>
+    if (step === 'login' || step === 'missing' || step === 'outdated') return <>
+      <div className={body}>
+        {alert}
+        <Note icon={Info}>{`O ${name} usa uma conta padrão única, sem pasta de conta e sem login por CLI.`}</Note>
+        <ol className="flex list-none flex-col gap-4">
+          <Do icon={KeyRound} title={`Defina ${guide.envVar} no ambiente antes de iniciar o deejAi`}>
+            <Command text={guide.example[system]} say={say} />
+            <span className={small}>Crie uma chave em openrouter.ai/settings/keys. Execute o comando no {system === 'windows' ? 'PowerShell' : 'Bash'}, cole a chave quando o terminal pedir e pressione Enter. Feche o deejAi e abra o executável pelo mesmo terminal.</span>
+          </Do>
+          <Do icon={Info} title="Só modelos gratuitos e envio de dados">
+            <span className={small}>{`${freeOnly} ${privacy}`}</span>
+          </Do>
+        </ol>
+        <Note icon={LockKeyhole}>O deejAi não pede, não exibe e não salva sua chave no app ou no chat.</Note>
+      </div>
+      <div className={foot}>{check(true)}</div>
+    </>
+    return <>
+      <div className={body}>{alert}<Big icon={TriangleAlert} look="text-destructive" title={status?.problem?.text ?? ''}>{status?.problem?.hint}</Big></div>
+      <div className={foot}>{check(true)}</div>
+    </>
+  }
+
+  const { account, program, help, success, login, update, [system]: own } = guide
   const more = (children?: ReactNode) => <details className={small}>
     <summary className="w-fit cursor-pointer rounded-sm hover:text-foreground">Deu algum problema?</summary>
     <div className="flex flex-col items-start gap-2 pt-2">{children}
       <a href={help} target="_blank" rel="noreferrer" className="inline-flex items-center gap-2 rounded-sm text-primary hover:underline [&_svg]:size-4">
         <ExternalLink />Ajuda oficial (em inglês)</a></div>
   </details>
-  const check = (first?: boolean) => <Button data-retry data-first={first || undefined} aria-busy={checking} onClick={onCheck}>
-    <RotateCw className={checking ? spin : undefined} />{checking ? 'Verificando…' : 'Verificar de novo'}</Button>
 
-  if (step === 'checking') return <div className={body}><Big icon={LoaderCircle} look={'border-popover! text-muted-foreground [&_svg]:' + spin}
-    title={`Procurando o ${name}…`}>Leva alguns segundos.</Big></div>
   if (step === 'ready') return <>
     <div className={body}><Stages at={2} /><Big icon={Check} look="text-success" title="Tudo pronto">Peça uma música, uma troca ou uma ordem nova para a fila.</Big></div>
     <div className={foot}><Button data-first onClick={onTalk}><Terminal />Conversar com o {name}</Button></div>

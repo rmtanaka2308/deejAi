@@ -12,9 +12,10 @@ namespace deejai
 namespace
 {
 constexpr auto volumeKey = "volumeDb", mutedKey = "muted", agentKey = "chatAgent", askFirstKey = "chatAskFirst",
-               claudeName = "claude", codexName = "codex", orderWaitsKey = "queueWaitsForEditor",
-               placeKey = "chatPlace", heightKey = "chatHeight", widthKey = "chatWidth", sideName = "side",
-               stemModelKey = "stemModelAccepted", accountsKey = "chatAccounts";
+               claudeName = "claude", codexName = "codex", openRouterName = "openrouter",
+               orderWaitsKey = "queueWaitsForEditor", placeKey = "chatPlace", heightKey = "chatHeight",
+               widthKey = "chatWidth", sideName = "side", stemModelKey = "stemModelAccepted",
+               accountsKey = "chatAccounts";
 constexpr int kAccountsVersion = 1;
 
 // Where the choice of each agent is kept.
@@ -23,7 +24,8 @@ struct ModelKeys
     const char *id, *name, *effort;
 };
 constexpr ModelKeys claudeKeys{"chatClaudeModel", "chatClaudeModelName", "chatClaudeEffort"},
-    codexKeys{"chatCodexModel", "chatCodexModelName", "chatCodexEffort"};
+    codexKeys{"chatCodexModel", "chatCodexModelName", "chatCodexEffort"},
+    openRouterKeys{"chatOpenRouterModel", "chatOpenRouterModelName", "chatOpenRouterEffort"};
 constexpr std::array<std::pair<const char *, chat::Effort>, 5> efforts{{
     {"low", chat::Effort::Low},
     {"medium", chat::Effort::Medium},
@@ -59,12 +61,28 @@ void writeChoice(juce::PropertiesFile &properties, const ModelKeys &keys, const 
             properties.setValue(keys.effort, name);
 }
 
+const char *nameOf(chat::Agent agent)
+{
+    switch (agent)
+    {
+    case chat::Agent::Claude:
+        return claudeName;
+    case chat::Agent::Codex:
+        return codexName;
+    case chat::Agent::OpenRouter:
+        return openRouterName;
+    }
+    return "";
+}
+
 std::optional<chat::Agent> parseAgentName(const juce::String &name)
 {
     if (name == claudeName)
         return chat::Agent::Claude;
     if (name == codexName)
         return chat::Agent::Codex;
+    if (name == openRouterName)
+        return chat::Agent::OpenRouter;
     return std::nullopt;
 }
 
@@ -156,7 +174,7 @@ void writeAccounts(juce::PropertiesFile &properties, const chat::Preferences &ch
     {
         auto *obj = new juce::DynamicObject();
         obj->setProperty("id", juce::String::fromUTF8(acc.id.c_str()));
-        obj->setProperty("agent", acc.agent == chat::Agent::Claude ? claudeName : codexName);
+        obj->setProperty("agent", nameOf(acc.agent));
         obj->setProperty("name", juce::String::fromUTF8(acc.name.c_str()));
         obj->setProperty("color", juce::String::fromUTF8(acc.color.c_str()));
         obj->setProperty("folder", juce::String::fromUTF8(acc.folder.c_str()));
@@ -220,14 +238,11 @@ void Preferences::setMuted(bool muted)
 
 chat::Preferences Preferences::chat() const
 {
-    const auto saved = properties.getValue(agentKey);
-    chat::Preferences chosen{.askFirst = properties.getBoolValue(askFirstKey),
+    chat::Preferences chosen{.agent = parseAgentName(properties.getValue(agentKey)),
+                             .askFirst = properties.getBoolValue(askFirstKey),
                              .claude = readChoice(properties, claudeKeys),
-                             .codex = readChoice(properties, codexKeys)};
-    if (saved == claudeName)
-        chosen.agent = chat::Agent::Claude;
-    else if (saved == codexName)
-        chosen.agent = chat::Agent::Codex;
+                             .codex = readChoice(properties, codexKeys),
+                             .openRouter = readChoice(properties, openRouterKeys)};
     readAccounts(properties, chosen);
     return chosen;
 }
@@ -235,12 +250,13 @@ chat::Preferences Preferences::chat() const
 void Preferences::setChat(const chat::Preferences &chosen)
 {
     if (chosen.agent)
-        properties.setValue(agentKey, *chosen.agent == chat::Agent::Claude ? claudeName : codexName);
+        properties.setValue(agentKey, nameOf(*chosen.agent));
     else
         properties.removeValue(agentKey);
     properties.setValue(askFirstKey, chosen.askFirst);
     writeChoice(properties, claudeKeys, chosen.claude);
     writeChoice(properties, codexKeys, chosen.codex);
+    writeChoice(properties, openRouterKeys, chosen.openRouter);
     writeAccounts(properties, chosen);
 }
 

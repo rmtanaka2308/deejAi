@@ -10,7 +10,8 @@
 
 namespace deejai::chat
 {
-std::vector<Model> modelsOf(const std::vector<agent::Model> &models);
+// Of OpenRouter, only the free ones and without effort, whatever the bridge says.
+std::vector<Model> modelsOf(Agent agent, const std::vector<agent::Model> &models);
 
 // The status with what the person chose for the agent, checked against its models. Without a list nobody knows better,
 // so the choice counts as it is. An effort that the model does not take goes back to the default.

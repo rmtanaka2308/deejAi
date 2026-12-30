@@ -21,47 +21,110 @@ export const MashupButton = ({ busy, act }: Act & { busy?: string }) =>
   <Action className="mashup" blocked={busy} quiet data-tip={busy} onClick={() => act({ type: 'chooseMashup' })}><Layers />Mashup</Action>
 
 /** Chooses the two songs of a mashup, in the place of the queue. Drawn again only when the songs or the pairs change. */
-export const MashupChoice = memo(function MashupChoice({ pairs, mashups = [], songs, act, say }: Act & {
-  pairs: MashupPair[], mashups?: string[], songs: Song[], say: (text: string) => void
+export const MashupChoice = memo(function MashupChoice({
+  pairs, mashups = [], songs, currentId, nextId, act, say,
+}: Act & {
+  pairs: MashupPair[], mashups?: string[], songs: Song[], currentId?: string, nextId?: string, say: (text: string) => void
 }) {
+  const panel = useRef<HTMLElement>(null)
   const voices = useRef<HTMLSelectElement>(null)
-  useLayoutEffect(() => { if (isFocusLost()) voices.current!.focus() }, [])
+  useLayoutEffect(() => {
+    if (!isFocusLost()) return
+    if (voices.current && !voices.current.disabled) voices.current.focus()
+    else panel.current?.querySelector<HTMLElement>('button:not([aria-disabled="true"]), select:not(:disabled)')?.focus()
+  }, [])
   // What the person sees does not change by itself. While no pair fits, the first one that does comes in.
   const [asked, setAsked] = useState<Pair | undefined>(pairs[0])
   if (!asked && pairs.length) setAsked(pairs[0])
-  const originals = songs.filter(({ id }) => !mashups.includes(id))
-  // With nothing but mashups, the engine says that they do not go in another one.
-  const options = originals.length ? originals : songs
-  const here = (pair?: Pair) => pair && [pair.voiceId, pair.baseId].every(id => options.some(song => song.id === id)) ? pair : undefined
-  // With a single song, the engine says that it takes two.
-  const { voiceId, baseId } = here(asked) ?? here(pairs[0]) ?? { voiceId: options[0].id, baseId: (options[1] ?? options[0]).id }
-  const name = (id: string) => songs.find(song => song.id === id)?.name ?? ''
-  const color = songColors(songs)
+  const byId = new Map(songs.map(song => [song.id, song]))
+  const excluded = new Set(mashups)
+  const originals = [...byId.values()].filter(({ id }) => !excluded.has(id))
+  const here = (pair?: Pair) => pair && pair.voiceId !== pair.baseId &&
+    [pair.voiceId, pair.baseId].every(id => byId.has(id) && !excluded.has(id)) ? pair : undefined
+  const { voiceId, baseId } = here(asked) ?? here(pairs[0]) ?? {
+    voiceId: originals[0]?.id ?? '',
+    baseId: originals[1]?.id ?? '',
+  }
+  const nowRaw = currentId ? byId.get(currentId) : undefined
+  const nextDuplicate = !!nextId && nextId === currentId
+  const nextRaw = nextId && !nextDuplicate ? byId.get(nextId) : undefined
+  const nowIsMashup = !!nowRaw && excluded.has(nowRaw.id)
+  const nextIsMashup = !!nextRaw && excluded.has(nextRaw.id)
+  const nowSong = nowRaw && !nowIsMashup ? nowRaw : undefined
+  const nextSong = nextRaw && !nextIsMashup ? nextRaw : undefined
+  const shortcutIds = new Set([nowSong?.id, nextSong?.id].filter((id): id is string => !!id))
+  // Valid shortcut songs live exclusively in the shortcut buttons so neither appears duplicated in the selects.
+  const manualOptions = originals.filter(({ id }) => !shortcutIds.has(id))
+  const name = (id: string) => byId.get(id)?.name ?? ''
+  const color = songColors([...byId.values()])
+  const missing = originals.length < 2 ? 'Adicione duas músicas originais para criar um mashup.' : undefined
   const close = () => act({ type: 'cancelMashup' })
 
-  const list = (side: keyof typeof sides, chosen: string, other: string, pick: (id: string) => void) => {
-    const { name, icon: Icon } = sides[side]
-    return <label className="part" style={{ color: color({ id: chosen }) }}><Icon />{name}
-      <NativeSelect ref={side === 'voice' ? voices : undefined} aria-label={`Escolher ${name.toLowerCase()}`} value={chosen}
-        onChange={event => pick(event.target.value)}>
-        {options.map(({ id, name }) => <option key={id} value={id} disabled={id === other}>{name}</option>)}
-      </NativeSelect></label>
+  const selector = (side: keyof typeof sides, chosen: string, other: string, pick: (id: string) => void) => {
+    const { name: sideName, icon: Icon } = sides[side]
+    const otherSide = side === 'voice' ? 'base' : 'voz'
+    const isManualChosen = manualOptions.some(song => song.id === chosen)
+    const origin = chosen === nowSong?.id ? 'Tocando agora' : chosen === nextSong?.id ? 'Próxima' : undefined
+    const shortcut = (kind: 'now' | 'next') => {
+      const isNow = kind === 'now'
+      const label = isNow ? 'Tocando agora' : 'Próxima'
+      const raw = isNow ? nowRaw : nextRaw
+      const isMashup = isNow ? nowIsMashup : nextIsMashup
+      const duplicate = !isNow && nextDuplicate
+      const song = raw && !isMashup ? raw : undefined
+      const blocked = duplicate ? 'É a mesma música que está tocando agora.'
+        : !raw ? (isNow ? 'Nenhuma música está tocando agora.' : 'Não há próxima música na fila.')
+          : isMashup ? (isNow ? 'A música tocando agora já é um mashup.' : 'A próxima música já é um mashup.')
+            : raw.id === other ? `Esta música já está escolhida na ${otherSide}.`
+              : undefined
+      const detail = duplicate ? 'Mesma da atual' : !raw ? 'Indisponível' : isMashup ? 'É um mashup' : raw.name
+      const ariaLabel = song ? `${sideName}: ${label.toLowerCase()}, ${song.name}` : `${sideName}: ${label.toLowerCase()}`
+      return <Action key={kind} className="mix-shortcut" aria-label={ariaLabel}
+        aria-pressed={song ? chosen === song.id : undefined}
+        blocked={blocked} quiet data-tip={blocked}
+        onClick={() => {
+          if (!song || song.id === chosen) return
+          pick(song.id)
+          say(mashupOf(side === 'voice' ? song.name : name(other), side === 'base' ? song.name : name(other)) + '.')
+        }}>
+        <span>{label}</span>
+        <small className="name">{detail}</small>
+      </Action>
+    }
+    return <div className="mix-part" role="group" aria-label={sideName}>
+      <div className="part" style={{ color: chosen ? color({ id: chosen }) : undefined }}>
+        <Icon aria-hidden="true" />
+        <span>{sideName}</span>
+        <strong className="name">{name(chosen)}</strong>
+        {origin && <small className="mix-origin">{origin}</small>}
+      </div>
+      <div className="mix-shortcuts">
+        {shortcut('now')}
+        {shortcut('next')}
+      </div>
+      <NativeSelect ref={side === 'voice' ? voices : undefined} aria-label={`Escolher ${sideName.toLowerCase()}`}
+        value={isManualChosen ? chosen : ''} disabled={!manualOptions.length}
+        onChange={event => { if (event.target.value) pick(event.target.value) }}>
+        {!isManualChosen && <option value="" disabled>{manualOptions.length ? 'Outra música…' : 'Nenhuma outra música'}</option>}
+        {manualOptions.map(({ id, name }) => <option key={id} value={id} disabled={id === other}>{name}</option>)}
+      </NativeSelect>
+    </div>
   }
-  return <section className="panel mix" aria-label="Mashup" onKeyDown={event => { if (event.key === 'Escape') close() }}>
+  return <section ref={panel} className="panel mix" aria-label="Mashup" onKeyDown={event => { if (event.key === 'Escape') close() }}>
     <div className="row">
       <IconButton icon={ArrowLeft} name="Voltar à fila" onClick={close} />
       <h2 className="title">Mashup</h2><small>Voz de uma música sobre a base de outra</small>
+      <Action className="primary push" blocked={missing} onClick={() => act({ type: 'makeMashup', voiceId, baseId })}>
+        <Check />Aceitar mashup</Action>
     </div>
-    <div className="row">
-      {list('voice', voiceId, baseId, voiceId => setAsked({ voiceId, baseId }))}
+    <div className="mix-controls">
+      {selector('voice', voiceId, baseId, voiceId => setAsked({ voiceId, baseId }))}
       <IconButton icon={ArrowRightLeft} name="Inverter voz e base" onClick={() => {
         setAsked({ voiceId: baseId, baseId: voiceId })
         // The lists change, but the focus stays here.
         say(mashupOf(name(baseId), name(voiceId)) + '.')
       }} />
-      {list('base', baseId, voiceId, baseId => setAsked({ voiceId, baseId }))}
-      <button type="button" className="primary push" onClick={() => act({ type: 'makeMashup', voiceId, baseId })}>
-        <Check />Aceitar mashup</button>
+      {selector('base', baseId, voiceId, baseId => setAsked({ voiceId, baseId }))}
     </div>
     {pairs.length ? <h3>Sugestões</h3> : <p className="soft">Nenhum par combina por enquanto. Adicione mais músicas.</p>}
     {pairs.length > 0 && <ul className="strip">{pairs.map(pair => {

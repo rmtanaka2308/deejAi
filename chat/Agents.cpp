@@ -78,6 +78,19 @@ std::optional<Problem> problemOf(Agent agent, const agent::AgentStatus &status)
 {
     if (status.error)
         return problemOf(*status.error, {Action::CheckAgents});
+    // It has no program to install and no login, only the key.
+    if (agent == Agent::OpenRouter && !status.available)
+        return Problem{"O OpenRouter não está disponível agora.",
+                       "Espere um pouco e verifique de novo.",
+                       "",
+                       {Action::CheckAgents},
+                       Problem::Code::AgentError};
+    if (agent == Agent::OpenRouter && !status.loggedIn)
+        return Problem{"Falta a chave do OpenRouter neste computador.",
+                       "Guarde a sua chave na variável de ambiente OPENROUTER_API_KEY e abra o deejAi de novo.",
+                       "",
+                       {Action::CheckAgents},
+                       Problem::Code::NotLoggedIn};
     if (!status.available)
         return Problem{"O " + nameOf(agent) + " não está instalado neste computador.",
                        "Instale e verifique de novo.",
@@ -96,15 +109,29 @@ std::optional<Problem> problemOf(Agent agent, const agent::AgentStatus &status)
 
 agent::AgentKind kindOf(Agent agent)
 {
-    return agent == Agent::Claude ? agent::AgentKind::Claude : agent::AgentKind::Codex;
-}
-Agent otherThan(Agent agent)
-{
-    return agent == Agent::Claude ? Agent::Codex : Agent::Claude;
+    switch (agent)
+    {
+    case Agent::Claude:
+        return agent::AgentKind::Claude;
+    case Agent::Codex:
+        return agent::AgentKind::Codex;
+    case Agent::OpenRouter:
+        return agent::AgentKind::OpenRouter;
+    }
+    return agent::AgentKind::Claude;
 }
 std::string nameOf(Agent agent)
 {
-    return agent == Agent::Claude ? "Claude Code" : "Codex";
+    switch (agent)
+    {
+    case Agent::Claude:
+        return "Claude Code";
+    case Agent::Codex:
+        return "Codex";
+    case Agent::OpenRouter:
+        return "OpenRouter";
+    }
+    return {};
 }
 
 bool needsPerson(Code code)
@@ -149,7 +176,7 @@ void Agents::check(agent::AgentLink &link)
     for (auto &status : agents_)
         // The models stay until the next list, so that a check alone hides no choice.
         status = {.agent = status.agent, .models = std::move(status.models)};
-    for (const auto agent : {Agent::Claude, Agent::Codex})
+    for (const auto agent : kAgents)
         link.status(kindOf(agent),
                     [this, &link, agent, asked = std::weak_ptr(check_)](const agent::AgentStatus &answer) {
                         if (asked.expired())
@@ -167,7 +194,7 @@ void Agents::check(agent::AgentLink &link)
                         // Nobody waits for this one: the requests already go.
                         link.models(kindOf(agent), [this, agent, asked](const std::vector<agent::Model> &models) {
                             if (!asked.expired())
-                                find(agent).models = modelsOf(models);
+                                find(agent).models = modelsOf(agent, models);
                         });
                     });
 }
@@ -202,10 +229,11 @@ void Agents::checkAccount(agent::AgentLink &link, const Account &account)
                         status.models.clear();
                         return;
                     }
-                    link.models(kindOf(agent), folder, [this, id, asked](const std::vector<agent::Model> &models) {
-                        if (!asked.expired() && accountStatuses_.contains(id))
-                            accountStatuses_[id].models = modelsOf(models);
-                    });
+                    link.models(kindOf(agent), folder,
+                                [this, id, agent, asked](const std::vector<agent::Model> &models) {
+                                    if (!asked.expired() && accountStatuses_.contains(id))
+                                        accountStatuses_[id].models = modelsOf(agent, models);
+                                });
                 });
 }
 
@@ -291,9 +319,11 @@ void Agents::syncLegacy(const std::optional<Id> &activeId, const std::optional<I
         }
         return defaultAccountId(agent);
     };
-    for (const auto agent : {Agent::Claude, Agent::Codex})
+    for (const auto agent : kAgents)
     {
-        const auto id = pickFor(agent, agent == Agent::Claude ? lastClaude : lastCodex);
+        const auto id = pickFor(agent, agent == Agent::Claude  ? lastClaude
+                                       : agent == Agent::Codex ? lastCodex
+                                                               : std::nullopt);
         if (id)
             if (const auto found = accountStatuses_.find(*id); found != accountStatuses_.end())
                 find(agent) = found->second;

@@ -985,8 +985,8 @@ export type OpenProjectRequest = {
   op: "openProject"
 }
 
-/** A program of the person that brings the AI: Claude Code or Codex. */
-export type ChatAgentKind = "claude" | "codex"
+/** Who brings the AI: Claude Code, Codex or OpenRouter. */
+export type ChatAgentKind = "claude" | "codex" | "openrouter"
 
 /** Text of the person, between two mentions. */
 export type ChatWords = {

@@ -1,4 +1,5 @@
-export type AgentKind = 'claude' | 'codex'
+export type LocalAgent = 'claude' | 'codex'
+export type AgentKind = LocalAgent | 'openrouter'
 
 export type McpServerTarget = {
   url: string

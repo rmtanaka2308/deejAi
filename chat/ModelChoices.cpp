@@ -1,7 +1,10 @@
 #include "ModelChoices.h"
 
+#include "Agents.h"
+
 #include <algorithm>
 #include <iterator>
+#include <string_view>
 
 namespace deejai::chat
 {
@@ -25,16 +28,25 @@ bool takes(const Model *model, Effort effort)
 {
     return model && std::ranges::find(model->efforts, effort) != model->efforts.end();
 }
+// The key is of the person, and the app never spends its credit.
+bool isFree(const std::string &id)
+{
+    constexpr std::string_view suffix = ":free";
+    return id == "openrouter/free" || (id.size() > suffix.size() && id.ends_with(suffix));
+}
 } // namespace
 
-std::vector<Model> modelsOf(const std::vector<agent::Model> &models)
+std::vector<Model> modelsOf(Agent agent, const std::vector<agent::Model> &models)
 {
     std::vector<Model> result;
     for (const auto &[id, name, efforts, isDefault, isOld] : models)
     {
+        if (agent == Agent::OpenRouter && !isFree(id))
+            continue;
         Model model{.id = id, .name = name, .isDefault = isDefault, .isOld = isOld};
-        std::ranges::transform(efforts, std::back_inserter(model.efforts),
-                               [](agent::Effort effort) { return static_cast<Effort>(effort); });
+        if (agent != Agent::OpenRouter)
+            std::ranges::transform(efforts, std::back_inserter(model.efforts),
+                                   [](agent::Effort effort) { return static_cast<Effort>(effort); });
         result.push_back(std::move(model));
     }
     return result;
@@ -44,15 +56,18 @@ AgentStatus withChoice(AgentStatus status, const Preferences::Choice &choice)
 {
     status.model = choice.model;
     status.effort = choice.effort;
-    if (status.models.empty())
+    const bool isPaid = status.agent == Agent::OpenRouter && choice.model && !isFree(choice.model->id);
+    if (status.agent == Agent::OpenRouter)
+        status.effort.reset();
+    if (status.models.empty() && !isPaid)
         return status;
     const auto *model = choice.model ? find(status.models, choice.model->id) : findDefault(status.models);
     if (choice.model && !model)
-        status.modelProblem = Problem{"O modelo " + choice.model->name + " não está mais disponível no " +
-                                          (status.agent == Agent::Claude ? "Claude Code." : "Codex."),
-                                      "Escolha outro modelo ou volte ao padrão.",
-                                      "",
-                                      {Problem::Action::ChooseModel}};
+        status.modelProblem =
+            Problem{"O modelo " + choice.model->name + " não está mais disponível no " + nameOf(status.agent) + ".",
+                    "Escolha outro modelo ou volte ao padrão.",
+                    "",
+                    {Problem::Action::ChooseModel}};
     else if (choice.effort && !takes(model, *choice.effort))
         status.effort.reset();
     return status;

@@ -6,7 +6,7 @@ import { MashupChoice, MashupNow, MashupProgress } from './Mashup'
 import { Notices } from './Notices'
 import { Player } from './Player'
 import { AddSongs, Queue } from './Queue'
-import { allNotices, announcement, changeIsComing, queueSuggestion, screenKey, songsOf } from './rules'
+import { allNotices, announcement, changeIsComing, nextSongOf, queueSuggestion, screenKey, songsOf } from './rules'
 import type { RoomAction, RoomState } from './state'
 import { mashupWaits } from './texts'
 import { Tip } from './Tip'
@@ -30,6 +30,17 @@ export function Room({ state, act, levels, readSpectrum }: {
     [state.notices, copyProblem, missing, allMissing])
   const song = playback?.song, to = playback?.mix?.to
   const songs = useMemo(() => songsOf({ played, playback: song && { song, mix: to && { to } }, queue }), [played, song, to, queue])
+  const nowSong = to ?? song
+  const nextSong = nextSongOf(queue)
+  const choosingMashups = mashup?.kind === 'choosing' ? mashup.mashups : undefined
+  const mashupIds = useMemo(() => {
+    const bridges = [
+      ...(!to && playback?.bridge && song ? [song.id] : []),
+      ...queue.filter(item => item.bridge).map(item => item.id),
+    ]
+    if (!bridges.length) return choosingMashups
+    return [...new Set([...choosingMashups ?? [], ...bridges])]
+  }, [choosingMashups, to, playback?.bridge, song, queue])
   const [spoken, setSpoken] = useState('')
   // Readers skip a text equal to the last one, so a repeated one gains an invisible difference.
   const say = useCallback((text: string) => setSpoken(last => last === text ? text + '\u00a0' : text), [])
@@ -88,7 +99,7 @@ export function Room({ state, act, levels, readSpectrum }: {
       {mashup?.kind === 'choosing' ? <section className="queue" aria-label="Fila">
         <div className="row"><AutoMode shuffle={shuffle} /></div>
         <Notices notices={notices} canUndo={canUndo} act={act} />
-        <MashupChoice pairs={mashup.pairs} mashups={mashup.mashups} songs={songs} act={act} say={say} />
+        <MashupChoice pairs={mashup.pairs} mashups={mashupIds} songs={songs} currentId={nowSong?.id} nextId={nextSong?.id} act={act} say={say} />
       </section>
       : <Queue queue={queue} played={played} current={(to ?? song)?.id} notices={notices} canUndo={canUndo}
         busy={work && mashupWaits(work)} counting={!!playback && playback.state !== 'stopped'} automaticOrder={automaticOrder} shuffle={shuffle}

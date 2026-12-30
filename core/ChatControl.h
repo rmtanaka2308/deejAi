@@ -16,13 +16,18 @@ enum class Agent
 {
     Claude,
     Codex,
+    // Only its free models, with the key of the person in OPENROUTER_API_KEY. The bridge reads the key, and nothing
+    // here does.
+    OpenRouter,
 };
 
 // Deterministic UUIDs for the built-in default accounts (Rule 5: UUID, never index).
 inline constexpr const char *kDefaultClaudeAccountId = "00000000-0000-4000-8000-000000000001";
 inline constexpr const char *kDefaultCodexAccountId = "00000000-0000-4000-8000-000000000002";
+inline constexpr const char *kDefaultOpenRouterAccountId = "00000000-0000-4000-8000-000000000003";
 inline constexpr const char *kDefaultClaudeAccountColor = "#d97757";
 inline constexpr const char *kDefaultCodexAccountColor = "#10a37f";
+inline constexpr const char *kDefaultOpenRouterAccountColor = "#6467f2";
 
 enum class AccountState
 {
@@ -41,7 +46,8 @@ struct Account
     std::string name;
     // Lowercase #rrggbb hex string.
     std::string color;
-    // Empty for the built-in default accounts (inherits CLAUDE_CONFIG_DIR / CODEX_HOME from startup).
+    // Empty for the built-in default accounts (inherits CLAUDE_CONFIG_DIR / CODEX_HOME from startup), and always for
+    // OpenRouter, which has no folder.
     // Never saved in the project file, never sent to the AI, never logged.
     std::string folder;
     bool enabled = true;

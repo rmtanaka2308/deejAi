@@ -3,7 +3,7 @@ import { createRequire } from 'node:module'
 import { dirname, isAbsolute, join } from 'node:path'
 import { agentNotInstalledError, windowsCmdShimError } from './errors.ts'
 import { isWindowsBatchShim } from './isolation.ts'
-import type { AgentCommandOptions, AgentError, AgentKind } from './types.ts'
+import type { AgentCommandOptions, AgentError, LocalAgent as AgentKind } from './types.ts'
 
 export const VERSION_CHECK_TIMEOUT_MS = 10_000
 

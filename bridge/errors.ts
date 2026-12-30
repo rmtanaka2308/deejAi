@@ -123,6 +123,29 @@ type FailureText = { message: string; hint: string }
 // Why an agent could not answer. What each one means to the person is here; which field of each program
 // leads to it is in claudeFailures.ts and codexFailures.ts.
 const FAILURE_TEXTS = {
+  openrouter: {
+    ...sharedTexts('OpenRouter', 'OpenRouter'),
+    not_logged_in: {
+      message: 'A chave do OpenRouter está ausente ou foi recusada.',
+      hint: 'Configure OPENROUTER_API_KEY no ambiente e abra o deejAi de novo. Nunca cole a chave no chat.',
+    },
+    account_blocked: {
+      message: 'O OpenRouter recusou o acesso da conta.',
+      hint: 'Confira as permissões da chave e as configurações de privacidade no OpenRouter.',
+    },
+    usage_limit_reached: {
+      message: 'O limite de pedidos gratuitos do OpenRouter foi atingido.',
+      hint: 'Aguarde a renovação do limite ou escolha outro agente.',
+    },
+    out_of_credit: {
+      message: 'O OpenRouter recusou o pedido gratuito.',
+      hint: 'Confira as restrições da conta. O deejAi só solicita modelos gratuitos.',
+    },
+    agent_error: {
+      message: 'O OpenRouter não concluiu o pedido.',
+      hint: 'Tente um pedido mais curto ou escolha outro modelo gratuito.',
+    },
+  },
   claude: {
     not_logged_in: {
       message: 'Você não está conectado à sua conta do Claude.',

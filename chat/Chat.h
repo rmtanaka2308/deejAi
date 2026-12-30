@@ -30,7 +30,7 @@ struct Preferences
         std::optional<Effort> effort{};
         bool operator==(const Choice &) const = default;
     };
-    Choice claude{}, codex{};
+    Choice claude{}, codex{}, openRouter{};
     // Configured accounts (including built-in defaults). Empty means defaults only.
     std::vector<Account> accounts{};
     // The single active account across the app. Absent until chosen.

@@ -32,6 +32,7 @@
   /* One color for each AI, as in the list of models. */
   --color-agent-claude: var(--track-peach);
   --color-agent-codex: var(--track-mint);
+  --color-agent-openrouter: var(--track-lilac);
   --spacing-0: 0px;
   --spacing-1: var(--space-xs);
   --spacing-2: var(--space-sm);

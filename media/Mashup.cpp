@@ -367,6 +367,32 @@ void checkBackingSong(const MashupOptions &options)
           Code::SourceMismatch, "The backing stems are not of this song");
 }
 
+// Compare equal windows on the changing part only. An accent about 6 dB above its neighbour keeps the short cut.
+double windowEnergy(std::span<const float> block, int channels, std::int64_t first, std::int64_t start,
+                    std::int64_t length)
+{
+    const auto begin = std::max<std::int64_t>(0, start - first) * channels;
+    const auto end =
+        std::min<std::int64_t>(static_cast<std::int64_t>(block.size()), (start + length - first) * channels);
+    double energy = 0;
+    for (auto i = begin; i < end; ++i)
+    {
+        const double sample = block[static_cast<std::size_t>(i)];
+        energy += sample * sample;
+    }
+    return energy;
+}
+
+struct EdgeEnergy
+{
+    double edge = 0, inside = 0;
+
+    double fade(int rate) const
+    {
+        return (edge >= 4 * inside ? kFadeSeconds : 0.020) * rate;
+    }
+};
+
 MashupInfo makeMashup(const MashupOptions &options, Control &control)
 {
     control.poll();
@@ -384,9 +410,18 @@ MashupInfo makeMashup(const MashupOptions &options, Control &control)
                 readVocals(backing, work.path / "backing.wav", control, kVoiceStretched, kBackingRead), control);
 
     LoudnessMeter voiceMeter(rate, voiceChannels), baseMeter(rate, backing.channels);
-    parts.forEachBlock(kBackingRead, kLevelled, [&](std::int64_t, auto voiceBlock, auto base) {
+    EdgeEnergy entrance, leaving;
+    const std::int64_t window = std::llround(0.015 * rate);
+    parts.forEachBlock(kBackingRead, kLevelled, [&](std::int64_t first, auto voiceBlock, auto base) {
         voiceMeter.add(voiceBlock);
         baseMeter.add(base);
+        if (options.bridge && info.durationSamples >= 2 * window)
+        {
+            entrance.edge += windowEnergy(base, backing.channels, first, 0, window);
+            entrance.inside += windowEnergy(base, backing.channels, first, window, window);
+            leaving.edge += windowEnergy(voiceBlock, voiceChannels, first, info.durationSamples - window, window);
+            leaving.inside += windowEnergy(voiceBlock, voiceChannels, first, info.durationSamples - 2 * window, window);
+        }
     });
     const auto voiceLufs = voiceMeter.result().integratedLufs, baseLufs = baseMeter.result().integratedLufs;
     check(voiceLufs.has_value(), Code::SilentVoice, "Nobody sings in this part");
@@ -396,6 +431,7 @@ MashupInfo makeMashup(const MashupOptions &options, Control &control)
     const double voiceFactor = factorOf(volumes.voiceDb), baseFactor = factorOf(volumes.baseDb);
 
     const double fadeFrames = kFadeSeconds * rate;
+    const double baseIn = entrance.fade(rate), voiceOut = leaving.fade(rate);
     std::vector<float> mixed;
     const auto mix = [&](std::int64_t first, std::span<const float> voiceBlock, std::span<const float> base,
                          double gain) {
@@ -409,12 +445,14 @@ MashupInfo makeMashup(const MashupOptions &options, Control &control)
         for (std::size_t frame = 0; frame < frames; ++frame)
         {
             const auto position = first + static_cast<std::int64_t>(frame);
-            const auto toEdge = static_cast<double>(std::min(position, info.durationSamples - 1 - position));
-            const double level = gain * std::min(1.0, toEdge / fadeFrames);
+            const auto in = static_cast<double>(position);
+            const auto out = static_cast<double>(info.durationSamples - 1 - position);
+            const double voiceLevel = voiceFactor * std::min({1.0, in / fadeFrames, out / voiceOut});
+            const double baseLevel = baseFactor * std::min({1.0, in / baseIn, out / fadeFrames});
             for (std::size_t channel = 0; channel < channels; ++channel)
                 mixed[frame * channels + channel] =
-                    static_cast<float>(level * (voiceFactor * at(voiceBlock, voiceChannels, frame, channel) +
-                                                baseFactor * at(base, backing.channels, frame, channel)));
+                    static_cast<float>(gain * (voiceLevel * at(voiceBlock, voiceChannels, frame, channel) +
+                                               baseLevel * at(base, backing.channels, frame, channel)));
         }
     };
 

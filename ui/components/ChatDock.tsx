@@ -199,11 +199,13 @@ const Chat = memo(function Chat({ chat, options, act, day, open, setOpen, listed
       <div className="mx-auto flex w-full max-w-[96ch] flex-auto flex-col">
         <div {...talk} role="group" aria-label="Conversa" tabIndex={turns.length ? 0 : undefined}
           className={'flex flex-col gap-2 overflow-y-auto px-4 py-2 max-[760px]:px-3 ' + (started && !beside ? 'max-h-[60dvh] flex-auto' : 'min-h-0 flex-1 basis-0')}>
-          {turns.map(turn => <ChatTurn key={turn.id} turn={turn} last={turn === last} day={day} act={act} onChoose={onChoose} onEnter={connect} />)}
+          {turns.map(turn => <ChatTurn key={turn.id} agent={agent} turn={turn} last={turn === last} day={day} act={act} onChoose={onChoose} onEnter={connect} />)}
           {!ready ? <ChatInvitation verifying={verifying} onConnect={connect} /> : !turns.length && <div className="flex flex-col gap-1 rounded-sm border border-cli-border bg-cli-surface px-3 py-2">
             <span className="text-sm font-semibold text-cli-accent">{agentNames[agent!]}</span>
             <ChatLine icon={Info} look="text-cli-muted">
-              {`Ao enviar, o ${agentNames[agent!]} recebe nomes das músicas, análise, fila e transições. O áudio fica no computador.`}</ChatLine>
+              {agent === 'openrouter'
+                ? 'Ao enviar, a conversa, nomes das músicas, análise, fila, transições e resultados de ferramentas serão enviados ao OpenRouter e aos provedores do modelo. O áudio fica no computador. Só modelos gratuitos (:free) com ferramentas, padrão openrouter/free, sem esforço.'
+                : `Ao enviar, o ${agentNames[agent!]} recebe nomes das músicas, análise, fila e transições. O áudio fica no computador.`}</ChatLine>
           </div>}
         </div>
         {(warning || refusal || gone || tried === blocked && blocked) && <div className="flex flex-col gap-1 px-4 pb-2 text-sm max-[760px]:px-3">
