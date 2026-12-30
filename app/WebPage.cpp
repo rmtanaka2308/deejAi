@@ -10,6 +10,7 @@ Browser::Options pageOptions(PageFiles files, CoverLookup cover)
     return Browser::Options{}
         .withNativeIntegrationEnabled()
         .withKeepPageLoadedWhenBrowserIsHidden()
+        .withUserAgent("deejAi/0.1 (https://github.com/rmtanaka2308/deejAi)")
         .withResourceProvider(
             [files, cover = std::move(cover)](const juce::String &path) -> std::optional<Browser::Resource> {
                 if (cover && path.startsWith("/cover/"))

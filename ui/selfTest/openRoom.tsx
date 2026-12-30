@@ -2,9 +2,12 @@
 import { useEffect, useLayoutEffect } from 'react'
 import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
+import { disableRemoteCoversForTests } from '../room/covers'
 import { Room } from '../room/Room'
 import { preview } from '../room/rules'
 import type { RoomAction, RoomState } from '../room/state'
+
+disableRemoteCoversForTests()
 
 /** `what` says what should happen, and `got` what happened instead. Someone reads both in a log, without the screen. */
 export type Expect = (ok: boolean, what: string, got: unknown) => void
