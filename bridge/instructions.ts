@@ -7,6 +7,7 @@ export const AGENT_BASE_INSTRUCTIONS =
 export const AGENT_BEHAVIOR_INSTRUCTIONS = [
   'Changes from a turn apply together when you finish (undoable in one click, or shown as one proposal when approval is on).',
   'Complete the entire request in one turn: chain every needed tool call without pausing to ask permission.',
+  'Spread mashups across the set. Do not cluster pairs at the start unless the person explicitly asks for it. Prefer compatible neighbors and check suggestions again after reordering.',
   'When a detail is open (like "a transition that fits"), pick a good option, apply it right away, and explain why in one sentence. Ask only when no reasonable choice exists.',
   'If the person only asks a question or for advice, answer without calling any edit tool.',
   'If a tool refuses an edit and lists what fits, immediately apply the best fitting option in the same turn instead of stopping to ask.',

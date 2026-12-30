@@ -271,7 +271,8 @@ void AutoModeController::detach()
     roundStarts_.clear();
     active_.reset();
     pendingMashups_.clear();
-    waitingAutoMashup_ = false;
+    triedMashups_.clear();
+    continueMashups_ = false;
 }
 
 AutoMode AutoModeController::state() const
@@ -303,7 +304,7 @@ void AutoModeController::turnOff(room::Room *room)
     orderHold_ = {};
     active_.reset();
     pendingMashups_.clear();
-    waitingAutoMashup_ = false;
+    continueMashups_ = false;
     triggerImmediately_ = false;
     retryAfterPreempt_ = false;
     batchStartedAt_.reset();
@@ -486,6 +487,8 @@ mcp::RoomTools::Restrictions AutoModeController::buildRestrictions(const Project
     r.automatic = true;
     r.lockOrder = project.queueShuffle;
     r.maxMashups = kMaxMashupsPerRound;
+    r.triedMashups = triedMashups_;
+    r.countForMashups(project, held);
 
     const auto &queue = project.queue;
     for (const auto &song : held.songs)
@@ -579,6 +582,9 @@ std::string AutoModeController::buildPrompt(const ProjectSnapshot &project, cons
                   "Não tente mexer na música que toca, em passagens prestes a tocar, em mashups prontos nem no que a "
                   "pessoa fixou ou escolheu à mão. Responda em português do Brasil, em 1 ou 2 frases curtas, dizendo o "
                   "que mudou.";
+
+    text += " Distribua os mashups pelo começo, meio e fim da fila restante. Depois de reordenar, consulte "
+            "as sugestões de novo. O app continua o preparo em lotes com as outras duplas compatíveis.";
 
     // Provide fluency order guidance from mix::orderQueue when analyses are available and shuffle is off.
     const auto &queue = project.queue;
@@ -784,6 +790,11 @@ AutoModeController::DraftCheck AutoModeController::validateDraft(
     }
 
     const auto after = draft.snapshot();
+    // A move after make_mashup can bring previously distant pairs together.
+    for (auto it = mashups.begin(); it != mashups.end(); ++it)
+        for (auto prev = mashups.begin(); prev != it; ++prev)
+            if (active_->restrictions.sameMashupSection(after.queue, prev->voice, it->voice))
+                return reject("Mantive a fila para evitar concentrar os mashups no mesmo trecho.");
     // 2. Person-fixed songs keep their exact non-bridge slot index (bridge mashups do not count).
     const auto afterNonBridge = nonBridgeIds(after, after.queue);
     for (const auto &[song, expectedIndex] : active_->personFixedSlots)
@@ -896,8 +907,10 @@ void AutoModeController::roundEnded(Time now, bool applied, const std::optional<
 
     if (state_.on && !mashups.empty())
     {
+        continueMashups_ = true;
         for (const auto &pair : mashups)
-            if (std::ranges::find(pendingMashups_, pair) == pendingMashups_.end())
+            if (pendingMashups_.size() < kMaxMashupsPerRound && !triedMashups_.contains(pair) &&
+                std::ranges::find(pendingMashups_, pair) == pendingMashups_.end())
                 pendingMashups_.push_back(pair);
         pumpMashups(bus, room);
     }
@@ -918,7 +931,7 @@ void AutoModeController::roundPreempted(Time now)
 
 void AutoModeController::pumpMashups(const CommandBus &bus, room::Room &room)
 {
-    if (!state_.on || pendingMashups_.empty())
+    if (!state_.on || !continueMashups_ || active_)
         return;
 
     const auto roomState = room.state();
@@ -926,31 +939,58 @@ void AutoModeController::pumpMashups(const CommandBus &bus, room::Room &room)
     if (roomState.mashup || roomState.editor)
         return;
 
-    if (waitingAutoMashup_)
-    {
-        waitingAutoMashup_ = false;
-        // If the person cancelled the auto-started mashup, stop queuing more from this batch.
-        if (const auto last = room.lastMashup())
-            if (const auto *end = std::get_if<room::Notice>(&last->now); end && end->tone == room::Notice::Tone::Info)
-            {
-                pendingMashups_.clear();
-                return;
-            }
-    }
-
-    const auto queue = bus.queue();
+    const auto project = bus.snapshot();
+    const auto &queue = project.queue;
     const auto held = room.held();
-    const auto isOver = [&](const Id &id) {
-        if (held.started <= 1)
-            return false;
-        const auto end = held.songs.begin() + std::ptrdiff_t(held.started - 1);
-        return std::ranges::find(held.songs.begin(), end, id, &room::Held::Song::id) != end;
-    };
+    ActiveRound current{};
+    const auto limits = buildRestrictions(project, held, current);
     const auto indexOf = [&](const Id &id) -> std::size_t {
         const auto found = std::ranges::find(queue, id, &QueueEntry::id);
         return found == queue.end() ? std::numeric_limits<std::size_t>::max()
                                     : static_cast<std::size_t>(found - queue.begin());
     };
+    const auto eligible = [&](const Id &voice, const Id &base) {
+        return !triedMashups_.contains({voice, base}) && !limits.outsideSections.contains(voice) &&
+               !limits.outsideSections.contains(base) && areNeighbors(queue, voice, base) &&
+               !limits.lockedPairs.contains(base) && !limits.lockedTransitions.contains(base) &&
+               !limits.lockedSongs.contains(base);
+    };
+    std::erase_if(pendingMashups_, [&](const auto &pair) { return !eligible(pair.first, pair.second); });
+    if (pendingMashups_.empty())
+    {
+        // Refill locally only after a batch drains. Count original songs, not the inserted bridge clips.
+        std::vector<std::size_t> occupied;
+        std::map<Id, std::size_t> places;
+        for (const auto &entry : queue)
+            if (isBridgeEntry(project, entry))
+            {
+                if (!places.empty())
+                    occupied.push_back(places.size() - 1);
+            }
+            else if (!limits.outsideSections.contains(entry.id))
+                places.emplace(entry.id, places.size());
+
+        // Leave room between bridges on long sets, while allowing three disjoint pairs on six songs.
+        const auto spacing = std::clamp<std::size_t>(places.size() / 4, 2, 5);
+        for (const auto &[voice, base, reason] : room.mashupCandidates(queue))
+        {
+            if (!eligible(voice, base) || limits.lockedSongs.contains(voice))
+                continue;
+            const auto place = places.at(voice);
+            if (std::ranges::any_of(
+                    occupied, [&](auto other) { return std::max(other, place) - std::min(other, place) < spacing; }))
+                continue;
+            pendingMashups_.emplace_back(voice, base);
+            occupied.push_back(place);
+            if (pendingMashups_.size() == kMaxMashupsPerRound)
+                break;
+        }
+        if (pendingMashups_.empty())
+        {
+            continueMashups_ = false;
+            return;
+        }
+    }
     std::ranges::stable_sort(pendingMashups_,
                              [&](const auto &a, const auto &b) { return indexOf(a.first) < indexOf(b.first); });
 
@@ -958,13 +998,9 @@ void AutoModeController::pumpMashups(const CommandBus &bus, room::Room &room)
     {
         const auto [voice, base] = pendingMashups_.front();
         pendingMashups_.erase(pendingMashups_.begin());
-        if (isOver(voice) || !areNeighbors(queue, voice, base))
-            continue;
+        triedMashups_.emplace(voice, base);
         if (const auto error = room.makeMashup(voice, base); !error)
-        {
-            waitingAutoMashup_ = true;
             return;
-        }
     }
 }
 } // namespace deejai::chat

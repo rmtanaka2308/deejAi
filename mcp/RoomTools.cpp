@@ -502,6 +502,66 @@ struct RoomTools::Impl
         return waiting();
     }
 
+    // Why an automatic round cannot join these two neighbors, or null. Without looking for a mashup of the same music
+    // in the queue, which `mashupCandidates` already leaves out.
+    const char *whyNotInRound(const std::map<Id, std::size_t> &sections, const Id &voice, const Id &base) const
+    {
+        if (restrictions.lockedTransitions.contains(base))
+            return "A transição entre estas músicas foi escolhida pela pessoa.";
+        if (const auto pair = restrictions.lockedPairs.find(base);
+            pair != restrictions.lockedPairs.end() && pair->second == voice)
+            return "A passagem entre estas músicas está protegida.";
+        if (restrictions.triedMashups.contains({voice, base}))
+            return "O modo automático já tentou este mashup. Escolha outro par de `suggest_mashups`.";
+        const auto section = sections.find(voice);
+        std::size_t count = 0;
+        for (const auto &action : actions)
+        {
+            if (action.mashup != Action::Mashup::Make || !action.mashupPair)
+                continue;
+            ++count;
+            const auto &[otherVoice, otherBase] = *action.mashupPair;
+            if (otherVoice == voice || otherBase == base || otherVoice == base || otherBase == voice)
+                return "Uma destas músicas já está em outro mashup desta rodada.";
+            const auto other = sections.find(otherVoice);
+            if (section != sections.end() && other != sections.end() && section->second == other->second)
+                return "Esta parte da fila já tem um mashup nesta rodada. Escolha com `suggest_mashups` um par de "
+                       "outra parte.";
+        }
+        return count >= restrictions.maxMashups ? "Esta rodada já atingiu o limite de mashups." : nullptr;
+    }
+    // Up to four of these, which come from the best on. First the ones that can all be asked for in this round, one for
+    // each section of the queue, and then other options.
+    std::vector<room::Mashup::Pair> spreadPairs(const std::vector<QueueEntry> &queue,
+                                                std::vector<room::Mashup::Pair> candidates) const
+    {
+        constexpr std::size_t kShown = 4;
+        const auto sections = restrictions.mashupSections(queue);
+        std::vector<room::Mashup::Pair> spread, others;
+        std::set<std::size_t> taken;
+        std::set<Id> used;
+        for (auto &pair : candidates)
+        {
+            const auto section = sections.find(pair.voice);
+            if (section == sections.end() || whyNotInRound(sections, pair.voice, pair.base))
+                continue;
+            if (taken.contains(section->second) || used.contains(pair.voice) || used.contains(pair.base))
+            {
+                if (others.size() < kShown)
+                    others.push_back(std::move(pair));
+                continue;
+            }
+            taken.insert(section->second);
+            used.insert(pair.voice);
+            used.insert(pair.base);
+            spread.push_back(std::move(pair));
+        }
+        for (auto &pair : others)
+            spread.push_back(std::move(pair));
+        if (spread.size() > kShown)
+            spread.erase(spread.begin() + std::ptrdiff_t(kShown), spread.end());
+        return spread;
+    }
     ToolResult suggestMashups(const Draft &draft) const
     {
         const auto queue = draft.queue();
@@ -510,7 +570,11 @@ struct RoomTools::Impl
             const auto *media = entry->mediaId ? findMedia(draft.origin(), *entry->mediaId) : nullptr;
             return room::shownName(media, entry->fileName);
         };
-        const auto found = services.room.mashupPairs(queue);
+        room::Room::MashupPairs found;
+        if (restrictions.automatic)
+            found.pairs = spreadPairs(queue, services.room.mashupCandidates(queue, &found.stillAnalyzing));
+        else
+            found = services.room.mashupPairs(queue);
         Array pairs;
         for (const auto &[voice, base, reason] : found.pairs)
             pairs.push_back(Object{{"voiceId", voice},
@@ -551,8 +615,8 @@ struct RoomTools::Impl
             const auto first = std::ranges::find(queue, voice, &QueueEntry::id);
             if (first == queue.end() || std::next(first) == queue.end() || std::next(first)->id != base)
                 return refusal("No modo automático, o mashup só pode ligar duas músicas vizinhas na fila.");
-            if (restrictions.lockedTransitions.contains(base))
-                return refusal("A transição entre estas músicas foi escolhida pela pessoa.");
+            if (const auto *why = whyNotInRound(restrictions.mashupSections(queue), voice, base))
+                return refusal(why);
             // Never spend an automatic mashup on a pair whose mashup is already in the queue (#555, #556).
             const auto &project = draft.origin();
             const auto hashOf = [&](const Id &mediaId) {
@@ -572,18 +636,6 @@ struct RoomTools::Impl
                         return refusal("Estas duas músicas já têm um mashup na fila.");
                 }
             }
-            std::size_t count = 0;
-            for (const auto &action : actions)
-            {
-                if (action.mashup != Action::Mashup::Make || !action.mashupPair)
-                    continue;
-                ++count;
-                const auto &[otherVoice, otherBase] = *action.mashupPair;
-                if (otherVoice == voice || otherBase == base || otherVoice == base || otherBase == voice)
-                    return refusal("Uma destas músicas já está em outro mashup desta rodada.");
-            }
-            if (count >= restrictions.maxMashups)
-                return refusal("Esta rodada já atingiu o limite de mashups.");
         }
         const bool replaces = restrictions.automatic ||
                               std::ranges::find(actions, Action::Mashup::Cancel, &Action::mashup) != actions.end();
@@ -873,12 +925,13 @@ std::vector<Tool> RoomTools::tools()
         "suggest_mashups",
         "Up to four pairs of songs of the queue that fit, the voice of one over the base of the other, each with a "
         "`reason` in words for the person. First the songs in a row in the queue, whose mashup plays between the two "
-        "and joins them: the ones where the voice keeps its key, and then the ones where it goes up or down a little, "
-        "each in the order of the queue. Then the best of the others, whose mashup enters at the end of the queue. "
+        "and joins them. Prefer clean matches that keep the voice in key and spread similar matches across the set. "
+        "Then the best of the others, whose mashup enters at the end of the queue. "
         "Never a pair whose mashup is in the queue already, nor a mashup as one of the two songs. Found by tempo, "
         "beat and key: nobody listened to them. Opens nothing on the screen and starts nothing. `stillAnalyzing` "
-        "counts the songs that may still bring other pairs. The person may also ask for two other songs, and "
-        "`make_mashup` says whether they fit.",
+        "counts the songs that may still bring other pairs. In automatic mode there are only songs in a row: first "
+        "pairs from different parts of the queue, to spread the mashups over the set, and then other options. The "
+        "person may also ask for two other songs, and `make_mashup` says whether they fit.",
         nothing, [impl](Draft &draft, const Json &) { return impl->suggestMashups(draft); }));
     tools.push_back(impl->tool(
         "make_mashup",
@@ -891,8 +944,9 @@ std::vector<Tool> RoomTools::tools()
         "joins them: the voice goes on over the base of the next song, which then goes on from there. Neither of the "
         "two can be a mashup. It stays out if the first one plays past that point meanwhile. Any other mashup enters "
         "at the end of the queue. It is an undo step of its own. One at a time in manual chat, or up to a few neighbor "
-        "pairs in automatic mode. Until the request ends, call it again to change the songs, or `cancel_mashup` to "
-        "give up; `undo` does not take it back.",
+        "pairs in automatic mode, each in a different part of the queue and never one that was tried before. Until "
+        "the request ends, call it again to change the songs, or `cancel_mashup` to give up; `undo` does not take it "
+        "back.",
         inputOf("RoomMakeMashup"), [impl](Draft &draft, const Json &arguments) {
             return impl->makeMashup(draft, idIn(arguments, "voiceId"), idIn(arguments, "baseId"));
         }));
@@ -903,6 +957,42 @@ std::vector<Tool> RoomTools::tools()
         "`remove_from_queue`.",
         inputOf("RoomCancelMashup"), [impl](Draft &, const Json &) { return impl->cancelMashup(); }));
     return tools;
+}
+
+void RoomTools::Restrictions::countForMashups(const ProjectSnapshot &project, const room::Held &held)
+{
+    outsideSections.clear();
+    // The last one that started is heard, and its voice may still go on over the next song.
+    for (std::size_t i = 0; i + 1 < held.started && i < held.songs.size(); ++i)
+        outsideSections.insert(held.songs[i].id);
+    for (const auto &entry : project.queue)
+        if (const auto *media = entry.mediaId ? findMedia(project, *entry.mediaId) : nullptr; media && media->mashup)
+            outsideSections.insert(entry.id);
+}
+
+std::map<Id, std::size_t> RoomTools::Restrictions::mashupSections(const std::vector<QueueEntry> &queue) const
+{
+    std::vector<Id> songs;
+    for (const auto &entry : queue)
+        if (!outsideSections.contains(entry.id))
+            songs.push_back(entry.id);
+    std::map<Id, std::size_t> sections;
+    const auto count = std::min(maxMashups, songs.size() / 2);
+    if (count == 0)
+        return sections;
+    // The last song has no other one to join, so what is split are the passages.
+    const auto passages = songs.size() - 1;
+    for (std::size_t i = 0; i < songs.size(); ++i)
+        sections[songs[i]] = std::min(i * count / passages, count - 1);
+    return sections;
+}
+
+bool RoomTools::Restrictions::sameMashupSection(const std::vector<QueueEntry> &queue, const Id &firstVoice,
+                                                const Id &secondVoice) const
+{
+    const auto sections = mashupSections(queue);
+    const auto first = sections.find(firstVoice), second = sections.find(secondVoice);
+    return first != sections.end() && second != sections.end() && first->second == second->second;
 }
 
 void RoomTools::begin(const Id &request, Restrictions restrictions)

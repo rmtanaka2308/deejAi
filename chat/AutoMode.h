@@ -171,7 +171,8 @@ class AutoModeController
 
     std::optional<ActiveRound> active_{};
     std::vector<std::pair<Id, Id>> pendingMashups_{};
-    // Tracks whether Room is currently running a mashup started by AutoMode, to detect user cancellation.
-    bool waitingAutoMashup_ = false;
+    // A failed, cancelled or undone pair must not be started again in this session.
+    std::set<std::pair<Id, Id>> triedMashups_{};
+    bool continueMashups_ = false;
 };
 } // namespace deejai::chat
