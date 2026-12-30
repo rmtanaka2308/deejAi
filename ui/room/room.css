@@ -133,11 +133,14 @@
 .room .next { grid-area: next; min-width: 0; text-align: right; display: flex; flex-direction: column; align-items: flex-end; gap: var(--space-xs); }
 .room .next-change { display: flex; flex-direction: column; align-items: flex-end; gap: var(--space-xs); }
 .room .next-change > button { min-height: calc(var(--space-xl) + var(--space-xs)); padding: var(--space-xs) var(--space-sm); font-size: var(--size-small); }
-.room .next-mashup-work {
+.room .mashup-task {
+  grid-column: 1 / -1;
   display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: var(--space-xs);
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+  min-width: 0;
   max-width: 100%;
   padding: var(--space-xs) var(--space-sm);
   border: 1px solid var(--action);

@@ -205,7 +205,7 @@ it('moves songs by keyboard and pointer to the visual place across a bridge', ()
 
 // Acceptance tests for #593 (P0 RF-40): clear and accessible states for preparing (with cancel), ready, playing, and failed,
 // including "A seguir" and the queue without duplicate cards, using only real contract state (no name matching).
-it('shows active mashup preparation with progress and cancel inside "A seguir", without duplicating queue cards', () => {
+it('shows active mashup preparation with progress and cancel separately from "A seguir", without duplicating queue cards', () => {
   for (const [state, step, percent] of [
     [scenes.downloading.state, 'Baixando o modelo · 84 MB', 42],
     [scenes.separating.state, 'Separando as músicas', 42],
@@ -214,6 +214,7 @@ it('shows active mashup preparation with progress and cancel inside "A seguir", 
     const page = show(state)
     const inPlayer = playerHtml(page.html)
     // Uses real pair names from MashupWork (Maré/Lume), even though next song in queue is Brisa.
+    expect(inPlayer.indexOf('class="mashup-task"')).toBeGreaterThan(inPlayer.indexOf('class="progress"'))
     expect(page.player).toContain(`Mashup · ${step}`)
     expect(page.player).toContain('Voz de Maré com a base de Lume')
     expect(page.player).toContain(`${percent}%`)

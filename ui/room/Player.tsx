@@ -55,15 +55,15 @@ function Now({ playback, color }: { playback: Playback, color: ReturnType<typeof
   </>
 }
 
-/** Shows active mashup preparation right in "A seguir" using only real MashupNow state (no name matching). */
-function NextMashupWork({ act }: { act: (action: RoomAction) => void }) {
+/** The job can belong to any pair. Only confirmed bridges belong under "A seguir". */
+function PlayerMashupWork({ act }: { act: (action: RoomAction) => void }) {
   const work = use(MashupNow)
   if (!work) return null
   const percent = Math.round(work.progress * 100)
   const step = mashupStep(work)
   const pair = mashupOf(work.voice, work.base)
   const title = `Mashup · ${step}`
-  return <div className="next-mashup-work" role="group" aria-label={`${title}. ${pair} (${percent}%)`}>
+  return <div className="mashup-task" role="group" aria-label={`${title}. ${pair} (${percent}%)`}>
     <span className="bridge-now"><Layers aria-hidden="true" />{title}</span>
     <small className="name">{pair}</small>
     <div className="row next-mashup-progress">
@@ -128,7 +128,6 @@ export function Player({ playback, queue, blocked, output, shuffle, editorSongId
     {started && !mix && <div className="next">
       <small>A seguir</small>
       <p className="title name">{next ? [next.name, next.artist].filter(Boolean).join(' · ') : 'Nada na fila ainda'}</p>
-      <NextMashupWork act={act} />
       {bridge && <div className="next-change">
         <BridgeLink bridge={bridge} nextSongId={next?.id} editing={editingNext} compact act={act} />
       </div>}
@@ -154,5 +153,6 @@ export function Player({ playback, queue, blocked, output, shuffle, editorSongId
       {output && <Volume output={output} act={act} />}
       {waits && <span className="spoken" id={help}>{waits}</span>}
     </div>}
+    {started && <PlayerMashupWork act={act} />}
   </section>
 }
