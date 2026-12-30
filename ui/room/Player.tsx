@@ -1,12 +1,13 @@
 import { Layers, Pause, Play, Shuffle, SkipBack, SkipForward } from 'lucide-react'
-import { useEffect, useId, useRef } from 'react'
+import { use, useEffect, useId, useRef } from 'react'
 import { Action } from './Action'
 import { createBars, type Scene } from './bars'
 import { BridgeLink, type BridgeEntry } from './BridgeLink'
 import { ChangeButton } from './ChangeButton'
 import { IconButton } from './IconButton'
+import { MashupNow } from './Mashup'
 import { nextSongOf, seekWaits, visibleQueue } from './rules'
-import { clock, longTransition, seconds, shortTransition } from './texts'
+import { clock, longTransition, mashupOf, mashupStep, seconds, shortTransition } from './texts'
 import type { Playback, RoomAction, RoomState } from './state'
 import { songColors } from './songColors'
 import { Volume } from './Volume'
@@ -32,21 +33,46 @@ function Preparing({ playback, queue }: Pick<RoomState, 'playback' | 'queue'>) {
 /** What is playing. The screen shows little, and what it only hints at is written for who hears it. */
 function Now({ playback, color }: { playback: Playback, color: ReturnType<typeof songColors> }) {
   const { song, mix, bridge } = playback
-  if (bridge && !mix) return <>
-    <p className="spoken">{status(playback)}</p>
-    <span className="bridge-now"><Layers aria-hidden="true" />Mashup</span>
-    <h2 className="display name">{bridge.voice} · {bridge.base}</h2>
-    <span className="soft name">Voz de {bridge.voice} sobre a base de {bridge.base}</span>
-  </>
+  if (bridge && !mix) {
+    const stateWord = { playing: 'tocando', paused: 'em pausa', stopped: 'pronto' }[playback.state]
+    return <>
+      <p className="spoken">{status(playback)}</p>
+      <span className="bridge-now"><Layers aria-hidden="true" />Mashup · {stateWord}</span>
+      <h2 className="display name">{bridge.voice} · {bridge.base}</h2>
+      <span className="soft name">Voz de {bridge.voice} sobre a base de {bridge.base}</span>
+    </>
+  }
   const artists = [song.artist, mix?.to.artist].filter(Boolean).join(' → ')
   const speed = !mix && song.bpm ? Math.round(song.bpm) + ' BPM' : ''
   return <>
     <p className="spoken">{status(playback)}</p>
+    {bridge && mix && <span className="bridge-now"><Layers aria-hidden="true" />
+      Mashup · {playback.state === 'paused' ? 'em pausa' : 'trocando'}</span>}
     <h2 className="display name">{mix ? <><span style={{ color: color(song) }}>{song.name}</span> <small>→</small>{' '}
       <span style={{ color: color(mix.to) }}>{mix.to.name}</span></> : song.name}</h2>
     <span className="soft name">{[artists, speed].filter(Boolean).join(' · ')}</span>
     {mix && <p className="spoken">{longTransition(mix.transition)}</p>}
   </>
+}
+
+/** The job can belong to any pair. Only confirmed bridges belong under "A seguir". */
+function PlayerMashupWork({ act }: { act: (action: RoomAction) => void }) {
+  const work = use(MashupNow)
+  if (!work) return null
+  const percent = Math.round(work.progress * 100)
+  const step = mashupStep(work)
+  const pair = mashupOf(work.voice, work.base)
+  const title = `Mashup · ${step}`
+  return <div className="mashup-task" role="group" aria-label={`${title}. ${pair} (${percent}%)`}>
+    <span className="bridge-now"><Layers aria-hidden="true" />{title}</span>
+    <small className="name">{pair}</small>
+    <div className="row next-mashup-progress">
+      <progress aria-label={`${step} · ${pair}`} value={percent} max={100} />
+      <span className="number">{percent}%</span>
+      <button type="button" aria-label={`Cancelar mashup: ${pair}`}
+        onClick={() => act({ type: 'cancelMashup' })}>Cancelar</button>
+    </div>
+  </div>
 }
 
 /** The sound of the songs behind the words. The drawing asks for the levels by itself, so nothing else changes in the page. */
@@ -102,8 +128,8 @@ export function Player({ playback, queue, blocked, output, shuffle, editorSongId
     {started && !mix && <div className="next">
       <small>A seguir</small>
       <p className="title name">{next ? [next.name, next.artist].filter(Boolean).join(' · ') : 'Nada na fila ainda'}</p>
-      {bridge && next && <div className="next-change">
-        <BridgeLink bridge={bridge} nextSongId={next.id} editing={editingNext} compact act={act} />
+      {bridge && <div className="next-change">
+        <BridgeLink bridge={bridge} nextSongId={next?.id} editing={editingNext} compact act={act} />
       </div>}
       {!bridge && next?.ready && <div className="next-change">
         {next.transition
@@ -127,5 +153,6 @@ export function Player({ playback, queue, blocked, output, shuffle, editorSongId
       {output && <Volume output={output} act={act} />}
       {waits && <span className="spoken" id={help}>{waits}</span>}
     </div>}
+    {started && <PlayerMashupWork act={act} />}
   </section>
 }
