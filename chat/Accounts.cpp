@@ -1,5 +1,6 @@
 #include "Accounts.h"
 
+#include <algorithm>
 #include <cctype>
 #include <cstdint>
 #include <cstdio>
@@ -37,12 +38,22 @@ std::vector<Account> defaultAccounts()
     return {
         {kDefaultClaudeAccountId, Agent::Claude, "Claude Code", kDefaultClaudeAccountColor, "", true, true},
         {kDefaultCodexAccountId, Agent::Codex, "Codex", kDefaultCodexAccountColor, "", true, true},
+        {kDefaultOpenRouterAccountId, Agent::OpenRouter, "OpenRouter", kDefaultOpenRouterAccountColor, "", true, true},
     };
 }
 
 Id defaultAccountId(Agent agent)
 {
-    return agent == Agent::Claude ? kDefaultClaudeAccountId : kDefaultCodexAccountId;
+    switch (agent)
+    {
+    case Agent::Claude:
+        return kDefaultClaudeAccountId;
+    case Agent::Codex:
+        return kDefaultCodexAccountId;
+    case Agent::OpenRouter:
+        return kDefaultOpenRouterAccountId;
+    }
+    return {};
 }
 
 std::string trimAccountText(const std::string &text)
@@ -156,22 +167,26 @@ std::optional<std::chrono::system_clock::time_point> parseIsoUtc(const std::stri
 std::vector<Account> normalizeAccounts(const std::vector<Account> &input)
 {
     std::vector<Account> result = defaultAccounts();
-    std::set<std::string> seenIds{kDefaultClaudeAccountId, kDefaultCodexAccountId};
+    std::set<std::string> seenIds;
+    for (const auto &account : result)
+        seenIds.insert(account.id);
     for (const auto &entry : input)
     {
         const auto name = trimAccountText(entry.name);
         const auto color = normalizeAccountColor(entry.color);
         if (name.empty() || !color || !isUuidString(entry.id))
             continue;
-        if (entry.id == kDefaultClaudeAccountId || entry.id == kDefaultCodexAccountId)
+        if (const auto same = std::ranges::find(result, entry.id, &Account::id);
+            same != result.end() && same->isDefault)
         {
-            const std::size_t idx = entry.id == kDefaultClaudeAccountId ? 0 : 1;
-            result[idx].name = name;
-            result[idx].color = *color;
-            result[idx].enabled = entry.enabled;
+            same->name = name;
+            same->color = *color;
+            same->enabled = entry.enabled;
             continue;
         }
-        if (entry.isDefault || !seenIds.insert(entry.id).second || !isAbsoluteAccountPath(entry.folder))
+        // OpenRouter has only the key of this computer, so only the default account.
+        if (entry.isDefault || entry.agent == Agent::OpenRouter || !seenIds.insert(entry.id).second ||
+            !isAbsoluteAccountPath(entry.folder))
             continue;
         result.push_back({entry.id, entry.agent, name, *color, entry.folder, entry.enabled, false});
     }

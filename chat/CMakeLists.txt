@@ -4,7 +4,7 @@ target_link_libraries(chat PUBLIC bridge_host core mcp mix room)
 
 if(BUILD_TESTING)
     add_executable(chat_tests tests/AiRequestTests.cpp tests/AutoModeTests.cpp tests/ChatAgentsTests.cpp
-        tests/ChatModelsTests.cpp tests/ChatTests.cpp tests/MashupRequestTests.cpp tests/ShuffleRequestTests.cpp)
+        tests/ChatModelsTests.cpp tests/ChatOpenRouterTests.cpp tests/ChatTests.cpp tests/MashupRequestTests.cpp tests/ShuffleRequestTests.cpp)
     # For the desk of the mashups.
     target_include_directories(chat_tests PRIVATE "${PROJECT_SOURCE_DIR}/tests")
     target_link_libraries(chat_tests PRIVATE chat mix deejai_juce_events_headless Catch2::Catch2WithMain)

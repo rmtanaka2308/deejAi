@@ -192,7 +192,10 @@ TEST_CASE_METHOD(Folder, "A damaged file gives 100%, and the next choice is save
 // In words, for a failure to say what came.
 std::string said(const chat::Preferences &chosen)
 {
-    const auto agent = !chosen.agent ? "nobody" : *chosen.agent == chat::Agent::Claude ? "claude" : "codex";
+    const auto agent = !chosen.agent                          ? "nobody"
+                       : *chosen.agent == chat::Agent::Claude ? "claude"
+                       : *chosen.agent == chat::Agent::Codex  ? "codex"
+                                                              : "openrouter";
     return std::string(agent) + (chosen.askFirst ? ", asks first" : ", applies");
 }
 
@@ -205,8 +208,9 @@ TEST_CASE_METHOD(Folder, "A new installation has no agent chosen and applies wit
 TEST_CASE_METHOD(Folder, "The app opens again with the agent and the way to apply that the person chose",
                  "[preferences]")
 {
-    const auto chosen = GENERATE(chat::Preferences{chat::Agent::Claude, true},
-                                 chat::Preferences{chat::Agent::Codex, false}, chat::Preferences{std::nullopt, true});
+    const auto chosen =
+        GENERATE(chat::Preferences{chat::Agent::Claude, true}, chat::Preferences{chat::Agent::Codex, false},
+                 chat::Preferences{chat::Agent::OpenRouter, true}, chat::Preferences{std::nullopt, true});
     {
         Preferences preferences(file);
         preferences.setVolumeDb(-12.5);
@@ -233,6 +237,7 @@ TEST_CASE_METHOD(Folder, "The app opens again with the model and the effort that
     chat::Preferences chosen{chat::Agent::Claude, true};
     chosen.claude = {chat::ChosenModel{"opus[1m]", "Opus 5.6 “1M” & cia"}, Effort::VeryHigh};
     chosen.codex.effort = Effort::Low;
+    chosen.openRouter.model = chat::ChosenModel{"deepseek/deepseek-chat-v3.1:free", "DeepSeek V3.1"};
     {
         Preferences preferences(file);
         CHECK(preferences.chat() == chat::Preferences{});
@@ -387,6 +392,7 @@ TEST_CASE_METHOD(Folder, "Configured AI accounts persist across runs and fall ba
         {chat::kDefaultClaudeAccountId, chat::Agent::Claude, "Claude Code", chat::kDefaultClaudeAccountColor, "", true,
          true},
         {chat::kDefaultCodexAccountId, chat::Agent::Codex, "Codex", chat::kDefaultCodexAccountColor, "", true, true},
+        {chat::kDefaultOpenRouterAccountId, chat::Agent::OpenRouter, "Meu OpenRouter", "#112233", "", false, true},
         {workId, chat::Agent::Claude, "Trabalho", "#3b82f6", workFolder, true, false},
         {codexWorkId, chat::Agent::Codex, "Codex 2", "#a855f7", codexFolder, false, false},
     };

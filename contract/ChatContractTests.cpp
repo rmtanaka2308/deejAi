@@ -17,6 +17,11 @@ using namespace deejai::wire;
 using Turn = chat::Turn;
 using Action = chat::Problem::Action;
 
+std::string nameOf(chat::Agent agent)
+{
+    return agent == chat::Agent::Claude ? "claude" : agent == chat::Agent::Codex ? "codex" : "openrouter";
+}
+
 struct FakeChat final : chat::Control
 {
     chat::State current;
@@ -37,13 +42,13 @@ struct FakeChat final : chat::Control
     }
     std::optional<CommandError> chooseAgent(chat::Agent agent) override
     {
-        return called(agent == chat::Agent::Claude ? "choose claude" : "choose codex");
+        return called("choose " + nameOf(agent));
     }
     std::optional<CommandError> addAccount(chat::Agent agent, const std::string &name, const std::string &color,
                                            const std::string &folder, bool enabled) override
     {
-        return called(std::string("add account ") + (agent == chat::Agent::Claude ? "claude " : "codex ") + name + " " +
-                      color + " " + folder + (enabled ? " on" : " off"));
+        return called("add account " + nameOf(agent) + " " + name + " " + color + " " + folder +
+                      (enabled ? " on" : " off"));
     }
     std::optional<CommandError> updateAccount(const Id &id, const AccountUpdate &update) override
     {
@@ -61,8 +66,8 @@ struct FakeChat final : chat::Control
     std::optional<CommandError> chooseModel(chat::Agent agent, const std::optional<std::string> &model,
                                             std::optional<chat::Effort> effort) override
     {
-        return called(std::string("model ") + (agent == chat::Agent::Claude ? "claude " : "codex ") +
-                      model.value_or("default") + (effort ? " " + std::to_string(int(*effort)) : ""));
+        return called("model " + nameOf(agent) + " " + model.value_or("default") +
+                      (effort ? " " + std::to_string(int(*effort)) : ""));
     }
     void checkAgents() override
     {
@@ -374,6 +379,9 @@ TEST_CASE("Each request reaches the chat once and brings the new state, or the r
         {R"({"kind":"setAutoMode","on":false})", "auto mode off"},
         {R"({"kind":"chooseAgent","agent":"claude"})", "choose claude"},
         {R"({"kind":"chooseAgent","agent":"codex"})", "choose codex"},
+        {R"({"kind":"chooseAgent","agent":"openrouter"})", "choose openrouter"},
+        {R"({"kind":"chooseModel","agent":"openrouter","model":"deepseek/deepseek-chat-v3.1:free"})",
+         "model openrouter deepseek/deepseek-chat-v3.1:free"},
         {R"({"kind":"send","request":[{"kind":"text","text":"Troca "},{"kind":"song","id":"s3","name":"Pulso"},)"
          R"({"kind":"text","text":" e\nalonga "},{"kind":"transition","fromId":"s1","toId":"s2","name":"Maré → Lume"}]})",
          "send [Troca ] song s3=Pulso [ e\nalonga ] transition s1>s2=Maré → Lume"},
@@ -706,10 +714,15 @@ TEST_CASE("Account operations and status validate against the schema and keep ba
          "2026-12-26T21:30:00Z"},
     };
 
+    fake.current.accounts.push_back({chat::kDefaultOpenRouterAccountId, chat::Agent::OpenRouter, "OpenRouter",
+                                     chat::kDefaultOpenRouterAccountColor, "", true, true,
+                                     chat::AccountState::Connected});
+
     const auto sent = session.read();
     validate(sent, definitions()["ChatStatus"]);
+    CHECK(sent["accounts"].array().back()["agent"].str() == "openrouter");
     CHECK(sent["activeAccountId"].str() == "11111111-1111-4111-8111-111111111111");
-    REQUIRE(sent["accounts"].array().size() == 2);
+    REQUIRE(sent["accounts"].array().size() == 3);
     CHECK(sent["accounts"].array()[1]["state"].str() == "folder_missing");
     CHECK(sent["accounts"].array()[1]["problem"]["code"].str() == "account_folder_missing");
     CHECK(sent["accounts"].array()[1]["quotaExhausted"].boolean());

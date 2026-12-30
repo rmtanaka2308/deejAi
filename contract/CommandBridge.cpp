@@ -928,7 +928,16 @@ const char *agentName(chat::Agent agent)
         return "claude";
     case chat::Agent::Codex:
         return "codex";
+    case chat::Agent::OpenRouter:
+        return "openrouter";
     }
+    throw std::logic_error("Unmapped agent");
+}
+chat::Agent agentOf(const std::string &name)
+{
+    for (const auto agent : {chat::Agent::Claude, chat::Agent::Codex, chat::Agent::OpenRouter})
+        if (name == agentName(agent))
+            return agent;
     throw std::logic_error("Unmapped agent");
 }
 const char *problemAction(chat::Problem::Action action)
@@ -1318,7 +1327,7 @@ std::optional<std::string> newText(const chat::State &sent, const chat::State &n
 std::optional<CommandError> actOnChat(chat::Control &chat, const Json &action)
 {
     const auto &kind = action["kind"].str();
-    const auto agent = [&] { return action["agent"].str() == "claude" ? chat::Agent::Claude : chat::Agent::Codex; };
+    const auto agent = [&] { return agentOf(action["agent"].str()); };
     if (kind == "chooseAgent")
         return chat.chooseAgent(agent());
     if (kind == "addAccount")

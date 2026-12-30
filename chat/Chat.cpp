@@ -185,7 +185,20 @@ struct Chat::Impl
 
     Preferences::Choice &choiceOf(Agent agent)
     {
-        return agent == Agent::Claude ? preferences.claude : preferences.codex;
+        return const_cast<Preferences::Choice &>(std::as_const(*this).choiceOf(agent));
+    }
+    const Preferences::Choice &choiceOf(Agent agent) const
+    {
+        switch (agent)
+        {
+        case Agent::Codex:
+            return preferences.codex;
+        case Agent::OpenRouter:
+            return preferences.openRouter;
+        case Agent::Claude:
+            break;
+        }
+        return preferences.claude;
     }
 
     Preferences::Choice choiceForAccount(const Id &id, Agent agent) const
@@ -193,13 +206,15 @@ struct Chat::Impl
         if (const auto found = preferences.accountChoices.find(id); found != preferences.accountChoices.end())
             return found->second;
         if (id == defaultAccountId(agent))
-            return agent == Agent::Claude ? preferences.claude : preferences.codex;
+            return choiceOf(agent);
         return {};
     }
 
     std::optional<Id> pickAccountForAgent(const std::vector<Account> &list, Agent agent) const
     {
-        const auto &last = agent == Agent::Claude ? preferences.lastClaudeAccountId : preferences.lastCodexAccountId;
+        const auto last = agent == Agent::Claude  ? preferences.lastClaudeAccountId
+                          : agent == Agent::Codex ? preferences.lastCodexAccountId
+                                                  : std::nullopt;
         if (last)
             if (const auto *acc = findAccount(list, *last); acc && acc->agent == agent && acc->enabled)
                 return acc->id;
@@ -222,7 +237,9 @@ struct Chat::Impl
 
     std::string defaultFolderOf(Agent agent) const
     {
-        return agent == Agent::Claude ? defaultFolders.claude : defaultFolders.codex;
+        return agent == Agent::Claude  ? defaultFolders.claude
+               : agent == Agent::Codex ? defaultFolders.codex
+                                       : std::string{};
     }
 
     bool folderTaken(const std::vector<Account> &list, Agent agent, const std::string &folder,
@@ -249,7 +266,7 @@ struct Chat::Impl
                 return withChoice(agents.statusOfAccount(acc->id, agent), choiceForAccount(acc->id, agent));
         if (const auto id = pickAccountForAgent(list, agent))
             return withChoice(agents.statusOfAccount(*id, agent), choiceForAccount(*id, agent));
-        return withChoice(agents.of(agent), agent == Agent::Claude ? preferences.claude : preferences.codex);
+        return withChoice(agents.of(agent), choiceOf(agent));
     }
 
     AgentStatus statusOfAccount(const Account &acc) const
@@ -390,7 +407,7 @@ struct Chat::Impl
             preferences.activeAccountId = account.id;
             if (account.agent == Agent::Claude)
                 preferences.lastClaudeAccountId = account.id;
-            else
+            else if (account.agent == Agent::Codex)
                 preferences.lastCodexAccountId = account.id;
         }
         preferences.agent = account.agent;
@@ -703,7 +720,8 @@ struct Chat::Impl
         if (!project)
             return Problem{.text = "Abra um projeto para usar o modo automático."};
         if (!preferences.agent)
-            return Problem{.text = "Conecte o Claude Code ou o Codex no chat para usar o modo automático."};
+            return Problem{.text =
+                               "Conecte o Claude Code, o Codex ou o OpenRouter no chat para usar o modo automático."};
         const auto status = statusOf(*preferences.agent);
         if (status.problem)
             return status.problem;
@@ -767,7 +785,9 @@ struct Chat::Impl
             return acc.enabled && (!activeId || acc.id != *activeId) &&
                    agents.statusOfAccount(acc.id, acc.agent).ready && !agents.isQuotaExhausted(acc.id);
         });
-        fail(failureOf(error, otherReady || agents.of(otherThan(chosen)).ready));
+        const bool otherAgentReady = std::ranges::any_of(
+            agents.all(), [&](const AgentStatus &status) { return status.agent != chosen && status.ready; });
+        fail(failureOf(error, otherReady || otherAgentReady));
         if (error.code == agent::ErrorCode::ConversationTooLong)
             session.isTooLong = true;
         if (activeId &&
@@ -1015,7 +1035,7 @@ State Chat::state() const
                 .warning = impl_->warning,
                 .system = kSystem,
                 .activeAccountId = activeId};
-    for (const auto agent : {Agent::Claude, Agent::Codex})
+    for (const auto agent : kAgents)
         state.agents.push_back(impl_->statusOf(agent));
     for (const auto &acc : list)
     {
@@ -1048,6 +1068,8 @@ std::optional<CommandError> Chat::chooseAgent(Agent agent)
 std::optional<CommandError> Chat::addAccount(Agent agent, const std::string &rawName, const std::string &rawColor,
                                              const std::string &rawFolder, bool enabled)
 {
+    if (agent == Agent::OpenRouter)
+        return CommandError{ErrorCode::InvalidValue, "O OpenRouter usa uma conta só, com a chave deste computador."};
     const auto name = trimAccountText(rawName);
     if (name.empty())
         return CommandError{ErrorCode::InvalidValue, "Dê um nome para a conta."};

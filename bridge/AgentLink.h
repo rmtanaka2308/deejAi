@@ -12,6 +12,8 @@ enum class AgentKind
 {
     Claude,
     Codex,
+    // Its key goes to the bridge in the environment that the app opened with, and never in a request.
+    OpenRouter,
 };
 
 enum class ErrorCode
