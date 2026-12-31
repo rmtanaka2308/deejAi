@@ -144,9 +144,11 @@ struct FakeRoom final : room::Control
     {
         called("choose mashup");
     }
-    std::optional<CommandError> makeMashup(const Id &voice, const Id &base) override
+    std::optional<CommandError> makeMashup(const Id &voice, const Id &base, const room::MashupLimits &limits) override
     {
-        return called("mashup of " + voice + " over " + base);
+        return called("mashup of " + voice + " over " + base +
+                      (limits.voiceEndSeconds ? " until " + std::to_string(*limits.voiceEndSeconds) : "") +
+                      (limits.isShort ? " short" : ""));
     }
     void cancelMashup() override
     {
@@ -651,12 +653,13 @@ TEST_CASE("The page follows a mashup from the choice of the two songs to the not
 
     // The person can take it back, until another edit comes on top.
     room.current.mashup.reset();
-    room.current.notices = {{"n1", room::Notice::Tone::Success, "Mashup adicionado ao fim da fila.", false, true}};
+    room.current.notices = {
+        {"n1", room::Notice::Tone::Success, "Mashup adicionado entre “Maré” e “Lume”.", false, true}};
     tells(
-        R"({"blocked":{},"notices":[{"actions":["undo","dismiss"],"id":"n1","text":"Mashup adicionado ao fim da fila.","tone":"success"}],)");
+        R"({"blocked":{},"notices":[{"actions":["undo","dismiss"],"id":"n1","text":"Mashup adicionado entre “Maré” e “Lume”.","tone":"success"}],)");
     room.current.notices[0].canUndo = false;
     tells(
-        R"({"blocked":{},"notices":[{"actions":["dismiss"],"id":"n1","text":"Mashup adicionado ao fim da fila.","tone":"success"}],)");
+        R"({"blocked":{},"notices":[{"actions":["dismiss"],"id":"n1","text":"Mashup adicionado entre “Maré” e “Lume”.","tone":"success"}],)");
 }
 
 TEST_CASE("The page knows why a song of the queue will not get a transition to choose", "[room]")
@@ -760,6 +763,11 @@ TEST_CASE("Each request reaches the Sala once and brings the new state, or the r
         {R"({"kind":"editSongInfo","songId":"a","title":"Maré","artist":"Nina"})", "edit a Maré Nina"},
         {R"({"kind":"acceptSuggestion","suggestionId":"g"})", "accept g"},
         {R"({"kind":"makeMashup","voiceId":"a","baseId":"b"})", "mashup of a over b"},
+        {R"({"kind":"makeMashup","voiceId":"a","baseId":"b","short":false})", "mashup of a over b"},
+        {R"({"kind":"makeMashup","voiceId":"a","baseId":"b","voiceEndSeconds":92.5})",
+         "mashup of a over b until 92.500000"},
+        {R"({"kind":"makeMashup","voiceId":"a","baseId":"b","voiceEndSeconds":92.5,"short":true})",
+         "mashup of a over b until 92.500000 short"},
     };
     for (const auto &[action, call] : refusable)
         check(action, call);
@@ -779,6 +787,18 @@ TEST_CASE("Each request reaches the Sala once and brings the new state, or the r
     const auto incomplete = session.ask(request(R"({"kind":"removeSong"})"));
     REQUIRE_FALSE(incomplete["ok"].boolean());
     CHECK(incomplete["error"]["path"].str() == "action.songId");
+    CHECK(room.calls.empty());
+    for (const auto &[limit, field, code] : {std::tuple{R"("voiceEndSeconds":-1)", "voiceEndSeconds", "OutOfRange"},
+                                             std::tuple{R"("voiceEndSeconds":"92")", "voiceEndSeconds", "WrongType"},
+                                             std::tuple{R"("short":1)", "short", "WrongType"}})
+    {
+        INFO(limit);
+        const auto wrong =
+            session.ask(request(R"({"kind":"makeMashup","voiceId":"a","baseId":"b",)" + std::string(limit) + "}"));
+        REQUIRE_FALSE(wrong["ok"].boolean());
+        CHECK(wrong["error"]["code"].str() == code);
+        CHECK(wrong["error"]["path"].str() == std::string("action.") + field);
+    }
     CHECK(room.calls.empty());
     CHECK(session.bus.revision() == 0);
 

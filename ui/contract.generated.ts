@@ -916,13 +916,17 @@ export type RoomChooseMashup = {
   kind: "chooseMashup"
 }
 
-/** Makes a new song with the voice of one song over the base of another (ADR 0016). A pair that does not fit is refused at once, before any work. Otherwise the answer comes at once too, and `mashup` of `RoomStatus` tells of the work, which can take up to two minutes. The new song enters the queue as one undo step, in a place that the app does not change. When the base is right after the voice in the queue, that is between the two, and it joins them. Otherwise it is the end. */
+/** Makes a new song with the voice of one song over the base of another (ADR 0016). A pair that does not fit is refused at once, before any work. Otherwise the answer comes at once too, and `mashup` of `RoomStatus` tells of the work, which can take up to two minutes. The new song always enters the queue between the two, as one undo step, in a place that the app does not change, and it joins them: the voice goes on over the base, which then goes on as its own song. When the base is not right after the voice, it goes there first, at once and as an undo step of its own. Refused when the voice is past the point of the mashup, or when the base played or is about to. */
 export type RoomMakeMashup = {
   kind: "makeMashup"
-  /** Song that gives the voice: any song of the Sala, also the one that plays and the ones that played. */
+  /** Song that gives the voice: the one that plays or one that is still to play. It comes before the mashup. */
   voiceId: string
-  /** Song that gives everything but the voice, in the same way. */
+  /** Song that gives everything but the voice: one that is still to play. It comes after the mashup. */
   baseId: string
+  /** Point of the file of the voice, in seconds, where the mashup must end, or before it. It comes from the line of the synced lyrics that the person chose. Refused when less than 20 s of mashup fit before it. Absent, the app chooses the end, near the end of the song. */
+  voiceEndSeconds?: number
+  /** Asks for the shortest mashup that still works, close to the least of 20 s, instead of the usual passage of up to 30 s. Absent is false. */
+  short?: boolean
 }
 
 /** Closes the choice, or stops making the mashup. Nothing of it stays in the project. */
@@ -1925,7 +1929,7 @@ export type RoomMashupPair = {
 /** The person is choosing the two songs, after `chooseMashup`. */
 export type RoomMashupChoice = {
   kind: "choosing"
-  /** At most 4 pairs that fit. First the songs in a row in the queue, because their mashup plays between the two: the ones where the voice keeps its key and then the ones where it changes, each in the order of the queue. Then the best of the others. Never a pair whose mashup is in the queue, nor a mashup as one of the two. Empty while there is no pair to propose. Others may fit too: `makeMashup` says. */
+  /** At most 4 pairs that fit. First the songs in a row in the queue: the ones where the voice keeps its key and then the ones where it changes, each in the order of the queue. Then the best of the others, whose base goes to right after the voice when the person chooses them. Never a pair whose mashup is in the queue, nor a mashup as one of the two. Empty while there is no pair to propose. Others may fit too: `makeMashup` says. */
   pairs: Array<RoomMashupPair>
   /** Ids of the songs of the Sala that are mashups already. `makeMashup` refuses them. Absent when there are none. */
   mashups?: Array<string>

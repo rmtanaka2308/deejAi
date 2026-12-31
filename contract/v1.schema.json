@@ -1264,11 +1264,13 @@
     },
     "RoomMakeMashup": {
       "type": "object",
-      "description": "Makes a new song with the voice of one song over the base of another (ADR 0016). A pair that does not fit is refused at once, before any work. Otherwise the answer comes at once too, and `mashup` of `RoomStatus` tells of the work, which can take up to two minutes. The new song enters the queue as one undo step, in a place that the app does not change. When the base is right after the voice in the queue, that is between the two, and it joins them. Otherwise it is the end.",
+      "description": "Makes a new song with the voice of one song over the base of another (ADR 0016). A pair that does not fit is refused at once, before any work. Otherwise the answer comes at once too, and `mashup` of `RoomStatus` tells of the work, which can take up to two minutes. The new song always enters the queue between the two, as one undo step, in a place that the app does not change, and it joins them: the voice goes on over the base, which then goes on as its own song. When the base is not right after the voice, it goes there first, at once and as an undo step of its own. Refused when the voice is past the point of the mashup, or when the base played or is about to.",
       "properties": {
         "kind": { "const": "makeMashup" },
-        "voiceId": { "type": "string", "description": "Song that gives the voice: any song of the Sala, also the one that plays and the ones that played." },
-        "baseId": { "type": "string", "description": "Song that gives everything but the voice, in the same way." }
+        "voiceId": { "type": "string", "description": "Song that gives the voice: the one that plays or one that is still to play. It comes before the mashup." },
+        "baseId": { "type": "string", "description": "Song that gives everything but the voice: one that is still to play. It comes after the mashup." },
+        "voiceEndSeconds": { "type": "number", "minimum": 0, "description": "Point of the file of the voice, in seconds, where the mashup must end, or before it. It comes from the line of the synced lyrics that the person chose. Refused when less than 20 s of mashup fit before it. Absent, the app chooses the end, near the end of the song." },
+        "short": { "type": "boolean", "description": "Asks for the shortest mashup that still works, close to the least of 20 s, instead of the usual passage of up to 30 s. Absent is false." }
       },
       "required": ["kind", "voiceId", "baseId"],
       "additionalProperties": false
@@ -2644,7 +2646,7 @@
         "kind": { "const": "choosing" },
         "pairs": {
           "type": "array",
-          "description": "At most 4 pairs that fit. First the songs in a row in the queue, because their mashup plays between the two: the ones where the voice keeps its key and then the ones where it changes, each in the order of the queue. Then the best of the others. Never a pair whose mashup is in the queue, nor a mashup as one of the two. Empty while there is no pair to propose. Others may fit too: `makeMashup` says.",
+          "description": "At most 4 pairs that fit. First the songs in a row in the queue: the ones where the voice keeps its key and then the ones where it changes, each in the order of the queue. Then the best of the others, whose base goes to right after the voice when the person chooses them. Never a pair whose mashup is in the queue, nor a mashup as one of the two. Empty while there is no pair to propose. Others may fit too: `makeMashup` says.",
           "items": { "$ref": "#/$defs/RoomMashupPair" }
         },
         "mashups": {

@@ -510,10 +510,9 @@ TEST_CASE("Automatic mode protects playing and imminent songs, ready mashups and
     SECTION("Refuses making another automatic mashup for a pair that already has a mashup in the queue")
     {
         AutoTalk talk({{"Maré", {}}, {"Lume", {}}, {"Vento", {}}, {"Brisa", {}}});
-        // Make a non-bridge mashup of Maré + Vento (goes to the end of the queue), then put Lume + Maré + Vento in
-        // order via repeated copies so the same music pair sits adjacent while its mashup is already in the queue.
+        // The mashup goes between Lume and Brisa. Other copies of the two then put the same music in a row elsewhere.
         REQUIRE_FALSE(talk.desk.room->makeMashup(talk.desk.id("Lume"), talk.desk.id("Brisa")));
-        CHECK(talk.desk.waitEnd().text == "Mashup adicionado ao fim da fila.");
+        CHECK(talk.desk.waitEnd().text == "Mashup adicionado entre “Lume” e “Brisa”.");
         talk.desk.addAgain("Lume");
         talk.desk.addAgain("Brisa");
         const auto queue = talk.desk.bus.snapshot().queue;

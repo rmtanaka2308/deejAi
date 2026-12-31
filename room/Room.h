@@ -146,10 +146,10 @@ class Room final : public Control
     // same undo takes it back.
     std::optional<CommandError> setShuffle(bool on) override;
 
-    // A mashup (RF-21, RF-40, ADR 0016). It goes on when its songs leave the queue meanwhile, and stops when this Sala
-    // goes, because it belongs to the open project.
+    // A mashup (RF-21, RF-40, ADR 0016). It stays out of the queue when its two songs come apart meanwhile, and stops
+    // when this Sala goes, because it belongs to the open project.
     void chooseMashup() override;
-    std::optional<CommandError> makeMashup(const Id &voice, const Id &base) override;
+    std::optional<CommandError> makeMashup(const Id &voice, const Id &base, const MashupLimits &limits = {}) override;
     void cancelMashup() override;
 
     // For the tools of the AI: what they cannot touch in the queue of a draft.
@@ -220,12 +220,16 @@ class Room final : public Control
     struct PlannedMashup
     {
         std::string voice, base, reason;
-        // For when the request ends. By then the two songs may have left the queue.
-        std::function<std::optional<CommandError>()> start;
+        // The base is somewhere else in the queue, and moves to right after the voice when it starts.
+        bool movesBase = false;
+        // For when the request ends. By then the queue may be another one, and all is checked again. With
+        // `inCurrentStep`, that move belongs to the step of undo that the request has just made.
+        std::function<std::optional<CommandError>(bool inCurrentStep)> start;
     };
     // Checks now all that makeMashup() checks. With `replaces`, the request also cancels the one that is being made.
     std::variant<PlannedMashup, CommandError> planMashup(const std::vector<QueueEntry> &asked, const Id &voice,
-                                                         const Id &base, bool replaces) const;
+                                                         const Id &base, bool replaces,
+                                                         const MashupLimits &limits = {}) const;
     struct LastMashup
     {
         Id id;

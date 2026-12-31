@@ -817,6 +817,11 @@ bool dismissMissing(BridgeServices &services, const Json &request, Object &respo
         response.emplace("room", roomObject(services));
     return true;
 }
+room::MashupLimits decodeMashupLimits(const Json &action)
+{
+    return {action.has("voiceEndSeconds") ? std::optional(action["voiceEndSeconds"].number()) : std::nullopt,
+            action.has("short") && action["short"].boolean()};
+}
 // Returns false when the request is not about the Sala.
 bool dispatchRoom(BridgeServices &services, const Json &request, Object &response)
 {
@@ -913,7 +918,7 @@ bool dispatchRoom(BridgeServices &services, const Json &request, Object &respons
         else if (kind == "chooseMashup")
             room.chooseMashup();
         else if (kind == "makeMashup")
-            error = room.makeMashup(action["voiceId"].str(), action["baseId"].str());
+            error = room.makeMashup(action["voiceId"].str(), action["baseId"].str(), decodeMashupLimits(action));
         else if (kind == "cancelMashup")
             room.cancelMashup();
         else

@@ -20,9 +20,9 @@
 
 namespace deejai::room
 {
-// Where a mashup fits between two songs in a row of the queue, in samples of their files. The voice of the first one
-// starts there or later, because of another mashup that brings this song in, and after what already played of it. The
-// base of the second one ends there or sooner, because of another mashup that takes that one out.
+// Where a mashup fits between two songs of the queue, in samples of their files. The voice of the first one starts
+// there or later, because of another mashup that brings this song in, and after what already played of it. The base of
+// the second one ends there or sooner, because of another mashup that takes that one out.
 //
 // Not inside Mashups, which would need the values below before it is complete. Only MSVC accepts that.
 struct MashupGap
@@ -33,14 +33,28 @@ struct MashupGap
 };
 
 // The mashups of the Sala, one at a time (RF-21, RF-40, ADR 0016): the pairs that fit, the separation of the two songs
-// and the new song that comes out of them. Room says what is in the queue and shows how each one ends. All the work
-// goes to the job manager, so nothing here takes long. Message thread only.
+// and the new song that comes out of them, which joins the two in the queue. Room says what is in the queue, puts the
+// two in a row and shows how each one ends. All the work goes to the job manager, so nothing here takes long. Message
+// thread only.
 //
-// Where somebody sings is only known once the voice is separated. So the mashup that joins two songs starts with the
-// end of the first one, chooses its parts there, and separates more only when nobody sings in it.
+// Where somebody sings is only known once the voice is separated. So it starts with the end of the first song, or with
+// what comes before the point that the person chose, takes its parts from there, and separates more only when nobody
+// sings in it.
 class Mashups
 {
   public:
+    // Where a song of the queue stands for a mashup with one that is not next to it. The base then moves to right after
+    // the voice.
+    struct Place
+    {
+        // Whether another song may come right after it, and whether it may go right after another one.
+        bool leads = true, follows = true;
+        // The first of the songs that other mashups join to it, which only move together. Empty without any.
+        Id block{};
+        // As the voice and as the base.
+        MashupGap gap{};
+        bool operator==(const Place &) const = default;
+    };
     // A song of the queue that was read and analyzed.
     struct Song
     {
@@ -52,6 +66,8 @@ class Mashups
         // its track.
         std::string path{}, name{};
         double volumeDb = 0;
+        // Only for the pairs that the app proposes.
+        Place place{};
         bool operator==(const Song &) const = default;
     };
     struct Recipe;
@@ -92,6 +108,7 @@ class Mashups
         // pairs.
         std::vector<Mashup::Pair> candidates{};
         // Up to 4 pairs to show: compatible neighbors first, filled with non-neighbor pairs only when fewer than 4 fit.
+        // The base of these can move to right after the voice.
         std::vector<Mashup::Pair> shown{};
         // One record per evaluated neighboring pair, in queue order, with acceptance, refusal reason, or pending
         // status.
@@ -100,14 +117,15 @@ class Mashups
     };
     // The voice and the base of each mashup that the queue already has, by their media.
     using Made = std::set<std::pair<Id, Id>>;
-    // All that a mashup needs, so that it goes on when its songs leave the queue.
+    // All that a mashup needs. It goes between its two songs (#536), wherever they are in a row when it is ready.
     struct Recipe
     {
         Song voice, base;
-        // Of a bridge, the ones that would do with what is known so far.
+        // The ones that would do with what is known so far.
         mix::MashupSuggestion parts;
-        // The two were in a row when the person chose them, so the mashup goes between them (#536).
-        bool isBridge = false;
+        MashupLimits limits{};
+        // The one for which `parts` were chosen. The base may still be on its way to right after the voice.
+        MashupGap gap{};
     };
     // How one ended, for the notice.
     struct End
@@ -148,9 +166,10 @@ class Mashups
         return lastEvaluations_;
     }
 
-    // What to do with two songs that the person chose, or why they do not fit, in words for the person. With a gap, the
-    // mashup goes there. Without one, it is a song like any other, for the end of the queue.
-    static std::variant<Recipe, CommandError> match(Song voice, Song base, const std::optional<MashupGap> &gap = {});
+    // What to do with two songs that the person chose, or why they do not fit, in words for the person. `gap` is the
+    // one that there is once the base is right after the voice.
+    static std::variant<Recipe, CommandError> match(Song voice, Song base, const MashupGap &gap = {},
+                                                    const MashupLimits &limits = {});
     // Why none can start now, for the person. With `replaces`, the one that is being made is about to be cancelled.
     std::optional<CommandError> whyNotNow(bool replaces = false) const;
     // Starts, and closes the choice. The error is for the person too, and then nothing started.
@@ -166,7 +185,7 @@ class Mashups
     // The two songs that the mashup on its way joins, by their places in the queue. The app keeps them in a row (#595).
     std::optional<std::pair<Id, Id>> joining() const
     {
-        if (!making_ || !making_->recipe.isBridge)
+        if (!making_)
             return {};
         return std::pair{making_->recipe.voice.entry, making_->recipe.base.entry};
     }
@@ -228,7 +247,8 @@ class Mashups
         Recipe recipe;
         // Of the voice and of the base.
         std::array<Separation, 2> separations{};
-        // How far from the end of its song the voice of a bridge is looked for the next time.
+        // How far from the end of its song, or from the point that the person chose, the voice is looked for the next
+        // time.
         double searchSeconds = 0;
         // The job that makes the new song, once both are separated, and the place of this song in the queue.
         Id building{}, entry{};
@@ -239,7 +259,7 @@ class Mashups
     };
 
     std::optional<MashupGap> gapOf(const Recipe &recipe) const;
-    // Of the voice of a bridge, where to find out whether somebody sings.
+    // Of the voice, where to find out whether somebody sings.
     SampleRange whereToListen();
     // Starts to separate what the parts need and is not separated yet.
     std::optional<CommandError> separateMissing();

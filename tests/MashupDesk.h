@@ -170,6 +170,23 @@ struct Desk
         waitEnd();
         finishJobs();
     }
+    // As the app made it until 31/12/2026, when the two songs were not in a row: a song like any other, at the end.
+    void addOldMashup(const std::string &voice, const std::string &base)
+    {
+        const auto name = "Voz de " + voice + " com a base de " + base;
+        const auto made = generateId(), entry = generateId();
+        const auto analysis =
+            std::make_shared<const media::AudioAnalysis>(mix::test::music(name, 120, "8A", Beat::Steady, 48));
+        analyses.songs[made] = {analysis, Known::Ready};
+        const MashupRecipe recipe{{media(voice), 24 * rate, 48 * rate}, {media(base), 0, 24 * rate}};
+        REQUIRE_FALSE(recipe.bridge);
+        REQUIRE(bus.executeGroup("Add", {ImportMediaCommand{made, "media/" + made + ".wav", "hash-" + made,
+                                                            analysis->durationSamples, name, "", recipe},
+                                         AddToQueueCommand{entry, name + ".wav"}, LinkQueueEntryCommand{entry, made},
+                                         MoveInQueueCommand{entry, bus.queue().back().id, true}})
+                    .ok);
+        turns();
+    }
     // The analysis of a song that the app made ends now. It could go with any other.
     void learnNew(const std::string &name)
     {

@@ -22,14 +22,18 @@ constexpr std::size_t kSpreadMinNeighbours = 6;
 // Within this score margin in the same quality tier, prefer spreading pairs across the set (including the end).
 constexpr double kScoreTie = 1.5;
 constexpr std::size_t kMaxBridgeCache = 512;
+// How many pairs that are not in a row are looked at for the ones to show. Not all of them have a place in the queue.
+constexpr std::size_t kTriedPairs = 64;
 
 // What the progress counts. A separation takes much longer than the rest, but the person should see the rest move too.
 constexpr double kSeparationWork = 4, kBuildingWork = 1;
 // The song plays on while the job makes the sound.
 constexpr double kBuildSeconds = 10;
-// How far from the end of its song the voice of a bridge is looked for at first. Each time that nobody sings there, it
-// is looked for twice as far, because separating takes longer the more there is of the song.
+// How far from the end of its song the voice is looked for at first. Each time that nobody sings there, it is looked
+// for twice as far, because separating takes longer the more there is of the song.
 constexpr double kSearchSeconds = 48;
+// The same when the person chose where it ends. The place is already known, so this is only enough for the longest one.
+constexpr double kChosenSearchSeconds = 30;
 // In seconds without a voice: more than any part where somebody sings, so what was not separated yet comes last.
 constexpr double kNotHeard = 1000;
 
@@ -75,6 +79,19 @@ std::string cameApart(const std::string &voice, const std::string &base)
     return "“" + voice + "” e “" + base + "” não estão mais em seguida. O mashup ficou fora da fila.";
 }
 
+// The point where the person wants the voice to end leaves no place for it.
+std::string tooSoon(const std::string &voice)
+{
+    return "Até o ponto escolhido de “" + voice + "” não há " + std::to_string(mix::kMinMashupSeconds) +
+           " segundos que sirvam para um mashup. Escolha um ponto mais adiante.";
+}
+
+std::string nobodySingsBefore(const std::string &voice)
+{
+    return "Ninguém canta em “" + voice +
+           "” antes do ponto escolhido. Escolha um ponto mais adiante ou outra música para a voz.";
+}
+
 std::string alreadyMade(const std::string &voice, const std::string &base)
 {
     if (!voice.empty() && !base.empty())
@@ -93,11 +110,26 @@ bool has(const media::CachedStems *stems, const SampleRange &part)
     return stems && stems->range().contains(part);
 }
 
+// Whether the song has this point, in seconds of its file.
+bool isInside(double seconds, const media::AudioAnalysis &song)
+{
+    return std::isfinite(seconds) && seconds > 0 && seconds * song.sampleRate < double(song.durationSamples) + 0.5;
+}
+
+// In the file of the song that gives the voice.
+mix::BridgeLimits limitsIn(const media::AudioAnalysis &song, const MashupLimits &limits)
+{
+    mix::BridgeLimits found{{}, limits.isShort};
+    if (limits.voiceEndSeconds)
+        found.voiceUntil = std::llround(*limits.voiceEndSeconds * song.sampleRate);
+    return found;
+}
+
 // The parts of a mashup that goes between these two songs, or why there are none, in words for the person. `heard` is
 // what is separated of the first one. While that is nothing, any place will do. Later, a place outside it is only for
 // when nobody sings in the others.
 std::variant<mix::MashupSuggestion, std::string> partsBetween(const Mashups::Song &voice, const Mashups::Song &base,
-                                                              const MashupGap &gap,
+                                                              const MashupGap &gap, const MashupLimits &limits = {},
                                                               const media::CachedStems *heard = nullptr)
 {
     const auto &song = *voice.analysis;
@@ -110,16 +142,18 @@ std::variant<mix::MashupSuggestion, std::string> partsBetween(const Mashups::Son
         // Nobody could measure it. The mashup itself refuses a part where nobody sings.
         return heard->vocals.empty() ? 0 : mix::missingVoice(sung, heard->vocals, song);
     };
-    auto answer = mix::matchBridge({voice.mediaId, &song}, {base.mediaId, base.analysis.get()},
-                                   [&](const MashupExcerpt &sung) -> std::optional<double> {
-                                       if (sung.startSample < gap.voiceFrom)
-                                           return {};
-                                       const auto wrong = cost(sung);
-                                       if (sung.startSample >= gap.played)
-                                           return wrong;
-                                       wentBy = wentBy || (wrong && *wrong < kNotHeard);
-                                       return {};
-                                   });
+    auto answer = mix::matchBridge(
+        {voice.mediaId, &song}, {base.mediaId, base.analysis.get()},
+        [&](const MashupExcerpt &sung) -> std::optional<double> {
+            if (sung.startSample < gap.voiceFrom)
+                return {};
+            const auto wrong = cost(sung);
+            if (sung.startSample >= gap.played)
+                return wrong;
+            wentBy = wentBy || (wrong && *wrong < kNotHeard);
+            return {};
+        },
+        limitsIn(song, limits));
     if (auto *parts = std::get_if<mix::MashupSuggestion>(&answer))
     {
         if (parts->backing.endSample <= gap.baseUntil)
@@ -131,8 +165,14 @@ std::variant<mix::MashupSuggestion, std::string> partsBetween(const Mashups::Son
         return tooLate(voice.name);
     // Before the separation this song had a place.
     if (heard && refusal.obstacle == mix::MashupObstacle::NoPlace && refusal.mediaId == voice.mediaId)
-        return media::nobodySings(voice.name).message;
-    return whyNot(refusal.obstacle, refusal.mediaId == base.mediaId ? base.name : voice.name);
+        return limits.voiceEndSeconds ? nobodySingsBefore(voice.name) : media::nobodySings(voice.name).message;
+    if (!limits.voiceEndSeconds)
+        return whyNot(refusal.obstacle, refusal.mediaId == base.mediaId ? base.name : voice.name);
+    // Another point only helps when the two songs fit without this one.
+    auto anywhere = partsBetween(voice, base, gap, {{}, limits.isShort}, heard);
+    if (auto *reason = std::get_if<std::string>(&anywhere))
+        return std::move(*reason);
+    return tooSoon(voice.name);
 }
 
 std::string whyNotSeparated(const JobError &error, const std::string &name)
@@ -148,9 +188,8 @@ std::string whyNotSeparated(const JobError &error, const std::string &name)
     return "Não foi possível separar as músicas.";
 }
 
-// In the same step of undo that brings the song: right after this one or at the end, where the person wants the ones
-// that do not join two songs (ADR 0016).
-void enterQueue(JobSuccess &song, const Id &entry, const std::optional<Id> &after = {})
+// In the same step of undo that brings the song.
+void enterQueue(JobSuccess &song, const Id &entry, const Id &after)
 {
     const auto &made = std::get<ImportMediaCommand>(song.commands.front());
     const auto media = made.id;
@@ -161,10 +200,7 @@ void enterQueue(JobSuccess &song, const Id &entry, const std::optional<Id> &afte
     song.label = "Adicionar mashup";
     song.commands.push_back(AddToQueueCommand{entry, std::move(fileName)});
     song.commands.push_back(LinkQueueEntryCommand{entry, media});
-    if (after)
-        song.commands.push_back(MoveInQueueCommand{entry, after, true});
-    else
-        song.commands.push_back(SetQueueFixedCommand{entry, true});
+    song.commands.push_back(MoveInQueueCommand{entry, after, true});
 }
 } // namespace
 
@@ -340,20 +376,37 @@ Mashups::Evaluation Mashups::evaluateImpl(const std::vector<Song> &songs, const 
 
     std::vector<mix::MashupSong> analyzed;
     analyzed.reserve(songs.size());
-    std::map<Id, Id> entryByMedia;
+    std::map<Id, std::vector<const Song *>> songsByMedia;
     for (const auto &song : songs)
     {
-        if (song.analysis)
-        {
-            entryByMedia.emplace(song.mediaId, song.entry);
-            analyzed.push_back({song.mediaId, song.analysis.get()});
-        }
+        // One that already played gives nothing.
+        if (!song.analysis || (!song.place.leads && !song.place.follows))
+            continue;
+        songsByMedia[song.mediaId].push_back(&song);
+        analyzed.push_back({song.mediaId, song.analysis.get()});
     }
+    const auto songFor = [&](const Id &mediaId, bool Place::*role) -> const Song * {
+        const auto &places = songsByMedia.at(mediaId);
+        const auto found = std::ranges::find_if(places, [&](const Song *song) { return song->place.*role; });
+        return found == places.end() ? nullptr : *found;
+    };
     // The neighbours that did not go in would be refused, and they may be the best ones.
-    for (const auto &pair : mix::suggestMashups(analyzed, kShownPairs + leftOut.size()))
-        if (result.shown.size() < kShownPairs && !leftOut.contains({pair.voice.mediaId, pair.backing.mediaId}))
-            result.shown.push_back(
-                {entryByMedia.at(pair.voice.mediaId), entryByMedia.at(pair.backing.mediaId), pair.reason.text});
+    for (const auto &pair : mix::suggestMashups(analyzed, kTriedPairs + leftOut.size()))
+    {
+        if (result.shown.size() == kShownPairs)
+            break;
+        if (leftOut.contains({pair.voice.mediaId, pair.backing.mediaId}))
+            continue;
+        const auto *sung = songFor(pair.voice.mediaId, &Place::leads);
+        const auto *played = songFor(pair.backing.mediaId, &Place::follows);
+        // Two songs that move together never come one right after the other.
+        if (!sung || !played || (!sung->place.block.empty() && sung->place.block == played->place.block))
+            continue;
+        const auto found = evaluatePair(
+            *sung, *played, {sung->place.gap.voiceFrom, played->place.gap.baseUntil, sung->place.gap.played});
+        if (found.accepted)
+            result.shown.push_back({sung->entry, played->entry, found.reason});
+    }
     return result;
 }
 
@@ -372,19 +425,15 @@ Mashups::Evaluation Mashups::evaluateCached(const std::vector<Song> &songs, cons
     return evaluated;
 }
 
-std::variant<Mashups::Recipe, CommandError> Mashups::match(Song voice, Song base, const std::optional<MashupGap> &gap)
+std::variant<Mashups::Recipe, CommandError> Mashups::match(Song voice, Song base, const MashupGap &gap,
+                                                           const MashupLimits &limits)
 {
-    if (gap)
-    {
-        auto parts = partsBetween(voice, base, *gap);
-        if (auto *reason = std::get_if<std::string>(&parts))
-            return refused(std::move(*reason));
-        return Recipe{std::move(voice), std::move(base), std::get<mix::MashupSuggestion>(std::move(parts)), true};
-    }
-    auto answer = mix::matchMashup({voice.mediaId, voice.analysis.get()}, {base.mediaId, base.analysis.get()});
-    if (const auto *refusal = std::get_if<mix::MashupRefusal>(&answer))
-        return refused(whyNot(refusal->obstacle, refusal->mediaId == base.mediaId ? base.name : voice.name));
-    return Recipe{std::move(voice), std::move(base), std::get<mix::MashupSuggestion>(std::move(answer))};
+    if (limits.voiceEndSeconds && !isInside(*limits.voiceEndSeconds, *voice.analysis))
+        return refused("O ponto escolhido para terminar o mashup fica fora de “" + voice.name + "”. Escolha outro.");
+    auto parts = partsBetween(voice, base, gap, limits);
+    if (auto *reason = std::get_if<std::string>(&parts))
+        return refused(std::move(*reason));
+    return Recipe{std::move(voice), std::move(base), std::get<mix::MashupSuggestion>(std::move(parts)), limits, gap};
 }
 
 std::optional<CommandError> Mashups::whyNotNow(bool replaces) const
@@ -400,7 +449,8 @@ std::optional<CommandError> Mashups::make(Recipe recipe)
 {
     if (auto error = whyNotNow())
         return error;
-    making_ = Making{.recipe = std::move(recipe), .searchSeconds = kSearchSeconds};
+    const double search = recipe.limits.voiceEndSeconds ? kChosenSearchSeconds : kSearchSeconds;
+    making_ = Making{.recipe = std::move(recipe), .searchSeconds = search};
     if (auto error = separateMissing())
     {
         // Also stops the first one, when it is the second that cannot start.
@@ -413,19 +463,21 @@ std::optional<CommandError> Mashups::make(Recipe recipe)
 
 SampleRange Mashups::whereToListen()
 {
-    const auto &[voice, base, parts, isBridge] = making_->recipe;
-    const auto gap = gapOf(making_->recipe).value_or(MashupGap{});
+    const auto &[voice, base, parts, limits, known] = making_->recipe;
+    const auto gap = gapOf(making_->recipe).value_or(known);
     std::vector<MashupExcerpt> places;
     std::int64_t last = 0;
-    mix::matchBridge({voice.mediaId, voice.analysis.get()}, {base.mediaId, base.analysis.get()},
-                     [&](const MashupExcerpt &sung) -> std::optional<double> {
-                         if (sung.startSample >= std::max(gap.voiceFrom, gap.played))
-                         {
-                             places.push_back(sung);
-                             last = std::max(last, sung.endSample);
-                         }
-                         return {};
-                     });
+    mix::matchBridge(
+        {voice.mediaId, voice.analysis.get()}, {base.mediaId, base.analysis.get()},
+        [&](const MashupExcerpt &sung) -> std::optional<double> {
+            if (sung.startSample >= std::max(gap.voiceFrom, gap.played))
+            {
+                places.push_back(sung);
+                last = std::max(last, sung.endSample);
+            }
+            return {};
+        },
+        limitsIn(*voice.analysis, limits));
     const auto first = last - std::llround(making_->searchSeconds * voice.analysis->sampleRate);
     making_->searchSeconds *= 2;
     SampleRange where{parts.voice.startSample, parts.voice.endSample};
@@ -437,16 +489,14 @@ SampleRange Mashups::whereToListen()
 
 std::optional<CommandError> Mashups::separateMissing()
 {
-    const auto &[voice, base, parts, isBridge] = making_->recipe;
+    const auto &voice = making_->recipe.voice;
+    const auto &parts = making_->recipe.parts;
     auto &[sung, played] = making_->separations;
     making_->before = progress();
     sung.work = played.work = 0;
     // Separating takes nearly all of the time, so only what is heard of each song (#537).
     if (!has(sung.stems.get(), readOf(parts.voice, *voice.analysis)))
-        if (auto error = separate(
-                0, media::withVoiceMargin(isBridge ? whereToListen()
-                                                   : SampleRange{parts.voice.startSample, parts.voice.endSample},
-                                          voice.analysis->sampleRate)))
+        if (auto error = separate(0, media::withVoiceMargin(whereToListen(), voice.analysis->sampleRate)))
             return error;
     const SampleRange heard{parts.backing.startSample, parts.backing.endSample};
     return has(played.stems.get(), heard) ? std::nullopt : separate(1, heard);
@@ -514,7 +564,7 @@ std::optional<Mashups::End> Mashups::jobChanged(const JobStatus &status)
 
 std::optional<MashupGap> Mashups::gapOf(const Recipe &recipe) const
 {
-    return recipe.isBridge && gapBetween_ ? gapBetween_(recipe.voice.entry, recipe.base.entry) : std::nullopt;
+    return gapBetween_ ? gapBetween_(recipe.voice.entry, recipe.base.entry) : std::nullopt;
 }
 
 std::optional<Mashups::End> Mashups::checkTime()
@@ -527,7 +577,7 @@ std::optional<Mashups::End> Mashups::checkTime()
     if (!gap || gap->played <= recipe.parts.voice.startSample)
         return {};
     // There may still be another one further ahead.
-    auto parts = partsBetween(recipe.voice, recipe.base, *gap, making_->separations[0].stems.get());
+    auto parts = partsBetween(recipe.voice, recipe.base, *gap, recipe.limits, making_->separations[0].stems.get());
     if (auto *found = std::get_if<mix::MashupSuggestion>(&parts))
     {
         recipe.parts = std::move(*found);
@@ -539,31 +589,27 @@ std::optional<Mashups::End> Mashups::checkTime()
 std::optional<Mashups::End> Mashups::goOn()
 {
     auto &recipe = making_->recipe;
-    if (recipe.isBridge)
+    const auto gap = gapOf(recipe);
+    // Nothing to join any more, and the person did not ask for a song somewhere else in the queue (#595).
+    if (!gap)
     {
-        const auto found = gapOf(recipe);
-        // Nothing to join any more, and the person did not ask for a song at the end of the queue (#595).
-        if (!found)
-        {
-            // What is between them may be another one of the same pair, which an undo brought back.
-            auto why = whyRepeated_ ? whyRepeated_(recipe) : std::nullopt;
-            return refuse(why ? *std::move(why) : cameApart(recipe.voice.name, recipe.base.name));
-        }
-        const auto &gap = *found;
-        const auto &song = *recipe.voice.analysis;
-        auto later = gap;
-        // Only a song that plays goes on meanwhile. One that is over has the largest number there.
-        if (gap.played > 0 && gap.played < song.durationSamples)
-            later.played += std::llround(kBuildSeconds * song.sampleRate);
-        const auto *heard = making_->separations[0].stems.get();
-        auto parts = partsBetween(recipe.voice, recipe.base, later, heard);
-        // The playback may be paused.
-        if (std::holds_alternative<std::string>(parts))
-            parts = partsBetween(recipe.voice, recipe.base, gap, heard);
-        if (auto *reason = std::get_if<std::string>(&parts))
-            return refuse(std::move(*reason));
-        recipe.parts = std::get<mix::MashupSuggestion>(std::move(parts));
+        // What is between them may be another one of the same pair, which an undo brought back.
+        auto why = whyRepeated_ ? whyRepeated_(recipe) : std::nullopt;
+        return refuse(why ? *std::move(why) : cameApart(recipe.voice.name, recipe.base.name));
     }
+    const auto &song = *recipe.voice.analysis;
+    auto later = *gap;
+    // Only a song that plays goes on meanwhile. One that is over has the largest number there.
+    if (gap->played > 0 && gap->played < song.durationSamples)
+        later.played += std::llround(kBuildSeconds * song.sampleRate);
+    const auto *heard = making_->separations[0].stems.get();
+    auto parts = partsBetween(recipe.voice, recipe.base, later, recipe.limits, heard);
+    // The playback may be paused.
+    if (std::holds_alternative<std::string>(parts))
+        parts = partsBetween(recipe.voice, recipe.base, *gap, recipe.limits, heard);
+    if (auto *reason = std::get_if<std::string>(&parts))
+        return refuse(std::move(*reason));
+    recipe.parts = std::get<mix::MashupSuggestion>(std::move(parts));
     if (auto error = separateMissing())
         return stop(Notice::Tone::Error, std::move(error->message));
     const bool isReady =
@@ -573,7 +619,8 @@ std::optional<Mashups::End> Mashups::goOn()
 
 std::optional<Mashups::End> Mashups::build()
 {
-    const auto &[voice, base, parts, isBridge] = making_->recipe;
+    const auto &voice = making_->recipe.voice, &base = making_->recipe.base;
+    const auto &parts = making_->recipe.parts;
     const auto &[sung, played] = making_->separations;
     media::MashupOptions mashup;
     mashup.voice = {parts.voice.startSample, parts.voice.endSample, sung.stems, voice.name};
@@ -583,12 +630,11 @@ std::optional<Mashups::End> Mashups::build()
     mashup.voiceSemitones = parts.reason.voiceSemitones;
     // Each part goes on as loud as its song plays. In the file, and not in the volume of the track, because a track has
     // only one volume and a limit for it.
-    if (isBridge)
-        mashup.volumes = media::MashupVolumes{voice.volumeDb, base.volumeDb};
+    mashup.volumes = media::MashupVolumes{voice.volumeDb, base.volumeDb};
     auto prepared = media::prepareMashupJob(
         std::move(mashup),
-        {parts.voice, parts.backing, parts.reason.voiceSpeed, parts.reason.voiceSemitones, 0, 0, isBridge},
-        tools_.render, bus_, tools_.files.directory());
+        {parts.voice, parts.backing, parts.reason.voiceSpeed, parts.reason.voiceSemitones, 0, 0, true}, tools_.render,
+        bus_, tools_.files.directory());
     auto *job = std::get_if<JobDefinition>(&prepared);
     if (!job)
         return stop(Notice::Tone::Error, media::kMashupFailed);
@@ -596,13 +642,14 @@ std::optional<Mashups::End> Mashups::build()
     making_->entry = generateId();
     making_->building = job->id = generateId();
     // The song that plays is getting there, and the analysis of another one could take all the time that is left.
-    job->urgent = isBridge;
+    job->urgent = true;
     job->beforeEdit = [this, alive = std::weak_ptr(alive_),
-                       entry = making_->entry](JobSuccess &song) -> std::optional<JobError> {
+                       files = tools_.files](JobSuccess &song) -> std::optional<JobError> {
         if (!alive.expired())
             return place(song);
-        enterQueue(song, entry);
-        return {};
+        // Nobody is left to say whether its two songs still are in a row.
+        media::discardMashup(std::get<ImportMediaCommand>(song.commands.front()), files);
+        return JobError{ErrorCode::SessionChanged, "job", media::kMashupFailed};
     };
     jobs_.start(std::move(*job));
     return {};
@@ -624,29 +671,23 @@ std::optional<JobError> Mashups::place(JobSuccess &song)
 {
     refreshNames();
     const auto &made = std::get<ImportMediaCommand>(song.commands.front());
+    const auto &recipe = making_->recipe;
     // An undo may have brought back another one of the same pair meanwhile.
-    if (auto why = whyRepeated_ ? whyRepeated_(making_->recipe) : std::nullopt)
+    auto why = whyRepeated_ ? whyRepeated_(recipe) : std::nullopt;
+    const auto gap = gapOf(recipe);
+    // They may have come apart while the file was being made.
+    if (!why && !gap)
+        why = cameApart(recipe.voice.name, recipe.base.name);
+    if (!why && gap->played > made.mashup->voice.startSample)
+        why = tooLate(recipe.voice.name);
+    if (why)
     {
         media::discardMashup(made, tools_.files);
         return JobError{ErrorCode::InvalidTarget, "job", *std::move(why)};
     }
-    const auto gap = gapOf(making_->recipe);
-    if (gap && gap->played > made.mashup->voice.startSample)
-    {
-        media::discardMashup(made, tools_.files);
-        return JobError{ErrorCode::InvalidTarget, "job", tooLate(making_->recipe.voice.name)};
-    }
-    // They may have come apart while the file was being made.
-    if (making_->recipe.isBridge && !gap)
-    {
-        media::discardMashup(made, tools_.files);
-        return JobError{ErrorCode::InvalidTarget, "job",
-                        cameApart(making_->recipe.voice.name, making_->recipe.base.name)};
-    }
     // The file already has the volumes of the two songs.
-    if (gap)
-        std::get<ImportResult>(song.result).gainDb = 0;
-    enterQueue(song, making_->entry, gap ? std::optional(making_->recipe.voice.entry) : std::nullopt);
+    std::get<ImportResult>(song.result).gainDb = 0;
+    enterQueue(song, making_->entry, recipe.voice.entry);
     return {};
 }
 
@@ -658,10 +699,9 @@ std::string Mashups::bridgeNotice(const std::string &voice, const std::string &b
 Mashups::End Mashups::finish(const JobStatus &status)
 {
     auto making = leave();
-    const auto &[voice, base, parts, isBridge] = making.recipe;
     if (status.state == JobState::Done)
         return {Notice::Tone::Success,
-                isBridge ? bridgeNotice(voice.name, base.name) : "Mashup adicionado ao fim da fila.", making.entry};
+                bridgeNotice(making.recipe.voice.name, making.recipe.base.name), making.entry};
     if (status.state == JobState::Cancelled)
         return {Notice::Tone::Info, "Mashup cancelado", {}, std::move(making.recipe)};
     const auto error = status.error.value_or(JobError{});

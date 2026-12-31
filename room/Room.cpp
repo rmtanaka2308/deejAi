@@ -373,7 +373,6 @@ struct Room::Impl
     // What lastMashup() tells, without the progress, and the place of the new song in the queue, once it has one.
     std::optional<LastMashup> latestMashup;
     Id latestVoice, latestBase;
-    bool latestIsBridge = false;
     Id latestMashupEntry;
     // Starts when the one that was cancelled stops.
     std::optional<Mashups::Recipe> nextMashup;
@@ -432,6 +431,12 @@ struct Room::Impl
     bool playing() const
     {
         return transport.status().state == Transport::State::playing;
+    }
+    // Before the first Play nobody heard anything, so even the first song may change.
+    bool isUnheard() const
+    {
+        const auto status = transport.status();
+        return status.state == Transport::State::stopped && status.sample == 0;
     }
     Moment moment() const
     {
@@ -1142,9 +1147,7 @@ struct Room::Impl
     {
         const auto &queue = project().queue;
         const auto &mix = timeline();
-        const auto status = transport.status();
-        // Before the first Play nobody heard anything, so even the first song may change.
-        if (mix.songs.empty() || (status.state == Transport::State::stopped && status.sample == 0))
+        if (mix.songs.empty() || isUnheard())
             return {};
         Kept kept;
         const auto current = currentIndex(mix, when.now);
@@ -2063,9 +2066,7 @@ struct Room::Impl
         auto &after = *edited;
         const auto untouchable = held(when);
         // Before the playback starts, the first song is held as one that already played, but nobody heard it.
-        const auto status = transport.status();
-        const bool isUnheard = status.state == Transport::State::stopped && status.sample == 0;
-        const bool isHeld = !isUnheard && untouchable.whyNot(song);
+        const bool isHeld = !isUnheard() && untouchable.whyNot(song);
         // With another song before it, or another choice, the draft would not get what fits here, and the request would
         // be a conflict. One that is held, or that left, has a better reason.
         if (!isHeld && isQueued(song) && !isSameChange(after.queue, asked, song))
@@ -2618,15 +2619,32 @@ struct Room::Impl
         const auto *media = mediaOf(entry, project());
         return media && media->mashup;
     }
+    // Where a song of this queue stands for a mashup with one that is not next to it, by the rules of inARow().
+    Mashups::Place placeForMashup(const std::vector<QueueEntry> &queue, std::size_t index, const Held &held) const
+    {
+        const auto &song = queue[index].id;
+        const auto block = bridgeBlock(queue, project().media, index);
+        Mashups::Place place{
+            index == block.last && !isOver(song), index == block.first, {}, gapOf(queue, song, song, true)};
+        for (auto i = block.first; i <= block.last; ++i)
+            place.follows = place.follows && (isUnheard() || !held.whyNot(queue[i].id));
+        if (block.isBlock())
+            place.block = queue[block.first].id;
+        return place;
+    }
     // The songs of a queue that the lists show, which are the ones to choose from.
     std::vector<Mashups::Song> songsForMashup(const std::vector<QueueEntry> &queue, const Held &held) const
     {
         const auto hidden = hiddenEntries(queue, held);
         std::vector<Mashups::Song> songs;
-        for (const auto &entry : queue)
+        for (std::size_t i = 0; i < queue.size(); ++i)
+        {
+            const auto &entry = queue[i];
             if (const auto *media = contains(hidden, entry.id) || isMashup(entry) ? nullptr : mediaOf(entry, project()))
                 if (auto analysis = changes.analysisOf(media->id))
-                    songs.push_back({entry.id, media->id, std::move(analysis)});
+                    songs.push_back(
+                        {entry.id, media->id, std::move(analysis), {}, {}, 0, placeForMashup(queue, i, held)});
+        }
         return songs;
     }
     // The same music may come from two files.
@@ -2743,14 +2761,22 @@ struct Room::Impl
             return refused("Não conseguimos analisar “" + name + "”, então ela não pode entrar em um mashup.");
         return refused("“" + name + "” ainda está sendo analisada. Tente de novo daqui a pouco.");
     }
-    // Where a mashup fits between two entries of this queue. Nothing when the second one is not right after the first.
-    // The one that the app proposes leaves time to make it.
+    static bool isRightAfter(const std::vector<QueueEntry> &queue, const Id &first, const Id &second)
+    {
+        const auto place = std::ranges::find(queue, first, &QueueEntry::id);
+        return place != queue.end() && std::next(place) != queue.end() && std::next(place)->id == second;
+    }
+    // The same as gapOf(), but nothing when the second song is not right after the first one.
     std::optional<MashupGap> gapBetween(const std::vector<QueueEntry> &queue, const Id &voice, const Id &base,
                                         bool isProposal = false) const
     {
-        const auto first = std::ranges::find(queue, voice, &QueueEntry::id);
-        if (first == queue.end() || std::next(first) == queue.end() || std::next(first)->id != base)
-            return {};
+        return isRightAfter(queue, voice, base) ? std::optional(gapOf(queue, voice, base, isProposal)) : std::nullopt;
+    }
+    // Where a mashup fits between two songs that are in a row in this queue. The mix may not have this order yet. The
+    // one that the app proposes leaves time to make it.
+    MashupGap gapOf(const std::vector<QueueEntry> &queue, const Id &voice, const Id &base,
+                    bool isProposal = false) const
+    {
         MashupGap gap;
         const auto &songs = timeline().songs;
         const auto alone = std::llround(mix::kMinAloneSeconds * timeline().sampleRate);
@@ -2772,6 +2798,18 @@ struct Room::Impl
             to != songs.end() && std::next(to) != songs.end() && goesOn(*to, *std::next(to)))
             if (const auto &mashup = std::next(to)->bridge)
                 gap.baseUntil = mashup->voice.startSample - alone;
+        // The same for the mashups that only this queue puts right before or after them.
+        const auto mediaAt = [&](auto place) { return place == queue.end() ? nullptr : mediaOf(*place, project()); };
+        const auto first = std::ranges::find(queue, voice, &QueueEntry::id),
+                   second = std::ranges::find(queue, base, &QueueEntry::id);
+        if (const auto *song = mediaAt(first); song && first != queue.begin() && gap.voiceFrom == MashupGap{}.voiceFrom)
+            if (const auto *before = mediaAt(std::prev(first)); before && goesOn(*before, *song))
+                if (const auto mashup = bridgeOf(*before))
+                    gap.voiceFrom = mashup->base.endSample + alone;
+        if (const auto *song = mediaAt(second); song && gap.baseUntil == MashupGap{}.baseUntil)
+            if (const auto *after = mediaAt(std::next(second)); after && goesOn(*song, *after))
+                if (const auto mashup = bridgeOf(*after))
+                    gap.baseUntil = mashup->voice.startSample - alone;
         return gap;
     }
     // Whether these two already have a mashup between them.
@@ -2819,8 +2857,80 @@ struct Room::Impl
         const auto song = std::ranges::find(songs, entry, &PlacedSong::entryId);
         return song != songs.end() && std::size_t(song - songs.begin()) < currentIndex(timeline(), moment().now);
     }
+    // A mashup always plays between its two songs (ADR 0016), so the base goes to right after the voice.
+    struct InARow
+    {
+        std::vector<QueueEntry> queue;
+        // What leads there. None when they already are in a row.
+        std::vector<Command> moves{};
+    };
+    // Or why they cannot be, in words for the person. The songs that other mashups join to the base go along with it.
+    std::variant<InARow, CommandError> inARow(const std::vector<QueueEntry> &queue, const Id &voice, const Id &base)
+    {
+        InARow result{queue};
+        if (isRightAfter(queue, voice, base))
+            return result;
+        const auto find = [&](const Id &id) { return std::ranges::find(queue, id, &QueueEntry::id); };
+        const auto first = find(voice), second = find(base);
+        if (first == queue.end() || second == queue.end())
+            return CommandError{ErrorCode::NotFound, kNotInQueue};
+        const auto sung = "“" + describeEntry(*first).name + "”", played = "“" + describeEntry(*second).name + "”";
+        const auto &media = project().media;
+        const auto left = bridgeBlock(queue, media, std::size_t(first - queue.begin())),
+                   right = bridgeBlock(queue, media, std::size_t(second - queue.begin()));
+        if (left.isBlock() && left.first == right.first)
+            return refused(sung + " e " + played + " já tocam juntas em um mashup. Tire esse mashup no × primeiro.");
+        if (queue[left.last].id != voice)
+            return refused(sung + " já continua em outro mashup. Tire esse mashup no × primeiro.");
+        if (queue[right.first].id != base)
+            return refused(played + " já vem de outro mashup. Tire esse mashup no × primeiro.");
+        const auto now = isUnheard() ? Held{} : held(moment());
+        if (const auto song = std::ranges::find(now.songs, base, &Held::Song::id); song != now.songs.end())
+        {
+            const auto place = std::size_t(song - now.songs.begin());
+            if (place < now.over)
+                return refused(played + " já tocou. Para usar a base dela, coloque-a de novo na fila.");
+            return refused(played + (place < now.started ? " já começou a tocar" : " já vai começar a tocar") +
+                           ", então não pode mais ir para depois de " + sung + ".");
+        }
+        auto moved = moveSong(queue, now, base, voice, media);
+        if (auto *error = std::get_if<CommandError>(&moved))
+            return std::move(*error);
+        result.moves = std::get<std::vector<Command>>(std::move(moved));
+        for (const auto &command : result.moves)
+            if (const auto *step = std::get_if<MoveInQueueCommand>(&command))
+                place(result.queue, step->entryId, step->afterId);
+        if (!isRightAfter(result.queue, voice, base))
+            return refused("Não dá para colocar " + played + " logo depois de " + sung + " agora.");
+        if (auto error = repeatsInARow(result.queue))
+            return *std::move(error);
+        return result;
+    }
+    // In a step of undo of its own, before the one that brings the mashup. With `inCurrentStep` it belongs to the step
+    // that the request of the AI has just made, so that one undo takes back all of it.
+    std::optional<CommandError> enterInARow(InARow wanted, bool inCurrentStep)
+    {
+        if (wanted.moves.empty())
+            return {};
+        const auto when = moment();
+        auto next = project();
+        next.queue = std::move(wanted.queue);
+        // An edit never takes the first song of the mix out of its place.
+        const bool isFree = isUnheard();
+        auto plan = isFree ? reorder(next, next.queue, 0, when) : planWith(wanted.moves, next, when);
+        if (isFree)
+            plan.commands.insert(plan.commands.begin(), wanted.moves.begin(), wanted.moves.end());
+        constexpr auto label = "Juntar as músicas do mashup";
+        if (const auto result = inCurrentStep ? bus.executeAutomaticGroup(label, plan.commands)
+                                              : bus.executeGroup(label, plan.commands);
+            !result.ok)
+            return CommandError{result.error->code, "Não foi possível mudar a fila agora. Tente de novo."};
+        rememberEdits(wanted.moves, plan);
+        return {};
+    }
+
     std::variant<Mashups::Recipe, CommandError> recipeOf(const std::vector<QueueEntry> &queue, const Id &voice,
-                                                         const Id &base) const
+                                                         const Id &base, const MashupLimits &limits = {})
     {
         auto voiceSong = songForMashup(queue, voice), baseSong = songForMashup(queue, base);
         for (const auto *song : {&voiceSong, &baseSong})
@@ -2829,26 +2939,43 @@ struct Room::Impl
         if (haveMashup(queue, voice, base))
             return refused("“" + std::get<Mashups::Song>(voiceSong).name + "” e “" +
                            std::get<Mashups::Song>(baseSong).name + "” já têm um mashup entre elas.");
-        // When the first one is over there is nothing left to join, and the mashup is a song like any other.
+        if (auto error = whyOver(voice, std::get<Mashups::Song>(voiceSong).name))
+            return *std::move(error);
+        auto row = inARow(queue, voice, base);
+        const auto *placed = std::get_if<InARow>(&row);
+        // Whether the two go together comes first, because another order would not help the ones that do not.
         auto recipe =
             Mashups::match(std::get<Mashups::Song>(std::move(voiceSong)), std::get<Mashups::Song>(std::move(baseSong)),
-                           isOver(voice) ? std::nullopt : gapBetween(queue, voice, base));
-        if (const auto *found = std::get_if<Mashups::Recipe>(&recipe))
-            if (auto why = whyRepeated(queue, *found))
-                return refused(*std::move(why));
+                           placed ? gapOf(placed->queue, voice, base) : MashupGap{}, limits);
+        const auto *found = std::get_if<Mashups::Recipe>(&recipe);
+        if (!found)
+            return recipe;
+        if (auto why = whyRepeated(queue, *found))
+            return refused(*std::move(why));
+        if (auto *error = std::get_if<CommandError>(&row))
+            return std::move(*error);
         return recipe;
     }
-    std::optional<CommandError> makeMashup(const Id &voice, const Id &base)
+    // There is nothing left of the voice to go on in a mashup.
+    std::optional<CommandError> whyOver(const Id &voice, const std::string &name) const
     {
-        auto recipe = recipeOf(project().queue, voice, base);
+        if (!isOver(voice))
+            return {};
+        return refused("“" + name +
+                       "” já passou do ponto em que o mashup entraria. Para usar a voz dela, coloque-a de novo na "
+                       "fila.");
+    }
+    std::optional<CommandError> makeMashup(const Id &voice, const Id &base, const MashupLimits &limits)
+    {
+        auto recipe = recipeOf(project().queue, voice, base, limits);
         if (auto *error = std::get_if<CommandError>(&recipe))
             return std::move(*error);
         return startMashup(std::get<Mashups::Recipe>(std::move(recipe)));
     }
     std::variant<PlannedMashup, CommandError> planMashup(const std::vector<QueueEntry> &asked, const Id &voice,
-                                                         const Id &base, bool replaces)
+                                                         const Id &base, bool replaces, const MashupLimits &limits)
     {
-        auto recipe = recipeOf(asked, voice, base);
+        auto recipe = recipeOf(asked, voice, base, limits);
         if (auto *error = std::get_if<CommandError>(&recipe))
             return std::move(*error);
         if (auto full = whyFull(asked, held(moment())))
@@ -2857,7 +2984,8 @@ struct Room::Impl
             return *std::move(error);
         const auto &found = std::get<Mashups::Recipe>(recipe);
         return PlannedMashup{found.voice.name, found.base.name, found.parts.reason.text,
-                             [this, found] { return startMashup(found); }};
+                             !isRightAfter(asked, voice, base),
+                             [this, found](bool inCurrentStep) { return startMashup(found, inCurrentStep); }};
     }
     std::string currentName(const Id &id, const std::string &fallback = {}) const
     {
@@ -2869,11 +2997,11 @@ struct Room::Impl
     {
         latestVoice = recipe.voice.entry;
         latestBase = recipe.base.entry;
-        latestIsBridge = recipe.isBridge;
         latestMashup = {generateId(), recipe.voice.name, recipe.base.name, Mashup{}};
         latestMashupEntry.clear();
     }
-    std::optional<CommandError> startMashup(Mashups::Recipe recipe)
+    // An error means that nothing changed. The queue may be another one since the recipe was made.
+    std::optional<CommandError> startMashup(Mashups::Recipe recipe, bool inCurrentStep = false)
     {
         // A retry or a request from the AI can outlive the names it was prepared with.
         recipe.voice.name = currentName(recipe.voice.entry, recipe.voice.name);
@@ -2891,11 +3019,35 @@ struct Room::Impl
             editing.reset();
             return {};
         }
+        if (auto error = mashups.whyNotNow())
+            return error;
+        follow();
+        const auto voice = recipe.voice.entry, base = recipe.base.entry;
+        for (const auto *song : {&recipe.voice, &recipe.base})
+            if (!isQueued(song->entry))
+                return refused("“" + song->name + "” não está mais na fila.");
+        if (auto error = whyOver(voice, recipe.voice.name))
+            return error;
+        auto row = inARow(project().queue, voice, base);
+        if (auto *error = std::get_if<CommandError>(&row))
+            return std::move(*error);
+        if (const auto gap = gapOf(std::get<InARow>(row).queue, voice, base); gap != recipe.gap)
+        {
+            auto again = Mashups::match(std::move(recipe.voice), std::move(recipe.base), gap, recipe.limits);
+            if (auto *error = std::get_if<CommandError>(&again))
+                return std::move(*error);
+            recipe = std::get<Mashups::Recipe>(std::move(again));
+        }
         if (auto error = mashups.make(recipe))
             return error;
+        // Only now, because without the separator there would be no reason for another order.
+        if (auto error = enterInARow(std::get<InARow>(std::move(row)), inCurrentStep))
+        {
+            mashups.cancel();
+            return error;
+        }
         // An order that was asked for before may still part the two songs.
-        if (mashups.joining())
-            calculation.reset();
+        calculation.reset();
         editing.reset();
         rememberMashup(recipe);
         forgetMashupNotices();
@@ -2928,7 +3080,7 @@ struct Room::Impl
             now->voice = last.voice;
             now->base = last.base;
         }
-        else if (auto &notice = std::get<Notice>(last.now); latestIsBridge && notice.tone == Notice::Tone::Success)
+        else if (auto &notice = std::get<Notice>(last.now); notice.tone == Notice::Tone::Success)
             notice.text = Mashups::bridgeNotice(last.voice, last.base);
         return last;
     }
@@ -3630,10 +3782,10 @@ struct Room::Impl
         return isReading() ? "A primeira música ainda está sendo lida." : "Coloque uma música na fila para tocar.";
     }
 
-    // Only a natural end waits for a mashup. After Pause, Play still starts the queue over (ADR 0010).
+    // A mashup on its way plays before a song that is still to come, so it never is what comes after the last one.
     bool moreComing() const
     {
-        return mashups.isMaking() || isReading() || hasUnmixedRead();
+        return isReading() || hasUnmixedRead();
     }
     void wait()
     {
@@ -3894,11 +4046,6 @@ struct Room::Impl
             if (!shown.stillPlaying.empty())
                 if (const auto name = currentName(shown.stillPlaying); !name.empty())
                     now.notices.back().text += " " + name + " continua tocando.";
-            // The reason can change during the same wait. Keep the notice the person can dismiss.
-            if (shown.notice.id == waitingNotice && mashups.isMaking())
-                now.notices.back().text = isReading()
-                                              ? "Lendo a próxima música e preparando o mashup. O som volta sozinho."
-                                              : "Preparando o mashup. O som volta sozinho.";
             now.notices.back().canUndo = shown.mashup && isNextUndo(shown.mashup->entry);
         }
         return now;
@@ -4116,9 +4263,9 @@ void Room::chooseMashup()
 {
     impl_->mashups.choose();
 }
-std::optional<CommandError> Room::makeMashup(const Id &voice, const Id &base)
+std::optional<CommandError> Room::makeMashup(const Id &voice, const Id &base, const MashupLimits &limits)
 {
-    return impl_->makeMashup(voice, base);
+    return impl_->makeMashup(voice, base, limits);
 }
 void Room::cancelMashup()
 {
@@ -4137,9 +4284,10 @@ std::vector<Mashup::Pair> Room::mashupCandidates(const std::vector<QueueEntry> &
     return std::move(found.pairs);
 }
 std::variant<Room::PlannedMashup, CommandError> Room::planMashup(const std::vector<QueueEntry> &asked, const Id &voice,
-                                                                 const Id &base, bool replaces) const
+                                                                 const Id &base, bool replaces,
+                                                                 const MashupLimits &limits) const
 {
-    return impl_->planMashup(asked, voice, base, replaces);
+    return impl_->planMashup(asked, voice, base, replaces, limits);
 }
 std::optional<Room::LastMashup> Room::lastMashup() const
 {
@@ -4202,3 +4350,4 @@ std::optional<double> Room::readingProgress() const
     return impl_->readingProgress();
 }
 } // namespace deejai::room
+pace deejai::room

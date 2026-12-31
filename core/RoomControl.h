@@ -277,6 +277,16 @@ struct Mashup
     bool operator==(const Mashup &) const = default;
 };
 
+// What the person asks of a mashup besides its two songs. Without anything, the app chooses.
+struct MashupLimits
+{
+    // The voice ends here or sooner, in seconds of its file. It comes from the line of the lyrics that they chose.
+    std::optional<double> voiceEndSeconds{};
+    // The shortest one that will do, close to 20 s, instead of the usual length of up to 30 s.
+    bool isShort = false;
+    bool operator==(const MashupLimits &) const = default;
+};
+
 struct State
 {
     struct Blocked
@@ -380,10 +390,13 @@ class Control
     // A mashup of two songs of the Sala, one at a time. This opens State::mashup with the pairs that fit, and does
     // nothing while one is being made.
     virtual void chooseMashup() = 0;
-    // Any two songs of the Sala, also the one that plays and the ones that played. An error says why they will not do,
-    // and nothing started. Otherwise State::mashup tells how it goes, and a notice tells the end. The new song enters
-    // at the end of the queue as if the person had put it there, in one step of undo.
-    virtual std::optional<CommandError> makeMashup(const Id &voice, const Id &base) = 0;
+    // The voice of a song that plays or is still to come, over the base of one that is still to come. An error says why
+    // they will not do, and nothing changed. Otherwise State::mashup tells how it goes, and a notice tells the end.
+    //
+    // It always plays between the two. A base that is somewhere else in the queue moves to right after the voice at
+    // once, in a step of undo of its own, and the new song enters later in another one.
+    virtual std::optional<CommandError> makeMashup(const Id &voice, const Id &base,
+                                                   const MashupLimits &limits = {}) = 0;
     // Closes the choice, or stops the work. Nothing of it stays in the project.
     virtual void cancelMashup() = 0;
 };

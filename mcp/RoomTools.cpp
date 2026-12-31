@@ -609,13 +609,17 @@ struct RoomTools::Impl
         std::erase_if(actions, [&](const Action &action) { return action.mashup == mashup; });
     }
     // All is checked now, but the work waits like the rest, because it takes long and the person may still say no.
-    ToolResult makeMashup(const Draft &draft, const Id &voice, const Id &base)
+    ToolResult makeMashup(const Draft &draft, const Id &voice, const Id &base, const room::MashupLimits &limits)
     {
         if (const auto *why = whyNoModel())
             return refusal(why);
         const auto queue = draft.queue();
         if (restrictions.automatic)
         {
+            // Each one starts later, when its turn comes, and only knows its two songs.
+            if (limits != room::MashupLimits{})
+                return refusal("No modo automático, o app escolhe o trecho do mashup. Peça sem `voiceEndSeconds` nem "
+                               "`short`.");
             const auto first = std::ranges::find(queue, voice, &QueueEntry::id);
             if (first == queue.end() || std::next(first) == queue.end() || std::next(first)->id != base)
                 return refusal("No modo automático, o mashup só pode ligar duas músicas vizinhas na fila.");
@@ -643,25 +647,29 @@ struct RoomTools::Impl
         }
         const bool replaces = restrictions.automatic ||
                               std::ranges::find(actions, Action::Mashup::Cancel, &Action::mashup) != actions.end();
-        auto planned = services.room.planMashup(queue, voice, base, replaces);
+        auto planned = services.room.planMashup(queue, voice, base, replaces, limits);
         if (const auto *error = std::get_if<CommandError>(&planned))
             return refusal(error->message);
         auto &mashup = std::get<room::Room::PlannedMashup>(planned);
         if (!restrictions.automatic)
             // This one takes the place of the one that the same request asked for before.
             forget(Action::Mashup::Make);
+        // With a step to go along with, the move of the base is one more change of the request.
         auto run = restrictions.automatic
                        ? std::function<std::optional<CommandError>(bool)>([](bool) { return std::nullopt; })
-                       : std::function<std::optional<CommandError>(bool)>(
-                             [start = std::move(mashup.start)](bool) { return start(); });
-        auto &action = wait("Fazer um mashup com a voz de “" + mashup.voice + "” e a base de “" + mashup.base + "”",
-                            std::move(run));
+                       : std::move(mashup.start);
+        auto text = "Fazer um mashup com a voz de “" + mashup.voice + "” e a base de “" + mashup.base + "”";
+        if (mashup.movesBase)
+            text += ", levando “" + mashup.base + "” para depois de “" + mashup.voice + "”";
+        auto &action = wait(std::move(text), std::move(run));
         action.mashup = Action::Mashup::Make;
         action.names = {{"voice", mashup.voice}, {"base", mashup.base}};
         if (restrictions.automatic)
             action.mashupPair = {voice, base};
         auto about = action.names;
         about["reason"] = mashup.reason;
+        if (mashup.movesBase)
+            about["movesBase"] = true;
         return waiting(std::move(about));
     }
     ToolResult cancelMashup()
@@ -809,10 +817,10 @@ std::vector<Tool> RoomTools::tools()
                 if (impl->splitsLockedPair(draft, after))
                     return refusal("Não dá para inserir uma música no meio de uma passagem ou mashup protegido.");
             }
-            return impl->edit(draft, "Mudar a ordem da fila",
-                              room::moveSong(draft.snapshot().queue, impl->services.room.held(), song, after,
-                                             draft.snapshot().media),
-                              song);
+            return impl->edit(
+                draft, "Mudar a ordem da fila",
+                room::moveSong(draft.snapshot().queue, impl->services.room.held(), song, after, draft.snapshot().media),
+                song);
         }));
     tools.push_back(impl->tool(
         "remove_from_queue",
@@ -932,9 +940,9 @@ std::vector<Tool> RoomTools::tools()
     tools.push_back(impl->tool(
         "suggest_mashups",
         "Up to four pairs of songs of the queue that fit, the voice of one over the base of the other, each with a "
-        "`reason` in words for the person. First the songs in a row in the queue, whose mashup plays between the two "
-        "and joins them. Prefer clean matches that keep the voice in key and spread similar matches across the set. "
-        "Then the best of the others, whose mashup enters at the end of the queue. "
+        "`reason` in words for the person. The mashup always plays between the two and joins them. First the songs "
+        "in a row in the queue. Prefer clean matches that keep the voice in key and spread similar matches across the "
+        "set. Then the best of the others, whose base moves to right after the voice when the mashup starts. "
         "Never a pair whose mashup is in the queue already, nor a mashup as one of the two songs. Found by tempo, "
         "beat and key: nobody listened to them. Opens nothing on the screen and starts nothing. `stillAnalyzing` "
         "counts the songs that may still bring other pairs. In automatic mode there are only songs in a row: first "
@@ -948,15 +956,22 @@ std::vector<Tool> RoomTools::tools()
         "your own in manual chat nor just because the person asked which songs fit: it may keep their computer busy "
         "for two minutes. Answers at once with the `reason` why the two fit, or with why they do not, to tell the "
         "person. It starts when the request ends and goes on after it, so never wait for it: `mashup` of `get_queue` "
-        "says how it goes. When the base is right after the voice in the queue, the new song goes between the two and "
-        "joins them: the voice goes on over the base of the next song, which then goes on from there. Neither of the "
-        "two can be a mashup. It stays out if the first one plays past that point meanwhile. Any other mashup enters "
-        "at the end of the queue. It is an undo step of its own. One at a time in manual chat, or up to a few neighbor "
-        "pairs in automatic mode, each in a different part of the queue and never one that was tried before. Until "
-        "the request ends, call it again to change the songs, or `cancel_mashup` to give up; `undo` does not take it "
-        "back.",
+        "says how it goes. The new song always goes between the two and joins them: the voice goes on over the base of "
+        "the next song, which then goes on from there. When the base is somewhere else in the queue, it moves to right "
+        "after the voice when the mashup starts, and `movesBase` in the answer is true: tell the person that the order "
+        "changes. The voice comes from the song that plays or from one that is still to play, and the base from one "
+        "that did not start. Neither of the two can be a mashup. It stays out if the first one plays past that point "
+        "meanwhile. It is an undo step of its own. `voiceEndSeconds` and `short` only when the person says where the "
+        "mashup ends or asks for a short one, and never in automatic mode. One at a time in manual chat, or up to a "
+        "few neighbor pairs in automatic mode, each in a different part of the queue and never one that was tried "
+        "before. Until the request ends, call it again to change the songs, or `cancel_mashup` to give up; `undo` does "
+        "not take it back.",
         inputOf("RoomMakeMashup"), [impl](Draft &draft, const Json &arguments) {
-            return impl->makeMashup(draft, idIn(arguments, "voiceId"), idIn(arguments, "baseId"));
+            room::MashupLimits limits;
+            if (arguments.has("voiceEndSeconds"))
+                limits.voiceEndSeconds = arguments["voiceEndSeconds"].number();
+            limits.isShort = arguments.has("short") && arguments["short"].boolean();
+            return impl->makeMashup(draft, idIn(arguments, "voiceId"), idIn(arguments, "baseId"), limits);
         }));
     tools.push_back(impl->tool(
         "cancel_mashup",

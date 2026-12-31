@@ -6,6 +6,7 @@
 #include "TestMusic.h"
 #include "WavWriter.h"
 
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_message.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
@@ -13,11 +14,13 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -67,7 +70,7 @@ struct Work
     // By song: what someone asked to separate of it, each time.
     std::map<Id, std::vector<SampleRange>> asked;
     // Between the two songs. Without it they are not in a row.
-    std::optional<MashupGap> gap;
+    std::optional<MashupGap> gap = MashupGap{};
     Render render = [](const media::MashupOptions &mashup) {
         waitForStop(mashup.isCancelled);
         return media::MashupResult{media::MashupStatus::Cancelled, {}, {}};
@@ -174,9 +177,9 @@ struct Work
         const auto found = std::ranges::find(all, job, &JobStatus::id);
         return found != all.end() && !found->finished() && found->cancellable;
     }
-    Mashups::Recipe recipe() const
+    Mashups::Recipe recipe(const MashupLimits &limits = {}) const
     {
-        return std::get<Mashups::Recipe>(Mashups::match(voice, base, gap));
+        return std::get<Mashups::Recipe>(Mashups::match(voice, base, gap.value(), limits));
     }
     // The two songs in the queue, in a row, and their parts, ready.
     void putInQueue()
@@ -188,7 +191,6 @@ struct Work
                                              LinkQueueEntryCommand{each->entry, each->mediaId}})
                         .ok);
         separated = {voice.mediaId, base.mediaId};
-        gap.emplace();
     }
     std::vector<std::string> files() const
     {
@@ -250,17 +252,22 @@ TEST_CASE("The progress goes through all the work, and counts only the songs tha
     CHECK(work.ends.empty());
 }
 
-TEST_CASE("Only what is heard of each song is separated, with a little more of the voice", "[mashups]")
+TEST_CASE("Only what may be heard of each song is separated, with a little more of the voice", "[mashups]")
 {
+    // The song has 48 s, and a part may start every 4 s. The first 8 s play alone.
+    const auto [limits, first, last] = GENERATE(table<MashupLimits, double, double>(
+        {{{}, 8.24, 48.24}, {{{}, true}, 8.24, 48.24}, {{41.5, false}, 12.24, 40.24}, {{30.24, true}, 8.24, 30.24}}));
+    CAPTURE(limits.voiceEndSeconds.value_or(0), limits.isShort);
     Work work;
-    const auto recipe = work.recipe();
+    const auto recipe = work.recipe(limits);
     REQUIRE_FALSE(work.mashups->make(recipe));
-    const auto &voice = recipe.parts.voice, &base = recipe.parts.backing;
+    const auto &base = recipe.parts.backing;
     const auto rate = work.voice.analysis->sampleRate;
     CHECK(work.asked.at(work.base.mediaId) == std::vector{SampleRange{base.startSample, base.endSample}});
-    // For the stretcher, on each side.
+    // Where somebody sings is not known yet, so this is more than the part that the mashup has in the end. A quarter of
+    // a second on each side is for the stretcher.
     CHECK(work.asked.at(work.voice.mediaId) ==
-          std::vector{SampleRange{voice.startSample - rate / 4, voice.endSample + rate / 4}});
+          std::vector{SampleRange{std::llround((first - 0.25) * rate), std::llround((last + 0.25) * rate)}});
 }
 
 TEST_CASE("A mashup that stops takes along only the separations that nobody else asked for", "[mashups]")
@@ -479,11 +486,11 @@ TEST_CASE("A mashup that is late for its first song stays out, and tells it as s
     SECTION("Before it starts")
     {
         work.gap->played = 30 * rate;
-        const auto answer = Mashups::match(work.voice, work.base, work.gap);
+        const auto answer = Mashups::match(work.voice, work.base, *work.gap);
         REQUIRE(std::holds_alternative<CommandError>(answer));
         CHECK(std::get<CommandError>(answer).message == late);
         // Not when the two would not fit anyway.
-        const auto other = Mashups::match(work.voice, song("Farol", 140), work.gap);
+        const auto other = Mashups::match(work.voice, song("Farol", 140), *work.gap);
         REQUIRE(std::holds_alternative<CommandError>(other));
         CHECK(std::get<CommandError>(other).message == "As velocidades são distantes, e as batidas brigariam.");
     }
@@ -565,7 +572,7 @@ TEST_CASE("A song between two mashups also plays alone, or the second one is ref
     work.putInQueue();
     const auto parts = work.recipe().parts;
     const auto why = [&] {
-        const auto answer = Mashups::match(work.voice, work.base, work.gap);
+        const auto answer = Mashups::match(work.voice, work.base, work.gap.value());
         const auto *error = std::get_if<CommandError>(&answer);
         return error ? error->message : "";
     };
@@ -694,7 +701,8 @@ TEST_CASE("Nobody waits for a voice further back when the playback already passe
     CHECK_FALSE(work.goesOn(work.jobOf(work.voice.mediaId)));
 }
 
-TEST_CASE("The new song still enters the queue when nobody follows its mashup any more", "[mashups]")
+// Only its Sala knows whether the two songs still are in a row, and no mashup goes anywhere else in the queue.
+TEST_CASE("The new song stays out of the queue when nobody follows its mashup any more", "[mashups]")
 {
     Work work;
     work.putInQueue();
@@ -722,8 +730,125 @@ TEST_CASE("The new song still enters the queue when nobody follows its mashup an
     });
     CHECK(work.ends.empty());
     const auto project = work.bus.snapshot();
-    CHECK(namesOf(project.queue) == std::vector<std::string>{"Maré.wav", "Lume.wav", "Mashup.wav"});
-    CHECK(project.media.back().mashup->bridge);
+    CHECK(namesOf(project.queue) == std::vector<std::string>{"Maré.wav", "Lume.wav"});
+    CHECK(project.media.size() == 2);
+    CHECK(work.files().empty());
+}
+
+// The end that the person chose, from the lyrics, and the short one (RF-40).
+TEST_CASE("The voice ends where the person chose, also when the part has to change", "[mashups]")
+{
+    struct Case
+    {
+        // Somebody sings until this second.
+        double sungUntil;
+        bool isShort;
+        // The part that the mashup has in the end, in seconds.
+        double voiceStart, voiceEnd;
+        // How many times the voice is separated.
+        std::size_t times;
+    };
+    // The song has 120 s, and a part may start every 4 s. The person wants it to end at 90 s.
+    const auto [sungUntil, isShort, voiceStart, voiceEnd, times] =
+        GENERATE(Case{120, false, 64.24, 88.24, 1}, Case{120, true, 68.24, 88.24, 1},
+                 // Nobody sings right before that point, so it ends with the singing, but for a usual rest of 4 s.
+                 Case{80, false, 60.24, 84.24, 1}, Case{50, false, 32.24, 54.24, 2});
+    CAPTURE(sungUntil, isShort);
+    Work work(song("Maré", 120, "8B", 240));
+    work.putInQueue();
+    work.separated.clear();
+    work.separates = true;
+    work.isSung = [until = sungUntil](double second) { return second < until; };
+    std::vector<media::MashupOptions> asked;
+    work.render = writes(asked);
+    REQUIRE_FALSE(work.mashups->make(work.recipe({90, isShort})));
+    CHECK(work.waitForEnd().text == "Mashup adicionado entre “Maré” e “Lume”.");
+    REQUIRE(asked.size() == 1);
+    CHECK(double(asked[0].voice.startSample) / rate == Catch::Approx(voiceStart));
+    CHECK(double(asked[0].voice.endSample) / rate == Catch::Approx(voiceEnd));
+    // Nothing after that point is separated, besides what the stretcher needs.
+    const auto &separated = work.asked.at(work.voice.mediaId);
+    CHECK(separated.size() == times);
+    for (const auto &part : separated)
+        CHECK(part.endSample <= std::llround(90.25 * rate));
+}
+
+TEST_CASE("A chosen end that leaves no place for the mashup is refused with what to do about it", "[mashups]")
+{
+    const auto voice = song("Maré"), lume = song("Lume");
+    const auto why = [&](double end, const Mashups::Song &base, bool isShort = false) {
+        const auto answer = Mashups::match(voice, base, {}, {end, isShort});
+        const auto *error = std::get_if<CommandError>(&answer);
+        if (error)
+            CHECK(error->code == ErrorCode::InvalidTarget);
+        return error ? error->message : "";
+    };
+    // 8 s of the song play alone, and the shortest mashup takes 20 s more.
+    const std::string tooSoon = "Até o ponto escolhido de “Maré” não há 20 segundos que sirvam para um mashup. Escolha "
+                                "um ponto mais adiante.";
+    CHECK(why(28.3, lume).empty());
+    for (const double end : {28.2, 19.0, 0.5})
+    {
+        CAPTURE(end);
+        CHECK(why(end, lume) == tooSoon);
+        CHECK(why(end, lume, true) == tooSoon);
+        // Another point would not help.
+        CHECK(why(end, song("Farol", 140)) == "As velocidades são distantes, e as batidas brigariam.");
+    }
+    const auto length = double(voice.analysis->durationSamples) / rate;
+    CHECK(why(length, lume).empty());
+    for (const double end : {0.0, -5.0, length + 0.1, 1e300, std::numeric_limits<double>::infinity(),
+                             std::numeric_limits<double>::quiet_NaN()})
+    {
+        CAPTURE(end);
+        CHECK(why(end, lume) == "O ponto escolhido para terminar o mashup fica fora de “Maré”. Escolha outro.");
+    }
+}
+
+TEST_CASE("The mashup never goes past the end that the person chose, not even to come in time", "[mashups]")
+{
+    Work work(song("Maré", 120, "8B", 240));
+    work.putInQueue();
+    work.separated.clear();
+    REQUIRE_FALSE(work.mashups->make(work.recipe({61, false})));
+    // The usual one starts at 36 s, and a shorter one still fits before that point.
+    work.gap->played = 38 * rate;
+    CHECK_FALSE(work.mashups->checkTime());
+    // Later, only after it.
+    work.gap->played = 45 * rate;
+    const auto end = work.mashups->checkTime();
+    REQUIRE(end);
+    CHECK(end->text == "“Maré” já passou do ponto em que o mashup entraria.");
+    CHECK_FALSE(end->again);
+}
+
+TEST_CASE("When nobody sings before the end that the person chose, the reason says what to choose", "[mashups]")
+{
+    Work work(song("Maré", 120, "8B", 240));
+    work.putInQueue();
+    work.separated.clear();
+    work.separates = true;
+    // Only after that point.
+    work.isSung = [](double second) { return second >= 60; };
+    REQUIRE_FALSE(work.mashups->make(work.recipe({50, false})));
+    const auto end = work.waitForEnd();
+    CHECK(end.tone == Notice::Tone::Error);
+    CHECK(
+        end.text ==
+        "Ninguém canta em “Maré” antes do ponto escolhido. Escolha um ponto mais adiante ou outra música para a voz.");
+    CHECK_FALSE(end.again);
+    CHECK(work.bus.snapshot().queue.size() == 2);
+}
+
+TEST_CASE("Another try of a mashup keeps what the person asked of it", "[mashups]")
+{
+    Work work;
+    const MashupLimits limits{41.5, true};
+    REQUIRE_FALSE(work.mashups->make(work.recipe(limits)));
+    const auto end = work.mashups->cancel();
+    REQUIRE(end);
+    REQUIRE(end->again);
+    CHECK(end->again->limits == limits);
 }
 
 TEST_CASE("The choice shows the best pairs of all, and opens only when no mashup is being made", "[mashups]")
@@ -826,6 +951,25 @@ TEST_CASE("The pairs of songs in a row come first, in their order, and only wher
         CHECK(others.size() == 4);
         CHECK(std::ranges::find(others, best[0]) == others.end());
     }
+
+    // The base of the others moves to right after the voice, so both need a place in the queue for that.
+    const auto alone = [&](const Mashups::Place &first, const Mashups::Place &second) {
+        auto two = std::vector{songs[0], songs[1]};
+        two[0].place = first;
+        two[1].place = second;
+        return namesOfPairs(Mashups::pairs(two));
+    };
+    CHECK(alone({}, {}) == Pairs{{"Maré", "Lume"}, {"Lume", "Maré"}});
+    // One that is over gives nothing. One that plays, or that another mashup brings in, only gives the voice.
+    CHECK(alone({false, false}, {}).empty());
+    CHECK(alone({true, false}, {}) == Pairs{{"Maré", "Lume"}});
+    CHECK(alone({}, {false, true}) == Pairs{{"Maré", "Lume"}});
+    // Two songs that other mashups join never come one right after the other, whatever is asked of them.
+    const Id block = generateId();
+    CHECK(alone({true, true, block}, {true, true, block}).empty());
+    CHECK(alone({true, true, block}, {true, true, generateId()}).size() == 2);
+    // The one that plays may be past the place of its mashup.
+    CHECK(alone({true, false, {}, late}, {}).empty());
 
     // The song goes on while the person chooses.
     Work work;

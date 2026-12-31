@@ -4,6 +4,7 @@
 #include "ProjectModel.h"
 
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <limits>
 #include <optional>
@@ -103,12 +104,24 @@ std::optional<int> voiceShift(const media::AudioAnalysis &voice, const media::Au
 // question.
 using VoiceCost = std::function<std::optional<double>(const MashupExcerpt &)>;
 
+// What the person asks of the voice of a bridge. Without anything, the app chooses.
+struct BridgeLimits
+{
+    // The voice ends here or sooner, in samples of its file.
+    std::optional<std::int64_t> voiceUntil{};
+    // The shortest mashup that will do, close to kMinMashupSeconds, instead of the usual length.
+    bool isShort = false;
+};
+
 // The mashup that plays between two songs in a row (RF-40, RF-39, #536): the voice of the first one goes on over the
 // base of the second one, which then goes on from there. Two songs fit as in matchMashup(), but the excerpts are
 // others. The voice is the one of lowest cost and, among those, the closest to the end of its song. The base is the
 // closest to the start of its own. Neither is much quieter than the loudest one, and each song also plays alone.
+//
+// With `voiceUntil`, the voice ends as close to that point as it can: each second between the two costs half as much as
+// one where nobody sings. That part of the song may be a quiet one, because the person chose it.
 std::variant<MashupSuggestion, MashupRefusal> matchBridge(const MashupSong &voice, const MashupSong &backing,
-                                                          const VoiceCost &cost);
+                                                          const VoiceCost &cost, const BridgeLimits &limits = {});
 
 // The cost of an excerpt once the voice is separated: for how many seconds nobody sings, beyond the usual rests.
 // `vocals` has the level of the voice alone, in the same windows as the analysis of the song. Absent when hardly

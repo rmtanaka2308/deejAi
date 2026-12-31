@@ -202,7 +202,7 @@ struct StubRoom final : room::Control
     void chooseMashup() override
     {
     }
-    std::optional<CommandError> makeMashup(const Id &, const Id &) override
+    std::optional<CommandError> makeMashup(const Id &, const Id &, const room::MashupLimits &) override
     {
         return std::nullopt;
     }

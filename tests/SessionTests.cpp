@@ -15,6 +15,7 @@
 #include "PlaybackSession.h"
 #include "ProcessAlive.h"
 #include "ProjectAnalyses.h"
+#include "ProjectCodec.h"
 #include "ProjectSaver.h"
 #include "ProjectStems.h"
 #include "ProjectStretches.h"
@@ -3702,12 +3703,12 @@ struct Mashing : OnBeat
         writeWav(file, audio, title);
         room->add({file.getFullPathName().toStdString()});
     }
-    // Two songs that fit, for a mashup that goes to the end of the queue: the voice is of the one that comes later
-    // (#536). With the same beat no file at another speed is made, which is slow.
+    // Two songs that fit, with the one of the voice first, so none of them moves. With the same beat no file at another
+    // speed is made, which is slow.
     void addPair()
     {
-        addSong("Lume", {.voice = 2100, .base = 660});
         addSong("Maré", {.voice = 330, .base = 1500});
+        addSong("Lume", {.voice = 2100, .base = 660});
     }
     Id place(const std::string &name) const
     {
@@ -3716,12 +3717,19 @@ struct Mashing : OnBeat
         REQUIRE(entry != queue.end());
         return entry->id;
     }
-    // As the page asks for it.
-    Json make(const std::string &voice, const std::string &base)
+    // The files of the queue, in order.
+    std::vector<std::string> names() const
     {
-        return send(
-            Object{{"op", "room"},
-                   {"action", Object{{"kind", "makeMashup"}, {"voiceId", place(voice)}, {"baseId", place(base)}}}});
+        std::vector<std::string> found;
+        for (const auto &entry : bus().queue())
+            found.push_back(entry.fileName);
+        return found;
+    }
+    // As the page asks for it. `limits` are the other fields of the request.
+    Json make(const std::string &voice, const std::string &base, Object limits = {})
+    {
+        limits.insert({{"kind", "makeMashup"}, {"voiceId", place(voice)}, {"baseId", place(base)}});
+        return send(Object{{"op", "room"}, {"action", std::move(limits)}});
     }
     Json act(const char *kind, const char *field, Json value)
     {
@@ -3752,36 +3760,21 @@ struct Mashing : OnBeat
             },
             120000));
     }
-    // Only the simulated device advances the song. The job stays at the chosen step until the test lets it go.
-    void playLastDuring(const std::string &step)
+    // Until the mix has this many songs, with their files, and the app has nothing else to do by itself. A mashup is
+    // never analyzed here, because these tests have no model.
+    void ready(std::size_t count)
     {
-        addPair();
-        settle(2);
-        separator->hold = step == "separating";
-        holdBuilding = step == "building";
-        REQUIRE(make("Maré", "Lume")["ok"].boolean());
-        waitStep(step);
-        transport(Object{{"op", "seek"}, {"sample", songs().back().end - rate}});
-        ok(ask("play"));
-        REQUIRE(playback->status().state == Transport::State::playing);
-    }
-    void reachEndDuringMashup()
-    {
-        listenUntil([&] { return playback->status().state != Transport::State::playing; });
-        REQUIRE(playback->status().sample == songs().back().end);
-        const auto now = page();
-        REQUIRE(now.has("mashup"));
-        // Pause must still be available even though the device is silent.
-        CHECK(now["playback"]["state"].str() == "playing");
-        const auto &notices = now["notices"].array();
-        CHECK(notices.size() == 1);
-        if (!notices.empty())
-        {
-            CHECK(notices.front()["tone"].str() == "info");
-            const auto &text = notices.front()["text"].str();
-            CHECK(text.find("mashup") != std::string::npos);
-            CHECK(text.find("volta sozinho") != std::string::npos);
-        }
+        REQUIRE(waitUntil(
+            [&] {
+                turn();
+                const auto all = songs();
+                return all.size() == count && std::ranges::all_of(all, [&](const room::PlacedSong &song) {
+                           return song.clip.speed == 1 || stretches->find(song.clip.mediaId, song.clip.speed);
+                       });
+            },
+            60000));
+        finishJobs();
+        turns(20);
     }
     // Until the work ends, with the notice that tells it.
     Json waitEnd()
@@ -3859,24 +3852,33 @@ void copyAsItIs(const fs::path &from, const fs::path &to)
 }
 } // namespace
 
-TEST_CASE("A mashup of two songs goes to the end of the queue, and there it is a song like any other", "[mashup]")
+TEST_CASE("A mashup takes its base to right after the song of the voice, goes between the two, and stays there",
+          "[mashup]")
 {
     const bool shuffled = GENERATE(false, true);
     CAPTURE(shuffled);
     Mashing session;
     // Before the first Play the draw also moves the first song. This one leaves another song between the two of the
-    // mashup, which would otherwise join them (#536).
+    // mashup.
     session.ordering.randomSeed = 1;
     session.openRoom();
-    session.addSong("Lume", {.voice = 2100, .base = 660});
+    session.addSong("Lume", {.voice = 2100, .base = 660, .beats = 80});
     session.addSong("Farol", {.bpm = 90, .voice = 550, .base = 770, .beats = 40});
-    session.addSong("Maré", {.bpm = 124, .voice = 330, .base = 1500});
+    session.addSong("Maré", {.bpm = 124, .voice = 330, .base = 1500, .beats = 80});
     session.settle(3);
     session.act("setShuffle", "on", shuffled);
     session.settle(3);
     const auto before = session.bus().snapshot();
-    REQUIRE(before.queue[0].fileName == (shuffled ? "Maré.wav" : "Lume.wav"));
-    REQUIRE(before.queue[1].fileName == "Farol.wav");
+    using Names = std::vector<std::string>;
+    REQUIRE(session.names() ==
+            (shuffled ? Names{"Maré.wav", "Farol.wav", "Lume.wav"} : Names{"Lume.wav", "Farol.wav", "Maré.wav"}));
+    const std::string title = "Voz de Maré com a base de Lume";
+    // The three of them, from the voice on.
+    const auto together = [&] {
+        const auto names = session.names();
+        const auto voice = std::ranges::find(names, "Maré.wav");
+        return names.end() - voice >= 3 && *(voice + 1) == title + ".wav" && *(voice + 2) == "Lume.wav";
+    };
 
     // The app proposes the two that fit, each way. The other one is too slow for both.
     session.ok(ask("chooseMashup"));
@@ -3894,12 +3896,16 @@ TEST_CASE("A mashup of two songs goes to the end of the queue, and there it is a
     session.roomEvents.clear();
     session.separator->hold = session.holdBuilding = true;
     REQUIRE(session.make("Maré", "Lume")["ok"].boolean());
+    // Before the mashup is ready, so that the person sees where it will play.
+    const auto inARow =
+        shuffled ? Names{"Maré.wav", "Lume.wav", "Farol.wav"} : Names{"Farol.wav", "Maré.wav", "Lume.wav"};
+    CHECK(session.names() == inARow);
     session.waitStep("separating");
     session.separator->hold = false;
     session.waitStep("building");
     session.holdBuilding = false;
     const auto notice = session.waitEnd();
-    CHECK(notice["text"].str() == "Mashup adicionado ao fim da fila.");
+    CHECK(notice["text"].str() == "Mashup adicionado entre “Maré” e “Lume”.");
     CHECK(notice["tone"].str() == "success");
     double progress = 0;
     bool isBuilding = false;
@@ -3918,17 +3924,13 @@ TEST_CASE("A mashup of two songs goes to the end of the queue, and there it is a
     }
     CHECK(isBuilding);
 
-    REQUIRE(waitUntil([&] {
-        session.turn();
-        return session.songs().size() == 4;
-    }));
-    session.finishJobs();
-    session.turns(20);
+    session.ready(4);
     const auto after = session.bus().snapshot();
-    REQUIRE(after.queue.size() == 4);
-    const auto mashup = after.queue.back();
+    auto expected = inARow;
+    expected.insert(std::ranges::find(expected, "Lume.wav"), title + ".wav");
+    REQUIRE(session.names() == expected);
+    const auto mashup = *std::ranges::find(after.queue, title + ".wav", &QueueEntry::fileName);
     CHECK(mashup.fixed);
-    CHECK(session.room->state().queue.back().song.name == "Voz de Maré com a base de Lume");
     CHECK(encode(session.actions()) == R"(["undo","dismiss"])");
 
     // Its media keeps what it was made from.
@@ -3942,14 +3944,16 @@ TEST_CASE("A mashup of two songs goes to the end of the queue, and there it is a
     CHECK(recipe->base.endSample - recipe->base.startSample == 24 * rate);
     CHECK(recipe->voiceSpeed == quantizeDouble(120.0 / 124));
     CHECK(recipe->voiceSemitones == 0);
-    // The two were about equally loud, and the sum fits in the file.
-    CHECK(std::abs(recipe->voiceVolumeDb) < 1);
+    // Each part goes on as loud as its song plays.
+    CHECK(recipe->voiceVolumeDb == 0);
     CHECK(recipe->baseVolumeDb == 0);
-    CHECK_FALSE(recipe->bridge);
+    CHECK(recipe->bridge);
+    const auto media = std::ranges::find(after.media, mashup.mediaId, &MediaItem::id);
+    CHECK(media->title == title);
 
-    // Drawing the others, or putting them back in order, leaves it there. An undo would now take that back.
+    // Drawing the others, or putting them back in order, leaves the three together. An undo would now take that back.
     session.act("setShuffle", "on", !shuffled);
-    CHECK(session.bus().queue().back().id == mashup.id);
+    CHECK(together());
     CHECK(encode(session.actions()) == R"(["dismiss"])");
     const auto step = [&](const char *op) {
         session.ok(Object{{"op", op}});
@@ -3958,9 +3962,13 @@ TEST_CASE("A mashup of two songs goes to the end of the queue, and there it is a
     step("undo");
     CHECK(encode(session.actions()) == R"(["undo","dismiss"])");
     CHECK(session.bus().snapshot() == after);
+    // First only the mashup, and then the place of its base.
+    step("undo");
+    CHECK(session.names() == inARow);
+    CHECK(session.page()["notices"].array().empty());
     step("undo");
     CHECK(session.bus().snapshot() == before);
-    CHECK(session.page()["notices"].array().empty());
+    step("redo");
     step("redo");
     CHECK(session.bus().snapshot() == after);
 
@@ -3971,9 +3979,10 @@ TEST_CASE("A mashup of two songs goes to the end of the queue, and there it is a
     session.openAgain("Fim de tarde");
     CHECK(session.bus().queue() == after.queue);
     CHECK(session.bus().snapshot().media == after.media);
-    REQUIRE(session.songs().size() == 4);
-    const auto song = session.songs().back();
-    // 48 beats of the base, which plays at its own speed.
+    session.ready(4);
+    const auto songs = session.songs();
+    const auto song = *std::ranges::find(songs, mashup.id, &room::PlacedSong::entryId);
+    // 48 beats of the base, which plays at its own speed in this file.
     CHECK(song.fileSamples == 24 * rate);
     const auto [voice, base] = session.hear(song);
     for (const double other : {550, 770, 1500, 660, 2100})
@@ -3988,15 +3997,14 @@ TEST_CASE("A mashup separates only what it plays of each song, and keeps it for 
     Mashing session;
     // Much longer than the mashup. No beat has a whole number of turns of these tones, so a part taken from another
     // beat sounds different.
-    session.addSong("Maré", {.voice = 2100.3, .base = 660.7, .beats = 120});
-    session.addSong("Lume", {.voice = 330.7, .base = 1500.3, .beats = 120});
+    session.addSong("Maré", {.voice = 330.7, .base = 1500.3, .beats = 160});
+    session.addSong("Lume", {.voice = 2100.3, .base = 660.7, .beats = 120});
     session.settle(2);
     const auto separator = session.separator;
-    // The voice of the song that plays later, over the one before it. Makes it and takes it back, so that the same one
-    // can be made again.
+    // Makes it and takes it back, so that the same one can be made again.
     const auto make = [&] {
-        REQUIRE(session.make("Lume", "Maré")["ok"].boolean());
-        REQUIRE(session.waitEnd()["text"].str() == "Mashup adicionado ao fim da fila.");
+        REQUIRE(session.make("Maré", "Lume")["ok"].boolean());
+        REQUIRE(session.waitEnd()["text"].str() == "Mashup adicionado entre “Maré” e “Lume”.");
         const auto path = session.bus().snapshot().media.back().path;
         auto sound = readWav(toFile(session.project->files().find(path)));
         session.finishJobs();
@@ -4015,8 +4023,9 @@ TEST_CASE("A mashup separates only what it plays of each song, and keeps it for 
 
     const auto first = make();
     CHECK(separator->runs == 2);
-    // At most half a second more on each side, for what comes before and after the part.
-    CHECK(separator->askedFrames <= 2 * (first.getNumSamples() + rate));
+    // The base that is heard, and the last 48 s of the other song, where the app looks for the best place of the voice.
+    // At most half a second more on each side, for what comes before and after a part.
+    CHECK(separator->askedFrames <= first.getNumSamples() + 48 * rate + 2 * rate);
 
     // Another day, after the first save.
     session.chosen = toPath(session.child("Fim de tarde"));
@@ -4059,7 +4068,7 @@ TEST_CASE("What was separated before the first save is ready when the project op
     CHECK(session.child("Fim de tarde/stems").getNumberOfChildFiles(juce::File::findDirectories) == 2);
     session.settle(2);
     REQUIRE(session.make("Maré", "Lume")["ok"].boolean());
-    CHECK(session.waitEnd()["text"].str() == "Mashup adicionado ao fim da fila.");
+    CHECK(session.waitEnd()["text"].str() == "Mashup adicionado entre “Maré” e “Lume”.");
     CHECK(session.separator->runs == 3);
 }
 
@@ -4084,12 +4093,13 @@ TEST_CASE("A mashup that is cancelled or fails leaves the project as it was, and
          {End::NobodySings, "Ninguém canta no trecho escolhido de “Maré”. Escolha outra música para a voz."}}));
     CAPTURE(told, end == End::CancelledSecond);
     Mashing session;
-    session.addSong("Lume", {.voice = 2100, .base = 660});
     session.addSong("Maré", {.voice = end == End::NobodySings ? 0.0 : 330, .base = 1500});
+    session.addSong("Lume", {.voice = 2100, .base = 660});
     session.settle(2);
     if (end == End::CancelledSecond)
     {
-        const auto media = session.bus().snapshot().media[1].id;
+        // With the first song ready, the one that stops is the second.
+        const auto media = session.bus().queue().front().mediaId.value();
         session.ok(Separating::request(media));
         session.finishJobs();
         REQUIRE(session.stems->find(media));
@@ -4131,8 +4141,8 @@ TEST_CASE("A mashup that is cancelled or fails leaves the project as it was, and
     CHECK(encode(notice["actions"]) == R"(["retry","dismiss"])");
     session.separator->hold = session.separator->fail = session.holdBuilding = session.failBuilding = false;
     session.act("retryNotice", "noticeId", notice["id"].str());
-    CHECK(session.waitEnd()["text"].str() == "Mashup adicionado ao fim da fila.");
-    CHECK(session.room->state().queue.back().song.name == "Voz de Maré com a base de Lume");
+    CHECK(session.waitEnd()["text"].str() == "Mashup adicionado entre “Maré” e “Lume”.");
+    CHECK(session.names() == std::vector<std::string>{"Maré.wav", "Voz de Maré com a base de Lume.wav", "Lume.wav"});
 }
 
 TEST_CASE("Two songs that do not fit are refused before any of them is separated, in words for the person", "[mashup]")
@@ -4203,14 +4213,13 @@ TEST_CASE("Two songs that do not fit are refused before any of them is separated
     CHECK_FALSE(session.page().has("mashup"));
 }
 
-TEST_CASE("A mashup goes on when its songs leave the queue and the project is saved, and an undo takes back only it",
-          "[mashup]")
+TEST_CASE("A mashup goes on while the project is saved for the first time, and an undo takes back only it", "[mashup]")
 {
     Mashing session;
     session.addSong("Farol", {.bpm = 90, .voice = 550, .base = 770, .beats = 40});
-    session.addSong("Lume", {.voice = 2100, .base = 660});
     // The title of a song may have what the name of a file cannot.
     session.addSong("Maré", {.voice = 330, .base = 1500, .title = "Maré / Ao vivo"});
+    session.addSong("Lume", {.voice = 2100, .base = 660});
     session.settle(3);
     session.separator->hold = true;
     REQUIRE(session.make("Maré", "Lume")["ok"].boolean());
@@ -4220,18 +4229,15 @@ TEST_CASE("A mashup goes on when its songs leave the queue and the project is sa
     REQUIRE_FALSE(second["ok"].boolean());
     CHECK(second["error"]["message"].str() == "Espere a separação terminar ou cancele para escolher outro par.");
 
-    session.act("removeSong", "songId", session.place("Maré"));
-    session.act("removeSong", "songId", session.place("Lume"));
     const auto without = session.bus().queue();
-    REQUIRE(without.size() == 1);
     // For the first time, so everything goes to another folder.
     session.chosen = toPath(session.child("Fim de tarde"));
     REQUIRE(session.save("saveProject")["ok"].boolean());
     session.separator->hold = false;
-    CHECK(session.waitEnd()["text"].str() == "Mashup adicionado ao fim da fila.");
+    CHECK(session.waitEnd()["text"].str() == "Mashup adicionado entre “Maré / Ao vivo” e “Lume”.");
     CHECK(session.saver->state().unsaved);
     const auto with = session.bus().queue();
-    CHECK(with.size() == 2);
+    REQUIRE(with.size() == 4);
     session.ok(Object{{"op", "undo"}});
     CHECK(session.bus().queue() == without);
     session.ok(Object{{"op", "redo"}});
@@ -4241,7 +4247,59 @@ TEST_CASE("A mashup goes on when its songs leave the queue and the project is sa
     REQUIRE(session.save("saveProject")["ok"].boolean());
     session.openAgain("Fim de tarde");
     CHECK(session.bus().queue() == with);
-    CHECK(session.room->state().queue.back().song.name == "Voz de Maré / Ao vivo com a base de Lume");
+    const auto media = session.bus().snapshot().media;
+    CHECK(std::ranges::find(media, with[2].mediaId, &MediaItem::id)->title ==
+          "Voz de Maré / Ao vivo com a base de Lume");
+}
+
+// Until 31/12/2026 a mashup of two songs that were not in a row went to the end of the queue (ADR 0016).
+TEST_CASE("A mashup that an older version saved at the end of the queue still plays there, as a song like any other",
+          "[mashup]")
+{
+    const std::string title = "Voz de Maré com a base de Lume";
+    Mashing session;
+    session.addSong("Maré", {.voice = 330, .base = 1500});
+    session.addSong("Farol", {.voice = 550, .base = 770});
+    session.addSong("Lume", {.voice = 2100, .base = 660});
+    session.addSong(title, {.voice = 330, .base = 660, .beats = 48});
+    session.settle(4);
+    session.chosen = toPath(session.child("Fim de tarde"));
+    REQUIRE(session.save("saveProject")["ok"].boolean());
+
+    // What that version wrote about it.
+    const auto file = session.child("Fim de tarde/projeto.json");
+    auto saved = storage::deserializeProject(file.loadFileAsString().toStdString());
+    REQUIRE(saved.ok);
+    const auto queue = saved.snapshot.queue;
+    REQUIRE(queue.size() == 4);
+    const auto media = std::ranges::find(saved.snapshot.media, queue.back().mediaId, &MediaItem::id);
+    media->mashup =
+        MashupRecipe{{queue[0].mediaId.value(), 4 * rate, 28 * rate}, {queue[2].mediaId.value(), 0, 24 * rate}};
+    REQUIRE_FALSE(media->mashup->bridge);
+    const auto written = storage::serializeProject(saved.snapshot);
+    REQUIRE(written.ok);
+    REQUIRE((std::ofstream(toPath(file), std::ios::binary) << written.jsonText).good());
+
+    session.openAgain("Fim de tarde");
+    session.settle(4);
+    CHECK((session.bus().snapshot() == saved.snapshot));
+    // The app makes no other one of the same two while this one is there.
+    const auto again = session.make("Maré", "Lume");
+    REQUIRE_FALSE(again["ok"].boolean());
+    CHECK(again["error"]["message"].str().starts_with("Já existe um mashup com a voz de “Maré” e a base de “Lume”"));
+    CHECK((session.bus().snapshot() == saved.snapshot));
+
+    const auto songs = session.songs();
+    const auto &last = songs[2], &mashup = songs[3];
+    CHECK(mashup.name == title);
+    // It enters with a common change of songs, and then plays to its end.
+    CHECK_FALSE(mashup.bridge);
+    CHECK(last.transition);
+    CHECK(mashup.start < last.end);
+    CHECK(mashup.end - mashup.start > 20 * rate);
+    const auto [voice, base] = session.hear(mashup);
+    CHECK(level(voice, 330) > 0.05);
+    CHECK(level(base, 660) > 0.05);
 }
 
 TEST_CASE("Leaving the project in the middle of a mashup leaves nothing of it on the disk", "[mashup][mashupStops]")
@@ -4304,92 +4362,46 @@ TEST_CASE("Leaving the project in the middle of a mashup leaves nothing of it on
     CHECK_FALSE(session.page().has("mashup"));
 }
 
-TEST_CASE("When the queue runs out during a mashup, the first song ready plays from its start", "[mashup][mashupWait]")
+// Its place is before the last song, so there is nothing for the end of the queue to wait for (ADR 0010).
+TEST_CASE("The end of the queue does not wait for a mashup, which comes in only if the queue starts over in time",
+          "[mashup][mashupWait]")
 {
+    const bool startsOver = GENERATE(false, true);
+    CAPTURE(startsOver);
     Mashing session;
-    session.playLastDuring("building");
-    session.reachEndDuringMashup();
-    SECTION("The mashup is ready first")
-    {
-        session.holdBuilding = false;
-        CHECK(session.waitEnd()["tone"].str() == "success");
-    }
-    SECTION("Another song enters while the mashup is still being made")
-    {
-        session.add("a.wav", 8 * rate);
-        session.waitForSongs(3, 60000);
-        CHECK(session.page()["notices"].array().empty());
-        REQUIRE(session.building);
-    }
-    const auto songs = session.songs();
-    REQUIRE(songs.size() == 3);
-    CHECK(session.playback->status().sample == songs.back().start);
-    REQUIRE(session.playback->status().state == Transport::State::playing);
-    // Tracktion opens the file in the background. A peak above 0.01 is well below either test signal.
-    REQUIRE(waitUntil([&] {
-        session.turn();
-        return session.deliver().getMagnitude(0, block) > 0.01f;
-    }));
-}
-
-TEST_CASE("Pausing before or during the wait keeps the finished mashup silent", "[mashup][mashupWait]")
-{
-    Mashing session;
-    session.playLastDuring("separating");
-    SECTION("Pause before the end")
-    {
-        session.deliver();
-    }
-    SECTION("Pause while waiting")
-    {
-        session.reachEndDuringMashup();
-    }
-    session.ok(ask("pause"));
-    CHECK(session.page()["notices"].array().empty());
-    CHECK(session.page()["playback"]["state"].str() != "playing");
-    session.separator->hold = false;
-    CHECK(session.waitEnd()["tone"].str() == "success");
-    REQUIRE(session.songs().size() == 3);
-    CHECK(session.page()["playback"]["state"].str() != "playing");
-    CHECK(session.playback->status().state != Transport::State::playing);
-}
-
-TEST_CASE("After pausing the wait, Play starts over even while the mashup is being made", "[mashup][mashupWait]")
-{
-    Mashing session;
-    session.playLastDuring("separating");
-    session.reachEndDuringMashup();
-    session.ok(ask("pause"));
+    session.addPair();
+    session.settle(2);
+    const auto queue = session.bus().queue();
+    session.holdBuilding = true;
+    REQUIRE(session.make("Maré", "Lume")["ok"].boolean());
+    session.waitStep("building");
+    // Only the simulated device advances the song.
+    session.transport(Object{{"op", "seek"}, {"sample", session.songs().back().end - rate}});
     session.ok(ask("play"));
-    CHECK(session.playback->status().state == Transport::State::playing);
-    CHECK(session.playback->status().sample == 0);
-    CHECK(session.page()["notices"].array().empty());
-    REQUIRE(session.separator->running);
-}
+    session.listenUntil([&] { return session.playback->status().state != Transport::State::playing; });
+    const auto ended = session.page();
+    CHECK(ended.has("mashup"));
+    CHECK(ended["playback"]["state"].str() != "playing");
+    CHECK(ended["notices"].array().empty());
 
-TEST_CASE("A failed or cancelled mashup ends the wait and Play starts the queue over",
-          "[mashup][mashupStops][mashupWait]")
-{
-    Mashing session;
-    session.playLastDuring("separating");
-    session.reachEndDuringMashup();
-    SECTION("Failure")
+    if (startsOver)
     {
-        session.separator->fail = true;
-        session.separator->hold = false;
-        CHECK(session.waitEnd()["tone"].str() == "error");
+        session.ok(ask("play"));
+        CHECK(session.playback->status().state == Transport::State::playing);
+        CHECK(session.playback->status().sample == 0);
     }
-    SECTION("Cancellation from the Sala")
+    session.holdBuilding = false;
+    const auto notice = session.waitEnd();
+    if (!startsOver)
     {
-        session.ok(ask("cancelMashup"));
-        CHECK(session.waitEnd()["text"].str() == "Separação cancelada");
+        CHECK(notice["text"].str() == "“Maré” já passou do ponto em que o mashup entraria.");
+        CHECK(session.bus().queue() == queue);
+        CHECK(session.page()["playback"]["state"].str() != "playing");
+        return;
     }
-    CHECK(session.songs().size() == 2);
-    CHECK(session.page()["playback"]["state"].str() != "playing");
-    CHECK(session.playback->status().state != Transport::State::playing);
-    session.ok(ask("play"));
+    CHECK(notice["text"].str() == "Mashup adicionado entre “Maré” e “Lume”.");
+    CHECK(session.songs().size() == 3);
     CHECK(session.playback->status().state == Transport::State::playing);
-    CHECK(session.playback->status().sample == 0);
 }
 
 TEST_CASE("The Sala plays on, without a gap or a click, while a mashup is made", "[mashup]")
@@ -4399,7 +4411,9 @@ TEST_CASE("The Sala plays on, without a gap or a click, while a mashup is made",
     // Much longer than the work, also on a slow machine.
     writeConstantWav(session.child("input/b.wav"), levelB, 180 * rate);
     session.room->add({session.child("input/b.wav").getFullPathName().toStdString()});
-    session.addPair();
+    // The base comes first, so the queue also changes its order while it plays.
+    session.addSong("Lume", {.voice = 2100, .base = 660});
+    session.addSong("Maré", {.voice = 330, .base = 1500});
     session.waitForSongs(4, 60000);
     session.finishJobs();
     session.turns(20);
@@ -4412,6 +4426,7 @@ TEST_CASE("The Sala plays on, without a gap or a click, while a mashup is made",
     session.listenUntil([&] { return session.heard.back() > levelA - 0.01f; });
     session.heard.clear();
     REQUIRE(session.make("Maré", "Lume")["ok"].boolean());
+    CHECK(session.names() == std::vector<std::string>{"a.wav", "b.wav", "Maré.wav", "Lume.wav"});
     // Through the whole change of songs while they are separated.
     session.listenUntil([&] { return session.heard.back() < levelB + 0.01f; });
     REQUIRE(session.separator->running);
@@ -4476,22 +4491,6 @@ struct Bridging : Mashing
         addParts(name, parts);
     }
 
-    // Until the mix has this many songs, with their files, and the app has nothing else to do by itself. A mashup is
-    // never analyzed here, because these tests have no model.
-    void ready(std::size_t count)
-    {
-        REQUIRE(waitUntil(
-            [&] {
-                turn();
-                const auto all = songs();
-                return all.size() == count && std::ranges::all_of(all, [&](const room::PlacedSong &song) {
-                           return song.clip.speed == 1 || stretches->find(song.clip.mediaId, song.clip.speed);
-                       });
-            },
-            60000));
-        finishJobs();
-        turns(20);
-    }
     // Asks for the mashup of these two, and the app starts to make it.
     void start(const std::string &voice = "Maré", const std::string &base = "Lume")
     {
@@ -4720,6 +4719,46 @@ TEST_CASE("The voice of a song goes on over the base of the next one, which goes
         CHECK(beats.quietest > 0.9 * level);
         CHECK(beats.loudest < 1.1 * level);
     }
+}
+
+// The person reads the time of the verse in the synchronized lyrics (RF-40).
+TEST_CASE("The voice ends at the verse that the person chose, and from there on the second song plays alone",
+          "[bridge]")
+{
+    const bool isShort = GENERATE(false, true);
+    CAPTURE(isShort);
+    Bridging session;
+    session.addSteps("Maré", {.beats = 120});
+    // The base comes from further ahead in the queue.
+    session.addSteps("Farol", {.beats = 72});
+    session.addSteps("Lume", {.beats = 88});
+    session.settle(3);
+    // In the middle of a bar.
+    constexpr double chosen = 41.5;
+    Object limits{{"voiceEndSeconds", chosen}};
+    if (isShort)
+        limits.emplace("short", true);
+    const auto answer = session.make("Maré", "Lume", limits);
+    INFO(encode(answer));
+    REQUIRE(answer["ok"].boolean());
+    CHECK(session.waitEnd()["text"].str() == "Mashup adicionado entre “Maré” e “Lume”.");
+    session.ready(4);
+    session.requireMix({"Maré", bridgeName, "Lume", "Farol"});
+
+    INFO(session.mix());
+    const auto sung = session.song("Maré"), mashup = session.song(bridgeName);
+    const auto end = mashup.end - sung.start + sung.clip.sourceOffsetSamples;
+    CHECK(end <= chosen * rate + bridgeEdge);
+    // The bars last 2 s.
+    CHECK(end > (chosen - 2) * rate);
+    CHECK(mashup.end - mashup.start > (isShort ? 20 : 24) * rate - bridgeEdge);
+    CHECK(mashup.end - mashup.start < (isShort ? 20 : 24) * rate + bridgeEdge);
+    session.checkGoesOn(&Mashing::Parts::voice, "Maré", mashup.start - 4 * rate, mashup.end - bridgeEdge);
+    session.checkGoesOn(&Mashing::Parts::base, "Lume", mashup.start + bridgeEdge,
+                        session.song("Lume").start + 4 * rate);
+    // The app looks for the voice in the 30 s before that point, and separates nothing after it. At most half a second
+    // more on each side of a part.
+    CHECK(session.separator->askedFrames <= (30 + 24 + 2) * rate);
 }
 
 TEST_CASE("A mashup asked for while its first song plays goes in ahead of it, and Next goes on from where it is",

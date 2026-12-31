@@ -84,7 +84,8 @@ class RoomTools
         std::vector<std::string> happened{};
         std::optional<std::string> couldNot{};
         std::optional<CommandError> error{};
-        // Playing a song made an undo step of its own, because the edits of the request had made none.
+        // Playing a song, or the move of the base of a mashup, made an undo step of its own, because the edits of the
+        // request had made none.
         bool madeStep = false;
         // Neighbor mashups queued during an automatic round, ordered from earliest-playing to latest-playing.
         std::vector<std::pair<Id, Id>> mashups{};

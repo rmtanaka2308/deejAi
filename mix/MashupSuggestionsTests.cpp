@@ -509,6 +509,121 @@ TEST_CASE("A bridge is near the end of the first song and the start of the secon
     }
 }
 
+TEST_CASE("The voice of a bridge ends where the person chose, or as soon before that as its bars allow", "[mashups]")
+{
+    // Blocks start at 0.24, 4.24, ... seconds, and each song ends at 80.24.
+    auto a = test::music("a", 120, "8B", test::Beat::Steady, 160);
+    const auto b = test::music("b", 120, "8B", test::Beat::Steady, 160);
+    const MashupSong first{id(1), &a}, second{id(2), &b};
+    const auto at = [&](double seconds) { return std::llround(seconds * a.sampleRate); };
+    const auto until = [&](double seconds, const VoiceCost &cost = kAnyVoice, bool isShort = false) {
+        return matchBridge(first, second, cost, {at(seconds), isShort});
+    };
+    const auto voiceOf = [](const auto &answer) {
+        REQUIRE(std::holds_alternative<MashupSuggestion>(answer));
+        return std::get<MashupSuggestion>(answer).voice;
+    };
+    const auto voice = [&](int beat, int beats) {
+        const auto start = a.beats.beats[static_cast<std::size_t>(beat)];
+        return MashupExcerpt{id(1), start, start + beats * 24000};
+    };
+    // From 36.24 to 60.24 s, the usual length. Exactly there also counts.
+    CHECK(voiceOf(until(61)) == voice(72, 48));
+    CHECK(voiceOf(until(60.24)) == voice(72, 48));
+    // Of another length when that one ends closer.
+    const auto closer = voiceOf(until(62.5));
+    CHECK(closer.endSample == at(62.24));
+    // The base is the one of any other bridge.
+    CHECK(std::get<MashupSuggestion>(until(61)).backing ==
+          std::get<MashupSuggestion>(matchBridge(first, second, kAnyVoice)).backing);
+
+    SECTION("Never after it, wherever that is")
+    {
+        for (double second = 29; second < 81; second += 0.7)
+        {
+            CAPTURE(second);
+            const auto sung = voiceOf(until(second));
+            CHECK(sung.endSample <= at(second));
+            // The bars last 2 s.
+            CHECK(sung.endSample > at(second - 2));
+            CHECK(sung.startSample >= at(kMinAloneSeconds));
+            checkExcerpt(sung, a);
+        }
+    }
+    SECTION("Also in a part that the app would not choose, because it is quiet")
+    {
+        setLevel(a, 30, 81, -30);
+        CHECK(voiceOf(matchBridge(first, second, kAnyVoice)).endSample < at(50));
+        CHECK(voiceOf(until(61)) == voice(72, 48));
+        // Silence is no music.
+        setLevel(a, 50, 55, -90);
+        CHECK(voiceOf(until(61)).endSample <= at(50.5));
+    }
+    SECTION("But not where nobody sings")
+    {
+        // It ends with the singing, but for a rest that any song has.
+        const auto vocals = sungIn(a, {{0, 40}});
+        CHECK(voiceOf(until(75, [&](const MashupExcerpt &place) {
+                  return missingVoice(place, vocals, a);
+              })).endSample == at(44.24));
+        // Two seconds without a voice are better than ending four seconds before that point.
+        const auto nearly = sungIn(a, {{0, 37}, {43, 81}});
+        CHECK(voiceOf(until(61, [&](const MashupExcerpt &place) { return missingVoice(place, nearly, a); })) ==
+              voice(80, 40));
+    }
+    SECTION("And there has to be time for a mashup until then")
+    {
+        CHECK(voiceOf(until(28.3)) == voice(16, 40));
+        for (const double second : {28.2, 20.0, 0.1})
+        {
+            CAPTURE(second);
+            CHECK(std::get<MashupRefusal>(until(second)) == MashupRefusal{MashupObstacle::NoPlace, id(1)});
+        }
+    }
+}
+
+TEST_CASE("A short bridge has as few bars as fit", "[mashups]")
+{
+    // Blocks start at 0.24, 4.24, ... seconds, and each song ends at 80.24.
+    const auto a = test::music("a", 120, "8B", test::Beat::Steady, 160);
+    const auto b = test::music("b", 120, "8B", test::Beat::Steady, 160);
+    const MashupSong first{id(1), &a}, second{id(2), &b};
+    const auto beatsOf = [](const MashupExcerpt &excerpt) {
+        return static_cast<double>(excerpt.endSample - excerpt.startSample) / 24000;
+    };
+    const auto shortOne = [&](const VoiceCost &cost, std::optional<std::int64_t> until = {}) {
+        const auto answer = matchBridge(first, second, cost, {until, true});
+        REQUIRE(std::holds_alternative<MashupSuggestion>(answer));
+        return std::get<MashupSuggestion>(answer);
+    };
+    // 20 s instead of 24. It still is at the end of the song.
+    const auto shortest = shortOne(kAnyVoice);
+    CHECK(shortest.voice == MashupExcerpt{id(1), a.beats.beats[120], a.beats.beats[120] + 40 * 24000});
+    CHECK(beatsOf(shortest.backing) == 40);
+
+    // At most 24 s when only those have a voice, and more only when nothing shorter has one.
+    const auto atLeast = [&](int beats) -> VoiceCost {
+        return [&beatsOf, beats](const MashupExcerpt &voice) {
+            return beatsOf(voice) >= beats ? std::optional(0.0) : std::nullopt;
+        };
+    };
+    CHECK(beatsOf(shortOne(atLeast(46)).voice) == 48);
+    CHECK(beatsOf(shortOne(atLeast(50)).voice) == 52);
+    // A long one is no better for having more voice.
+    const VoiceCost longer = [&](const MashupExcerpt &voice) { return 60 - beatsOf(voice); };
+    CHECK(beatsOf(shortOne(longer).voice) == 48);
+
+    // Together with the end that the person chose.
+    const auto until = std::llround(61.0 * a.sampleRate);
+    CHECK(shortOne(kAnyVoice, until).voice == MashupExcerpt{id(1), a.beats.beats[80], a.beats.beats[80] + 40 * 24000});
+
+    // At 100 BPM no whole bars last 20 s.
+    const auto slow = test::music("slow", 100, "8B", test::Beat::Steady, 160);
+    const auto slower = test::music("slower", 100, "8B", test::Beat::Steady, 160);
+    const auto pair = std::get<MashupSuggestion>(matchBridge({id(3), &slow}, {id(4), &slower}, kAnyVoice, {{}, true}));
+    CHECK(pair.backing.endSample - pair.backing.startSample == 36 * 28800);
+}
+
 TEST_CASE("Two songs without a bridge get the real reason", "[mashups]")
 {
     using enum MashupObstacle;
