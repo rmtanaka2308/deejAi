@@ -4350,4 +4350,3 @@ std::optional<double> Room::readingProgress() const
     return impl_->readingProgress();
 }
 } // namespace deejai::room
-pace deejai::room

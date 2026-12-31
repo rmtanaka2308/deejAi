@@ -700,8 +700,7 @@ Mashups::End Mashups::finish(const JobStatus &status)
 {
     auto making = leave();
     if (status.state == JobState::Done)
-        return {Notice::Tone::Success,
-                bridgeNotice(making.recipe.voice.name, making.recipe.base.name), making.entry};
+        return {Notice::Tone::Success, bridgeNotice(making.recipe.voice.name, making.recipe.base.name), making.entry};
     if (status.state == JobState::Cancelled)
         return {Notice::Tone::Info, "Mashup cancelado", {}, std::move(making.recipe)};
     const auto error = status.error.value_or(JobError{});
