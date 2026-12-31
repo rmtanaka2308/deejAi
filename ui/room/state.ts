@@ -253,8 +253,11 @@ export type RoomAction =
   | { type: 'setShuffle', on: boolean }
   /** `cancelMashup` closes the choice or stops the work. */
   | { type: 'chooseMashup' | 'cancelMashup' }
-  /** Any two songs on the screen: of the queue, playing or already played. */
-  | { type: 'makeMashup', voiceId: string, baseId: string }
+  /**
+   * Any two songs on the screen: of the queue, playing or already played. The mashup ends at `voiceEndSeconds` of the
+   * file of the voice, or before. Without it, the app chooses. `short` asks for about 20 seconds.
+   */
+  | { type: 'makeMashup', voiceId: string, baseId: string, voiceEndSeconds?: number, short?: boolean }
   | { type: 'acceptSuggestion' | 'dismissSuggestion', suggestionId: string }
   | { type: 'setSuggestions', on: boolean }
   | { type: 'retryNotice' | 'dismissNotice', noticeId: string }

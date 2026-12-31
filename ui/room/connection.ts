@@ -9,8 +9,8 @@ import { editorChanged, pairLeft } from './texts'
 import type { MashupWork, Notice, Playback, RoomAction, RoomState } from './state'
 
 type Sound = Pick<TransportStatus, 'sample' | 'sampleRate'>
-/** The two songs of a mashup, also with the names that they had when the person chose them. */
-type Pair = Record<'voiceId' | 'baseId' | 'voice' | 'base', string>
+/** What the person asked for, with the names that the two songs had then. Trying again asks for the same. */
+type Pair = Omit<Extract<RoomAction, { type: 'makeMashup' }>, 'type'> & Record<'voice' | 'base', string>
 /** A mashup that the person accepted, until the engine takes it. `work` is the download that it waits for. */
 type Start = { stop: AbortController, work?: MashupWork }
 
@@ -278,7 +278,7 @@ export function createRoom(transport: Transport, beforeSeparating?: BeforeSepara
   async function makeMashup(pair: Pair) {
     // A second press asks for the same thing.
     if (starting) return
-    const { voiceId, baseId, voice, base } = pair
+    const { voice, base, ...asked } = pair, { voiceId, baseId } = asked
     const mine: Start = starting = { stop: new AbortController() }
     let problem: NoStemModel | undefined
     try {
@@ -295,7 +295,7 @@ export function createRoom(transport: Transport, beforeSeparating?: BeforeSepara
     } catch { problem = { failed: errorMessage('InternalError') } }
     const left = !!mine.work && [voiceId, baseId].some(id => nameOf(id) === undefined)
     // The download stays on the screen until the engine shows its own work.
-    if (!problem && !left && !mine.stop.signal.aborted) await ask({ type: 'makeMashup', voiceId, baseId })
+    if (!problem && !left && !mine.stop.signal.aborted) await ask({ type: 'makeMashup', ...asked })
     starting = undefined
     if (typeof problem === 'string') tell({ tone: 'info', text: problem, actions: ['dismiss'] })
     else if (problem) {

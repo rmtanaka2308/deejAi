@@ -3,6 +3,7 @@ import { createContext, memo, use, useLayoutEffect, useRef, useState } from 'rea
 import { NativeSelect } from '../components/NativeSelect'
 import { Action } from './Action'
 import { IconButton } from './IconButton'
+import { MashupEnd, voiceKey, type MashupLine } from './MashupEnd'
 import { songColors } from './songColors'
 import type { MashupPair, MashupWork, RoomAction, Song } from './state'
 import { SuggestionKind } from './Suggestion'
@@ -45,6 +46,11 @@ export const MashupChoice = memo(function MashupChoice({
     voiceId: originals[0]?.id ?? '',
     baseId: originals[1]?.id ?? '',
   }
+  const voice = byId.get(voiceId)
+  const [line, setLine] = useState<MashupLine>()
+  const [short, setShort] = useState(false)
+  // The end of one voice says nothing of another.
+  if (line && (!voice || line.key !== voiceKey(voice))) setLine(undefined)
   const nowRaw = currentId ? byId.get(currentId) : undefined
   const nextDuplicate = !!nextId && nextId === currentId
   const nextRaw = nextId && !nextDuplicate ? byId.get(nextId) : undefined
@@ -114,7 +120,9 @@ export const MashupChoice = memo(function MashupChoice({
     <div className="row">
       <IconButton icon={ArrowLeft} name="Voltar à fila" onClick={close} />
       <h2 className="title">Mashup</h2><small>Voz de uma música sobre a base de outra</small>
-      <Action className="primary push" blocked={missing} onClick={() => act({ type: 'makeMashup', voiceId, baseId })}>
+      <Action className="primary push" blocked={missing} onClick={() => act({
+        type: 'makeMashup', voiceId, baseId, ...line && { voiceEndSeconds: line.end }, ...short && { short },
+      })}>
         <Check />Aceitar mashup</Action>
     </div>
     <div className="mix-controls">
@@ -126,6 +134,7 @@ export const MashupChoice = memo(function MashupChoice({
       }} />
       {selector('base', baseId, voiceId, baseId => setAsked({ voiceId, baseId }))}
     </div>
+    {voice && !missing && <MashupEnd voice={voice} line={line} short={short} pickLine={setLine} pickShort={setShort} />}
     {pairs.length ? <h3>Sugestões</h3> : <p className="soft">Nenhum par combina por enquanto. Adicione mais músicas.</p>}
     {pairs.length > 0 && <ul className="strip">{pairs.map(pair => {
       const isChosen = pair.voiceId === voiceId && pair.baseId === baseId
@@ -143,6 +152,7 @@ export const MashupChoice = memo(function MashupChoice({
         {isChosen ? <Check className="accent" role="img" aria-label="Par escolhido" />
           : <IconButton icon={ChevronUp} name={`Escolher ${names.voice} sobre ${names.base}`} tip="Escolher este par" onClick={() => {
             setAsked(pair)
+            setLine(undefined)
             // This button leaves.
             voices.current!.focus()
           }} />}

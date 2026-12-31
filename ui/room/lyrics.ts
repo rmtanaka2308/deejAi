@@ -120,6 +120,23 @@ export function activeLineIndex(lines: LyricLine[], fileSeconds: number): number
   return found
 }
 
+/** A line with the moment its singing is over, in seconds of the file. */
+export type SungLine = LyricLine & { end: number }
+
+/** How long the last line lasts when nobody knows how long the song is. */
+const LAST_LINE_SECONDS = 4
+
+/** Each line lasts until the next one starts. The lyrics may be of a longer version: lines past the end of the file leave. */
+export function sungLines(lines: LyricLine[], seconds?: number): SungLine[] {
+  const fileEnd = seconds != null && seconds > 0 ? seconds : Infinity
+  const heard = lines.filter(({ time }) => time < fileEnd)
+  return heard.map((line, index) => {
+    // Two voices may have lines at the same moment.
+    const next = heard.slice(index + 1).find(({ time }) => time > line.time)
+    return { ...line, end: next?.time ?? (Number.isFinite(fileEnd) ? fileEnd : line.time + LAST_LINE_SECONDS) }
+  })
+}
+
 function cacheKey(title: string, artist: string, seconds?: number): string {
   const dur = seconds != null && Number.isFinite(seconds) && seconds > 0 ? String(Math.round(seconds)) : ''
   return `${title.toLowerCase()}|${artist.toLowerCase()}|${dur}`
