@@ -124,9 +124,9 @@ export function LyricsPanel({ song, fileTime, accentColor, mashup, standalone, o
 
   useEffect(() => {
     if (active >= 0) {
-      activeRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'center' })
+      activeRef.current?.scrollIntoView?.({ behavior: 'auto', block: 'center' })
     }
-  }, [active])
+  }, [active, songId])
 
   function enable() {
     setLyricsEnabled(true)
@@ -152,10 +152,10 @@ export function LyricsPanel({ song, fileTime, accentColor, mashup, standalone, o
       </div>
       <div className="lyrics-actions">
         {enabled && <button type="button" onClick={disable}>Desligar</button>}
-        {!standalone && onPopout && <button type="button" aria-label="Abrir letras em janela separada" title="Abrir em janela separada" onClick={onPopout}>
+        {!standalone && onPopout && <button type="button" className="icon" aria-label="Abrir letras em janela separada" title="Abrir em janela separada" onClick={onPopout}>
           <ExternalLink size={16} aria-hidden="true" />
         </button>}
-        {!standalone && <button type="button" aria-label="Fechar letras" onClick={onClose}>
+        {!standalone && <button type="button" className="icon" aria-label="Fechar letras" onClick={onClose}>
           <X size={16} aria-hidden="true" />
         </button>}
       </div>
@@ -163,7 +163,7 @@ export function LyricsPanel({ song, fileTime, accentColor, mashup, standalone, o
     <div className="lyrics-body">
       {!enabled ? <div className="lyrics-consent">
         <p>Para buscar letras no LRCLIB, enviamos título, artista e duração da música.</p>
-        <button type="button" onClick={enable}>Ativar letras</button>
+        <button type="button" className="primary" onClick={enable}>Ativar letras</button>
       </div>
         : !primary ? <div className="lyrics-empty">Toque uma música para ver a letra.</div>
         : loading ? <div className="lyrics-empty">Buscando letra…</div>
@@ -175,7 +175,7 @@ export function LyricsPanel({ song, fileTime, accentColor, mashup, standalone, o
               key={`${line.part}-${line.time}-${index}`}
               ref={isActive ? activeRef : undefined}
               className={(isActive ? 'lyrics-line active' : 'lyrics-line') + (startsBase ? ' lyrics-next-song' : '')}
-              style={isActive && line.color ? { color: line.color } : undefined}
+              style={isActive && line.color && (!standalone || mashup) ? { color: line.color } : undefined}
               aria-current={isActive ? 'true' : undefined}>
               {line.text}
             </li>

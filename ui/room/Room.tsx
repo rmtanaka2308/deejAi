@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent } from 'react'
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent } from 'react'
 import { Automatic, AutoMode } from './AutoMode'
 import type { Scene } from './bars'
 import { Header } from './Header'
@@ -7,7 +7,8 @@ import { MashupChoice, MashupNow, MashupProgress } from './Mashup'
 import { Notices } from './Notices'
 import { Player } from './Player'
 import { AddSongs, Queue } from './Queue'
-import { getCover } from './covers'
+import type { LiveLyricsState } from './LyricsWindow'
+import { coverSnapshot, getCover, subscribeCovers } from './covers'
 import { allNotices, announcement, changeIsComing, nextSongOf, queueSuggestion, screenKey, songsOf } from './rules'
 import { songColorPairs } from './songColors'
 import type { RoomAction, RoomState } from './state'
@@ -85,7 +86,11 @@ export function Room({ state, act, levels, readSpectrum }: {
     leftSong = voiceSong
     rightSong = baseSong
   }
-  const buildLivePayload = () => ({
+  const covers = useSyncExternalStore(subscribeCovers, coverSnapshot, coverSnapshot)
+  const position = playback?.mix?.elapsed ?? playback?.position
+  const duration = playback?.mix?.total ?? playback?.length ?? playback?.song.seconds
+  const buildLivePayload = (): LiveLyricsState & { type: 'state' } => ({
+    position, duration,
     type: 'state' as const,
     song: lyricSong,
     fileTime: lyricTime,
@@ -126,7 +131,7 @@ export function Room({ state, act, levels, readSpectrum }: {
   }, [])
   useEffect(() => {
     if (popoutConnected) channelRef.current?.postMessage(buildLivePayload())
-  }, [popoutConnected, lyricSong, lyricTime, lyricAccent, mashupLyrics, playback?.state, leftSong?.id, rightSong?.id])
+  }, [popoutConnected, covers, position, duration, lyricSong, lyricTime, lyricAccent, mashupLyrics, playback?.state, leftSong?.id, rightSong?.id])
   useEffect(() => {
     if (!popoutConnected || !levels) return
     const timer = setInterval(() => {

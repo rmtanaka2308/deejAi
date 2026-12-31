@@ -171,8 +171,8 @@ export function Editor({ editor, song, automaticOrder, readSpectrum, act, say }:
   const section = useRef<HTMLElement>(null)
   const typeSelect = useRef<HTMLSelectElement>(null)
 
-  // Focus the first control (Tipo) when the editor opens.
-  useLayoutEffect(() => typeSelect.current?.focus(), [])
+  // Focus the first control (Tipo) when the editor opens without scrolling the header out of view.
+  useLayoutEffect(() => typeSelect.current?.focus({ preventScroll: true }), [])
 
   const [inside, setInside] = useState(true)
   const [onWaits, setOnWaits] = useState(false)
@@ -334,7 +334,7 @@ export function Editor({ editor, song, automaticOrder, readSpectrum, act, say }:
 
     {!isMashup && <div className="chart-legend" aria-hidden="true">
       <span className="legend-volume">Volume</span>
-      {showBass && <span className="legend-bass">EQ · graves</span>}
+      {showBass && <span className="legend-bass">Graves (equalização)</span>}
     </div>}
 
     <div className="editor-settings">

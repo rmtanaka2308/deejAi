@@ -125,8 +125,10 @@ it('shows what the engine sent, with the position in seconds', async () => {
   expect(page.state).toEqual({
     blocked, played, queue, notices, suggestionsOn: true,
     playback: {
-      state: 'playing', song: sent.playback!.song, position: 235, length: 237, change: 234,
-      mix: { to: { id: 's2', name: 'Lume' }, transition: { type: 'crossfade', seconds: 3 }, elapsed: 1, total: 3 },
+      state: 'playing', song: sent.playback!.song, position: 235, fileTime: 236, length: 237, change: 234,
+      // The incoming clip starts 250 ms after the change, two seconds into its source file.
+      mix: { to: { id: 's2', name: 'Lume' }, transition: { type: 'crossfade', seconds: 3 },
+        elapsed: 1, total: 3, fileTime: 2 + 0.75 * 0.963 },
     },
   })
   const screen = show(page.state).text

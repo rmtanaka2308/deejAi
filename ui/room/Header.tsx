@@ -1,4 +1,4 @@
-import { FileMusic, FileText, FolderOpen, Redo2, Save, Settings, Undo2 } from 'lucide-react'
+import { AlignLeft, FileMusic, FolderOpen, Redo2, Save, Settings, Undo2 } from 'lucide-react'
 import { use, useEffect, useRef, useState } from 'react'
 import { SettingsButton } from '../chat/setup'
 import { IconButton } from './IconButton'
@@ -45,7 +45,7 @@ export function Header({ project, blocked, lyricsOpen, onToggleLyrics, act }: Pi
     </div>
     <span className="soft name">{`${project.name ?? 'Projeto novo'}${project.saving ? ' · Salvando…' : ''}`}</span></>}
     <div className="icons push">
-      {onToggleLyrics && <IconButton icon={FileText} name="Letras" aria-pressed={!!lyricsOpen} onClick={onToggleLyrics} />}
+      {onToggleLyrics && <IconButton icon={AlignLeft} name="Letras" aria-pressed={!!lyricsOpen} onClick={onToggleLyrics} />}
       <IconButton icon={Undo2} name="Desfazer" blocked={blocked.undo} onClick={() => act({ type: 'undo' })} />
       <IconButton icon={Redo2} name="Refazer" blocked={blocked.redo} onClick={() => act({ type: 'redo' })} />
       {settings && <IconButton icon={Settings} name="Configurações" data-settings aria-haspopup="dialog" aria-expanded={settings.isOpen} onClick={settings.open} />}

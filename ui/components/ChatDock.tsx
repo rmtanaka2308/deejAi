@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronUp, Info, PanelBottom, PanelRight, SlidersHorizontal, SquarePen, Terminal, TriangleAlert } from 'lucide-react'
+import { ChevronDown, ChevronUp, Info, PanelBottom, PanelRight, SlidersHorizontal, Sparkles, SquarePen, TriangleAlert } from 'lucide-react'
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
 import { flushSync } from 'react-dom'
 import { options as mentionable, type Option } from '../chat/draft'
@@ -112,9 +112,9 @@ function NotOpened({ why }: { why: string }) {
   // Readers tell what changes in a place that is already on the page.
   useEffect(() => say(why), [why])
   return <section data-slot="chat" aria-label="Assistente IA" onDragOver={onDragOver}
-    className="relative shrink-0 border-t border-cli-line bg-cli font-mono text-base text-foreground">
+    className="relative shrink-0 border-t border-cli-line bg-cli font-sans text-base text-foreground">
     <div className="mx-auto flex min-h-dock-bar max-w-[106ch] flex-wrap items-center gap-x-6 px-4 py-1 max-[760px]:px-3">
-      <span className="flex items-center gap-2 text-sm font-semibold text-cli-muted [&_svg]:size-4"><Terminal />Assistente IA</span>
+      <span className="flex items-center gap-2 text-sm font-semibold text-cli-muted [&_svg]:size-4"><Sparkles />Assistente IA</span>
       <ChatLine icon={TriangleAlert} look="text-sm text-warning">{why}</ChatLine>
     </div>
     <p role="status" className="sr-only">{spoken}</p>
@@ -170,13 +170,13 @@ const Chat = memo(function Chat({ chat, options, act, day, open, setOpen, listed
   return <section data-slot="chat" aria-label="Assistente IA" onKeyDown={onKeyDown} onDragOver={onDragOver} {...useKeptFocus(enter)}
     // As a minimum, what has to be in sight can still take more height than the person chose.
     style={!open ? undefined : beside ? { width: size } : { minHeight: size }}
-    className={'relative flex shrink-0 flex-col border-cli-line bg-cli font-mono text-base text-foreground ' + (beside ? 'border-l' : 'border-t')}>
+    className={'relative flex shrink-0 flex-col border-cli-line bg-cli font-sans text-base text-foreground ' + (beside ? 'border-l' : 'border-t')}>
     {open && <ChatEdge place={place} area={area} size={size}
       onSize={size => keep({ ...layout, [beside ? 'width' : 'height']: size })} />}
     <div className={'@container shrink-0 ' + (open ? 'border-b border-cli-line' : '')}>
-      <div className="mx-auto flex min-h-dock-bar max-w-[96ch] flex-wrap items-center gap-x-2 px-4 max-[760px]:px-3">
+      <div className="mx-auto flex min-h-dock-bar max-w-[72ch] flex-wrap items-center gap-x-2 px-4 max-[760px]:px-3">
         <Button ref={opener} variant="cliGhost" aria-expanded={open} aria-controls={id} onClick={() => show(!open)}>
-          <Terminal className="text-cli-accent" />Assistente IA
+          <Sparkles className="text-cli-accent" />Assistente IA
           {open ? <ChevronDown className="text-cli-muted" /> : <ChevronUp className="text-cli-muted" />}</Button>
         {waiting ? <strong className={'flex min-w-0 items-center gap-2 text-sm font-semibold wrap-anywhere ' + waitingTone}>
           <span aria-hidden="true">●</span>{waiting}{timeLeft !== undefined && ' ·'}
@@ -196,7 +196,7 @@ const Chat = memo(function Chat({ chat, options, act, day, open, setOpen, listed
     </div>
     <div ref={panel} id={id} hidden={!open} className={open ? '@container flex flex-auto flex-col' : undefined}>
       {settings && <ChatSettings chat={chat} act={act} />}
-      <div className="mx-auto flex w-full max-w-[96ch] flex-auto flex-col">
+      <div className="mx-auto flex w-full max-w-[72ch] flex-auto flex-col">
         <div {...talk} role="group" aria-label="Conversa" tabIndex={turns.length ? 0 : undefined}
           className={'flex flex-col gap-2 overflow-y-auto px-4 py-2 max-[760px]:px-3 ' + (started && !beside ? 'max-h-[60dvh] flex-auto' : 'min-h-0 flex-1 basis-0')}>
           {turns.map(turn => <ChatTurn key={turn.id} agent={agent} turn={turn} last={turn === last} day={day} act={act} onChoose={onChoose} onEnter={connect} />)}

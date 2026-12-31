@@ -22,13 +22,13 @@
   --color-destructive: var(--danger);
   --color-warning: var(--warning);
   --color-success: var(--success);
-  /* Terminal CLI palette for the AI chat dock, derived from the design tokens so contrast and token rules stay intact. */
-  --color-cli: color-mix(in srgb, color-mix(in srgb, var(--surface-base) 92%, var(--track-peach)) 72%, black);
-  --color-cli-surface: color-mix(in srgb, color-mix(in srgb, var(--surface-panel) 90%, var(--track-peach)) 76%, black);
-  --color-cli-accent: color-mix(in srgb, color-mix(in srgb, var(--track-peach) 68%, var(--danger)) 88%, black);
-  --color-cli-border: color-mix(in srgb, var(--track-peach) 36%, var(--border-divider));
-  --color-cli-line: color-mix(in srgb, var(--text-secondary) 24%, var(--surface-base));
-  --color-cli-muted: color-mix(in srgb, var(--text-secondary) 78%, var(--surface-base));
+  /* Native Sala palette for the AI chat dock, derived from the design tokens so contrast and token rules stay intact. */
+  --color-cli: color-mix(in srgb, var(--surface-panel) 84%, var(--surface-base));
+  --color-cli-surface: var(--surface-raised);
+  --color-cli-accent: var(--action);
+  --color-cli-border: var(--border-control);
+  --color-cli-line: var(--border-divider);
+  --color-cli-muted: var(--text-secondary);
   /* One color for each AI, as in the list of models. */
   --color-agent-claude: var(--track-peach);
   --color-agent-codex: var(--track-mint);
