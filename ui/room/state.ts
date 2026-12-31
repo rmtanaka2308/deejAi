@@ -243,6 +243,8 @@ export type RoomAction =
   /** A song of `played` goes back to the queue. Without `afterId`, the app chooses the place. */
   | { type: 'requeueSong', songId: string, afterId?: string }
   | { type: 'removeSong', songId: string }
+  /** Updates display title and artist of a song inside deejAi. Empty title falls back to the file name. */
+  | { type: 'editSongInfo', songId: string, title: string, artist: string }
   | { type: 'editTransition', songId: string }
   | { type: 'cancelTransition' }
   /** Type and duration together, as one edit. */

@@ -1,5 +1,5 @@
-import { Layers, Pause, Play, Shuffle, SkipBack, SkipForward } from 'lucide-react'
-import { use, useEffect, useId, useLayoutEffect, useRef, useSyncExternalStore } from 'react'
+import { Layers, Pause, Pencil, Play, Shuffle, SkipBack, SkipForward } from 'lucide-react'
+import { use, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type RefObject } from 'react'
 import { Action } from './Action'
 import { createBars, type Scene } from './bars'
 import { BridgeLink, type BridgeEntry } from './BridgeLink'
@@ -11,6 +11,7 @@ import { nextSongOf, seekWaits, visibleQueue } from './rules'
 import { clock, longTransition, mashupOf, mashupStep, seconds, shortTransition } from './texts'
 import type { MashupWork, Playback, RoomAction, RoomState } from './state'
 import { songColorPairs } from './songColors'
+import { SongEdit } from './SongEdit'
 import { Volume } from './Volume'
 import { useSeek } from './useSeek'
 import type { SongPress } from './useSongChange'
@@ -32,7 +33,14 @@ function Preparing({ playback, queue }: Pick<RoomState, 'playback' | 'queue'>) {
 }
 
 /** What is playing. The screen shows little, and what it only hints at is written for who hears it. */
-function Now({ playback, color, coverUrl }: { playback: Playback, color: (song: { id: string }) => string, coverUrl?: string }) {
+function Now({ playback, color, coverUrl, editing, editButtonRef, onEdit }: {
+  playback: Playback
+  color: (song: { id: string }) => string
+  coverUrl?: string
+  editing: boolean
+  editButtonRef: RefObject<HTMLButtonElement | null>
+  onEdit: () => void
+}) {
   const { song, mix, bridge } = playback
   if (bridge && !mix) {
     const stateWord = { playing: 'tocando', paused: 'em pausa', stopped: 'pronto' }[playback.state]
@@ -43,11 +51,25 @@ function Now({ playback, color, coverUrl }: { playback: Playback, color: (song: 
       <span className="soft name">Voz de {bridge.voice} sobre a base de {bridge.base}</span>
     </>
   }
+  const canEdit = !bridge
+  const editBlocked = !song.id.trim() ? 'Não é possível editar esta música agora.' : undefined
   const artists = [song.artist, mix?.to.artist].filter(Boolean).join(' → ')
   const speed = !mix && song.bpm ? Math.round(song.bpm) + ' BPM' : ''
   const title = <>
-    <h2 className="display name">{mix ? <><span style={{ color: color(song) }}>{song.name}</span> <small>→</small>{' '}
-      <span style={{ color: color(mix.to) }}>{mix.to.name}</span></> : song.name}</h2>
+    <div className="now-title-row">
+      <h2 className="display name">{mix ? <><span style={{ color: color(song) }}>{song.name}</span> <small>→</small>{' '}
+        <span style={{ color: color(mix.to) }}>{mix.to.name}</span></> : song.name}</h2>
+      {canEdit && <IconButton
+        ref={editButtonRef}
+        icon={Pencil}
+        name="Editar nome e autor"
+        className="icon song-edit-trigger"
+        blocked={editBlocked}
+        aria-haspopup="dialog"
+        aria-expanded={editing}
+        onClick={onEdit}
+      />}
+    </div>
     <span className="soft name">{[artists, speed].filter(Boolean).join(' · ')}</span>
   </>
   return <>
@@ -134,11 +156,29 @@ export function Player({ playback, queue, blocked, output, shuffle, editorSongId
   const [verb, action] = playback?.state === 'playing' ? ['Pausar', 'pause'] as const : ['Tocar', 'play'] as const
   const cannotPlay = action === 'play' ? blocked.play : undefined
   const sound = ({ id }: { id: string }) => ({ id, ...colors({ id }) })
+  const editableSong = started && !started.bridge ? started.song : undefined
+  const editableSongId = editableSong?.id.trim() ? editableSong.id : undefined
+  const [editingSongId, setEditingSongId] = useState<string>()
+  const editing = !!editableSongId && editingSongId === editableSongId
+  const editButtonRef = useRef<HTMLButtonElement>(null)
+  const wasEditing = useRef(false)
+  const openEdit = useCallback(() => {
+    if (editableSongId) setEditingSongId(editableSongId)
+  }, [editableSongId])
+  const closeEdit = useCallback(() => setEditingSongId(undefined), [])
+  useEffect(() => {
+    if (editingSongId && editingSongId !== editableSongId) setEditingSongId(undefined)
+  }, [editingSongId, editableSongId])
+  useLayoutEffect(() => {
+    if (wasEditing.current && !editing && editButtonRef.current?.isConnected) editButtonRef.current.focus()
+    wasEditing.current = editing
+  }, [editing])
   return <section className="panel player" aria-label="Reprodução">
     {started && levels && <Bars levels={levels} playing={started.state === 'playing'}
       song={sound(started.song)} next={mix && sound(mix.to)} part={end ? Math.min(1, point / end) : 0} />}
     <div className="now">
-      {started ? <Now playback={started} color={color} coverUrl={coverUrl} /> : <Preparing playback={playback} queue={queue} />}
+      {started ? <Now playback={started} color={color} coverUrl={coverUrl} editing={editing} editButtonRef={editButtonRef} onEdit={openEdit} /> : <Preparing playback={playback} queue={queue} />}
+      {editing && editableSong && <SongEdit key={editableSong.id} song={editableSong} act={act} onClose={closeEdit} />}
       {cannotPlay && <small className="below" id={whyPlay}>{cannotPlay}</small>}
     </div>
     {/* The big one stays in the middle, also when it is alone. */}

@@ -1122,3 +1122,25 @@ it('recovers after a reload, a hidden page, a broken event and an engine without
   expect(engine.asked).toEqual([])
   expect(engine.listeners.size).toBe(0)
 })
+
+it('sends editSongInfo to the engine with songId, title and artist', async () => {
+  const engine = openEngine(playing(1))
+  const page = openPage(engine)
+  await pass()
+
+  engine.asked.length = 0
+  page.act({ type: 'editSongInfo', songId: 's', title: 'Maré (Ao Vivo)', artist: 'Nina Sul' })
+  await pass()
+  expect(engine.asked).toEqual([
+    { op: 'room', action: { kind: 'editSongInfo', songId: 's', title: 'Maré (Ao Vivo)', artist: 'Nina Sul' } },
+  ])
+
+  engine.asked.length = 0
+  page.act({ type: 'editSongInfo', songId: 's', title: '', artist: '' })
+  await pass()
+  expect(engine.asked).toEqual([
+    { op: 'room', action: { kind: 'editSongInfo', songId: 's', title: '', artist: '' } },
+  ])
+
+  page.close()
+})

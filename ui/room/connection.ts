@@ -80,9 +80,9 @@ function toRequest(action: RoomAction, editorId?: string): Request | undefined {
     case 'moveSong': case 'requeueSong': case 'removeSong': case 'retryNotice': case 'dismissNotice':
     case 'acceptSuggestion': case 'dismissSuggestion': case 'setSuggestions':
     case 'editTransition': case 'cancelTransition': case 'setOrderWaits': case 'setShuffle':
-    case 'chooseMashup': case 'makeMashup': case 'cancelMashup': {
+    case 'chooseMashup': case 'makeMashup': case 'cancelMashup': case 'editSongInfo': {
       const { type, ...rest } = action
-      return { op: 'room', action: { kind: type, ...rest } as RoomOperation }
+      return { op: 'room', action: { kind: type, ...rest } as unknown as RoomOperation }
     }
   }
 }

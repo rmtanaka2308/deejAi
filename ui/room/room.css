@@ -787,3 +787,88 @@
   .lw-cover-box, .lw-next .lw-cover-box { width: var(--height-control); }
   .lw-cover-name, .lw-next .lw-cover-name { font-size: var(--size-body); }
 }
+
+/* Edit current song title and artist dialog (SongEdit.tsx). */
+.room .now-title-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+  min-width: 0;
+}
+.room .song-edit-trigger {
+  flex: none;
+  color: var(--text-over-bars);
+}
+.room .song-edit-trigger:not([aria-disabled]):hover {
+  color: var(--text-primary);
+  background: var(--surface-raised);
+  border-color: transparent;
+}
+.room .song-edit-trigger svg {
+  width: var(--size-title);
+}
+.room .player:has(.song-edit-backdrop) {
+  z-index: 4;
+}
+.room .song-edit-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 4;
+  display: grid;
+  place-items: center;
+  padding: var(--space-lg);
+  background: color-mix(in oklab, var(--surface-base) 72%, transparent);
+  animation: appear var(--motion-fast);
+}
+.room .song-edit {
+  width: min(44ch, 100%);
+  max-height: calc(100dvh - 2 * var(--space-lg));
+  overflow: auto;
+  display: grid;
+  gap: var(--space-md);
+  padding: var(--space-lg);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-medium);
+  background: var(--surface-panel);
+  box-shadow: 0 var(--space-sm) var(--space-xl) var(--surface-base);
+}
+.room .song-edit :is(.soft, small) {
+  color: var(--text-secondary);
+}
+.room .song-edit-field {
+  display: grid;
+  gap: var(--space-xs);
+}
+.room .song-edit-field label {
+  font-weight: var(--weight-strong);
+  color: var(--text-primary);
+}
+.room .song-edit-field input {
+  width: 100%;
+  min-width: 0;
+  min-height: var(--height-control);
+  padding: var(--space-xs) var(--space-sm);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-small);
+  background: var(--surface-base);
+  color: var(--text-primary);
+  font: inherit;
+}
+.room .song-edit-field input:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+  border-color: var(--action);
+}
+.room .song-edit-note {
+  margin: 0;
+}
+.room .song-edit-actions {
+  justify-content: flex-end;
+  padding-top: var(--space-xs);
+}
+.room .song-edit-actions button:disabled {
+  background: var(--surface-base);
+  color: var(--text-secondary);
+  border-color: var(--border-divider);
+  cursor: not-allowed;
+}
