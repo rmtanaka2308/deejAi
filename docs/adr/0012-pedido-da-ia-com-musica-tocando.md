@@ -41,6 +41,8 @@ Pela letra do ADR 0005, parte disso vira conflito sem a pessoa ter mexido em nad
 
    > **Nota de 28/12/2026 (#507):** o mashup é o primeiro trabalho longo que a IA começa, e segue a decisão 8. A ferramenta confere tudo na chamada e responde na hora, mas o preparo só começa depois que o pedido entra, para a pessoa ainda poder recusar ou parar. Nesse ponto o pedido terminou: parar o pedido já não interrompe o preparo, que segue como o do botão até ficar pronto ou alguém o cancelar. Cancelar pela IA também espera o pedido entrar e só vale para o mashup que ela viu. A música nova entra depois, em um passo próprio do desfazer.
 
+   > **Nota de 31/12/2026:** se a base do mashup está em outro lugar da fila, ela vai para logo depois da voz quando o pedido entra, no mesmo passo do desfazer ([ADR 0016](0016-musica-com-partes-separadas.md#mudança-de-31122026-todo-mashup-novo-liga-as-duas-músicas)). A IA avisa a pessoa antes, e a mudança aparece na proposta.
+
 10. **Desfazer pelo chat** só vale enquanto o pedido for o último passo da pessoa. Passos automáticos do app não contam. Se o desfazer fosse pular o passo do pedido e alcançar uma edição anterior da pessoa, o chat recusa e explica.
 11. **Trocar de projeto** descarta o pedido e encerra a sessão do agente. Cada projeto tem o próprio servidor MCP, com endereço e token novos, para que uma chamada atrasada nunca alcance o projeto seguinte.
 

@@ -1,14 +1,14 @@
 # 0016. Como uma música da Sala toca com as partes separadas
 
 - Estado: Aceita
-- Data: 2026-12-27, com uma mudança aprovada em 2026-12-28: [o mashup como ponte](#mudança-de-28122026-o-mashup-como-ponte-536)
+- Data: 2026-12-27, com duas mudanças: [o mashup como ponte](#mudança-de-28122026-o-mashup-como-ponte-536), aprovada em 2026-12-28, e [todo mashup novo liga as duas músicas](#mudança-de-31122026-todo-mashup-novo-liga-as-duas-músicas), decidida em 2026-12-31
 
 Substitui o item 5 da decisão do [ADR 0015](0015-stems-com-demucs.md) (quatro faixas por música). O resto dele continua valendo.
 
 ## Resumo
 
 - Cada música continua sendo **uma peça só** na fila. O app não a divide em quatro.
-- **Mashup:** o app junta a voz de uma música com a base de outra em um arquivo pronto e o põe no fim da fila. Dali em diante, ele é uma música como as outras: move, remove, desfaz, salva e reabre.
+- **Mashup:** o app junta a voz de uma música com a base de outra em um arquivo pronto e o põe entre as duas na fila ([mudança de 31/12/2026](#mudança-de-31122026-todo-mashup-novo-liga-as-duas-músicas)). Dali em diante, ele é uma música como as outras: move, remove, desfaz, salva e reabre.
 - **Troca por stems:** o app prepara antes uma cópia da música em que as partes entram e saem na hora certa. Fora da troca, o som é o da gravação original.
 - Se as partes não ficarem prontas a tempo, toca a troca de graves de hoje. Nunca há silêncio por causa disso.
 - O mashup não depende da troca por stems, então pode sair primeiro. É o caminho mais curto até 31/12/2026.
@@ -65,7 +65,7 @@ A alternativa A caiu pelo tamanho da mudança e pelo risco em desfazer e reabrir
 O app grava um WAV de 24 s e o entrega ao caminho que já importa qualquer arquivo.
 
 - **Como é feito:** voz com volume igualado, na velocidade e no tom da base, mais a base. A base é o original menos a voz. Os dois trechos começam no primeiro tempo de um compasso e vêm de `mix::suggestMashups` (#447).
-- **Na fila:** entra no fim, com o lugar fixo para a ordem automática não o mover. A entrada e o lugar são um passo só de desfazer. Os comandos já existem, mas a Sala ganha uma entrada própria para isso: a de hoje não fixa o lugar e, com o aleatório ligado, sorteia um.
+- **Na fila:** entra no fim, com o lugar fixo para a ordem automática não o mover. A entrada e o lugar são um passo só de desfazer. Os comandos já existem, mas a Sala ganha uma entrada própria para isso: a de hoje não fixa o lugar e, com o aleatório ligado, sorteia um. Desde 31/12/2026, nenhum mashup novo vai para o fim ([mudança](#mudança-de-31122026-todo-mashup-novo-liga-as-duas-músicas)).
 - **Nome:** “Voz de X com a base de Y”, gravado também no título do WAV. O nome da entrada troca `/` e `\`, que o projeto recusa.
 - **Mover, remover, desfazer, salvar e reabrir:** iguais aos de uma música. O arquivo fica em `media/` e não depende de `stems/`.
 - **Trocas com as vizinhas:** a análise comum calcula as batidas. Se ela não confiar em 24 s de música, entra a troca de 3 s. Uma troca usa no máximo metade da música, então a de 16 s não cabe.
@@ -160,7 +160,7 @@ A e B estão na tabela da decisão. A só ganharia se a pessoa precisasse mexer 
 
 ## Mudança de 28/12/2026: o mashup como ponte (#536)
 
-Aprovada pelo dono do projeto em 28/12/2026. Vale no lugar do que está acima quando as duas músicas do mashup são vizinhas na fila. Nos outros mashups, nada muda.
+Aprovada pelo dono do projeto em 28/12/2026. Vale no lugar do que está acima quando as duas músicas do mashup são vizinhas na fila. Nos outros mashups, nada muda. Desde 31/12/2026, [todo mashup novo é assim](#mudança-de-31122026-todo-mashup-novo-liga-as-duas-músicas).
 
 Depois de ouvir a primeira versão, ele pediu que o mashup ligue as duas músicas, A e B: a voz de A continua de onde estava, agora sobre a base de B, e no fim B segue de onde a base parou. O mashup continua sendo um arquivo pronto e uma entrada comum da fila. O que muda é o que está em volta:
 
@@ -191,7 +191,7 @@ A mudança de 1 ou 2 semitons na voz continua aceita, com preferência para os p
 - Tempo das separações, uma vez, no Windows, com o separador em Release: 23 s para 48,5 s de voz e 14 s para 24 s de base, **37 s ao todo**. Um mashup comum, com 24,5 s de voz, levaria 30 s.
 - Em 13 músicas de verdade, medidas fora do repositório, alguém canta nos últimos 48 s de todas, e em 11 delas sem pausa longa. Com 36 s, três ficariam com um trecho pior ou sem nenhum.
 
-**A continua tocando durante o preparo.** Quando ela passa do trecho escolhido, o app procura outro mais adiante. Se não há, para ali mesmo e avisa. Com o arquivo já sendo montado, a conferência fica para a hora de ele entrar na fila. Essa montagem não espera a análise de outras músicas, que levaria mais do que o tempo que falta. Um pedido feito com A já terminada não tem o que ligar, então o mashup vai para o fim da fila.
+**A continua tocando durante o preparo.** Quando ela passa do trecho escolhido, o app procura outro mais adiante. Se não há, para ali mesmo e avisa. Com o arquivo já sendo montado, a conferência fica para a hora de ele entrar na fila. Essa montagem não espera a análise de outras músicas, que levaria mais do que o tempo que falta. Um pedido feito com A já terminada não tem o que ligar, então é recusado (até 31/12/2026, o mashup ia para o fim da fila).
 
 **Se A e B deixarem de ser vizinhas durante o preparo,** o mashup fica fora da fila, e o app avisa. A fila não muda, e o que já foi separado serve para outro pedido. O dono do projeto decidiu isso em 29/12/2026 (#595), no lugar da regra anterior, em que ele ia para o fim da fila: ali parecia uma música avulsa e levou a pessoa a ouvir a mesma passagem duas vezes. A ordem automática e o aleatório mantêm A e B juntas nesse tempo, então só um pedido as separa.
 
@@ -203,6 +203,36 @@ A mudança de 1 ou 2 semitons na voz continua aceita, com preferência para os p
 - com velocidades diferentes, a voz pode baixar até 7% na passagem de A para o mashup, porque o som esticado não é igual ao original;
 - a pequena mudança de andamento quando A já tocava perto do limite de 6%;
 - se a voz perto do fim de A e a base perto do começo de B são bons lugares, e se uma voz com pausas longas ainda agrada.
+
+## Mudança de 31/12/2026: todo mashup novo liga as duas músicas
+
+Decisão do dono do projeto em 31/12/2026: o mashup que alguém escolhe, na tela ou pelo chat, é **sempre** a passagem da voz para a base. Nenhum mashup novo vai para o fim da fila. O modo automático não muda, porque já escolhia só vizinhas.
+
+| Caso | O que acontece |
+| --- | --- |
+| A base vem logo depois da voz | Como antes: voz, mashup, base |
+| A base está em outro lugar da fila | Ela vai para logo depois da voz, na hora do pedido, e o mashup entra entre as duas |
+| A base já está ligada à música seguinte por outro mashup | As músicas ligadas vão junto com ela |
+| A voz já continua em outro mashup, ou a base já vem de outro | O pedido é recusado e diz para tirar aquele mashup primeiro |
+| A voz já passou do ponto, ou a base já tocou ou está para começar | O pedido é recusado, com o motivo. A pessoa pode colocar a música de novo na fila |
+| Mashup avulso salvo em um projeto antigo | Continua tocando onde está, como uma música comum |
+
+**Como funciona**
+
+- **Dois passos do desfazer:** “Juntar as músicas do mashup”, com a ordem nova, e depois “Adicionar mashup”. São separados porque o preparo pode levar minutos: a pessoa vê a ordem nova na hora e pode editar outras coisas nesse tempo. Assim, o primeiro desfazer tira o mashup e o segundo devolve a base ao lugar. Entre vizinhas só existe o segundo passo. Quando a IA também muda a fila no mesmo pedido, a ordem entra no passo do pedido.
+- **Durante o preparo**, a ordem automática e o aleatório mantêm as duas juntas. Se o preparo falhar ou for cancelado, a ordem nova fica, e dá para desfazê-la. Se a pessoa desfizer a ordem antes do fim, vale a regra de 29/12/2026: o mashup fica fora da fila, com aviso.
+- **O encaixe é medido na ordem nova**, com as duas já vizinhas e com os outros mashups em volta delas. O que não cabe é recusado antes de mexer na fila e de separar qualquer música.
+- **Antes do primeiro Tocar**, até a primeira música da fila pode mudar de lugar, porque ninguém a ouviu.
+- **O fim da fila não espera mais por um mashup** (#529, no [ADR 0010](0010-fila-da-sala.md)). Ele toca antes de uma música que ainda vem, então nunca é o que falta depois da última.
+
+**Até onde vai a voz.** O pedido ganha dois campos opcionais. Sem eles, nada muda.
+
+- `voiceEndSeconds` é o ponto do arquivo da voz em que o mashup termina, ou antes. Vem da linha da letra sincronizada que a pessoa escolheu. O app para no último compasso que cabe até ali e prefere acabar junto com o canto. O trecho pode ser baixo, porque foi a pessoa que escolheu. Da voz, o app só separa os 30 s antes desse ponto e, se ninguém canta neles, procura mais para trás.
+- `short` pede o mashup mais curto que ainda serve, perto do mínimo de 20 s, em vez de até 30 s.
+
+Um ponto fora da música, ou que não deixa 20 s de mashup, é recusado com o motivo. Como a voz ainda toca 8 s sozinha antes, o ponto mais cedo fica perto dos 28 s da música. No modo automático, a IA não pode usar esses campos, porque cada mashup começa depois, quando chega a vez dele.
+
+**Só ouvindo:** se o fim cai bem no verso escolhido e se um mashup de 20 s ainda soa como uma passagem.
 
 ## Primeira versão para ouvir
 
@@ -221,7 +251,7 @@ Tamanhos estimados, com testes.
 | 1 | F3B-06a | `media/`: monta o WAV do mashup a partir de dois trechos | F3B-01, F3B-03 | ~600 |
 | 2 | F3B-06b | Liga `ProjectStems` ao app e põe o trabalho `separate_stems` no contrato, com progresso e cancelar | F3B-03 | ~400 |
 | 3 | F3B-06c | Aviso de uso pessoal, download do modelo e o separador de verdade no app | 2, F3B-04 | ~500 |
-| 4 | F3B-06d | Ação “Mashup” provisória na Sala: escolher voz e base, progresso, cancelar e entrar no fim da fila. **O dono do projeto ouve quando os PRs 1 a 4 estiverem juntos** | 1, 2, #447 | ~700 |
+| 4 | F3B-06d | Ação “Mashup” provisória na Sala: escolher voz e base, progresso, cancelar e entrar no fim da fila (desde 31/12/2026, entre as duas músicas). **O dono do projeto ouve quando os PRs 1 a 4 estiverem juntos** | 1, 2, #447 | ~700 |
 | 5 | F3B-06e | A receita na mídia | 4 | ~500 |
 | 6 | F3B-05a | `stemLevels`: modelo, comando, contrato e salvamento | F3B-02 | ~700 |
 | 7 | F3B-05b | `media/`: prepara e guarda o arquivo com as partes, com o comum primeiro | 6, F3B-03 | ~800 |

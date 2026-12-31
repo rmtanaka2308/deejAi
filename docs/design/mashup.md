@@ -3,7 +3,7 @@
 ## Decisões do dono do projeto em 27/12/2026 · RF-40
 
 1. **B · Ondas.** A voz e a base ficam alinhadas no mesmo relógio, com os seletores junto às ondas e as sugestões abaixo. A seta à esquerda devolve a fila.
-2. **Fim da fila com desfazer.** “Aceitar mashup” adiciona o trecho ouvido ao fim da fila e preserva os originais. O aviso “Mashup adicionado ao fim da fila.” oferece “Desfazer”. Um passo reverte a edição inteira, inclusive pelo chat. Desde 28/12/2026, se as duas músicas são vizinhas na fila, ele entra entre elas ([ADR 0016](../adr/0016-musica-com-partes-separadas.md)).
+2. **Fim da fila com desfazer.** “Aceitar mashup” adiciona o trecho ouvido ao fim da fila e preserva os originais. O aviso “Mashup adicionado ao fim da fila.” oferece “Desfazer”. Um passo reverte a edição inteira, inclusive pelo chat. Desde 31/12/2026, ele entra sempre entre as duas músicas, e a base vai para depois da voz se não estiver ali ([ADR 0016](../adr/0016-musica-com-partes-separadas.md#mudança-de-31122026-todo-mashup-novo-liga-as-duas-músicas)). O protótipo ainda mostra o fim da fila.
 3. **Só o motivo curto.** A sugestão explica a combinação em linguagem simples, como “A base deixa espaço para a voz.” A nota pode ordenar os pares internamente. A tela omite a porcentagem de afinidade e qualquer marcador de nota ausente. Download e separação mantêm o progresso em porcentagem.
 
 A proposta A · Lista foi descartada porque editar o par dentro da linha deixava menos espaço para relacionar cada música à sua onda, sobretudo em janela estreita.

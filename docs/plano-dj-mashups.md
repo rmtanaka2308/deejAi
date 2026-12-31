@@ -9,7 +9,7 @@ Os critérios abaixo orientam a implementação. As ampliações propostas depen
 
 1. Registrar no teste os UUIDs das duas entradas e do trabalho. Verificar pedido, separação, renderização, inserção e reprodução. Repetir com clique duplo, novo pedido pelo chat e mudança de ordem durante o preparo.
 2. Ao aceitar o pedido, mostrar **Preparando** junto à passagem em **A seguir** ou na fila. Exibir progresso real e permitir cancelar. Ao concluir, mostrar **Pronto** e permitir remover. Durante a reprodução, indicar **Tocando**. Em caso de erro, limpar o progresso e explicar o ocorrido. Usar texto acessível além do ícone.
-3. Distinguir desde o pedido uma ponte entre vizinhas de uma faixa avulsa. Revalidar o par e o tempo disponível ao concluir. Se o encaixe se perder, avisar e preservar a fila, sem transformar a ponte em faixa no fim. Manter o uso intencional de mashups avulsos.
+3. Tratar todo mashup novo como ponte entre a voz e a base (decisão do dono do projeto em 31/12/2026, no [ADR 0016](adr/0016-musica-com-partes-separadas.md#mudança-de-31122026-todo-mashup-novo-liga-as-duas-músicas)). Se as duas não são vizinhas, levar a base para logo depois da voz, com desfazer. Revalidar o par e o tempo disponível ao concluir. Se o encaixe se perder, avisar e preservar a fila, sem transformar a ponte em faixa no fim. Os mashups avulsos já salvos continuam tocando como estão.
 4. Proteger contra repetição acidental do mesmo par no pedido e ao mover para a próxima posição. Preservar escolhas intencionais envolvendo outras duplas e ocorrências distintas das mesmas músicas.
 
 **Aceite.** No caso relatado, ouvir X, uma única passagem e Y. Conferir que não sobra cartão no fim. Se a ponte chegar tarde, a troca normal continua. Testar também cancelar, remover, desfazer, refazer, salvar e reabrir. Uma troca de ordem durante o preparo nunca deve associar o indicador a outra música.
@@ -29,6 +29,12 @@ Os critérios abaixo orientam a implementação. As ampliações propostas depen
 **RF-40.** Tanto em Voz quanto em Base, oferecer **Tocando agora** e **Próxima**, com o nome da música e indicação da escolha. Retirar essas músicas das listas suspensas. Manter a inversão e a seleção manual. Desabilitar fontes ausentes, já usadas no outro campo ou que sejam mashups.
 
 **Aceite.** Escolher X e Y em dois cliques ou pelo teclado. Cobrir fila vazia, somente duas músicas, mudança de faixa com o painel aberto e uma ponte já pronta antes de Y. Atualizar atalhos sem substituir escolhas manuais silenciosamente.
+
+## P1 · Terminar no verso escolhido
+
+**RF-40.** Na letra sincronizada, a pessoa escolhe a linha em que a voz termina, e pode pedir um mashup curto. O pedido leva `voiceEndSeconds` e `short` ([contrato](../contract/README.md#mashup)). O fim cai naquele ponto ou no compasso anterior, e o mashup dura pelo menos 20 s. Sem escolha, o app decide como antes.
+
+**Aceite.** Ouvir a voz parar no verso escolhido e a base seguir sozinha dali. Um ponto que não deixa 20 s é recusado com o motivo, sem mexer na fila. Tentar de novo mantém a escolha.
 
 ## P1 · Descobrir primeiro e preparar em lotes
 
