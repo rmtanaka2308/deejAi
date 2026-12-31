@@ -3,6 +3,8 @@ export type Levels = Float32Array
 type Sound = { id: string, color: string, color2?: string }
 export type Scene = {
   playing: boolean, song: Sound
+  /** In the lyrics window the spectrum doubles as an elapsed-time indicator. */
+  progress?: number
   /** The song that comes in, during a change, and how much of the change has passed, from 0 to 1. */
   next?: Sound, part: number
   /** Gives nothing while the levels are on their way. */
@@ -117,7 +119,9 @@ export function createBars(canvas: HTMLCanvasElement) {
   }
 
   function draw(dt: number) {
-    const { width, height } = clear(), count = Math.max(12, Math.round(width / wide)), step = width / count
+    const progress = scene!.progress
+    const { width, height } = clear(), count = Math.max(12, Math.round(width / (progress === undefined ? wide : 5)))
+    const step = width / count
     const tallest = height - 3 * thin, leaving = voices.find(voice => voice.leaving)
     let moving = false
     voices = voices.filter(voice => {
@@ -128,6 +132,20 @@ export function createBars(canvas: HTMLCanvasElement) {
       const levels = scene!.playing && share && !still ? scene!.levels(id) : undefined
       const moves = follow(voice, count, dt, levels), stays = moves || share > 0 || (voice.leaving && voice.lift < 1)
       moving ||= moves
+      if (progress !== undefined) {
+        if (!stays || !voice.space) return stays
+        const bars = size.map((level, i) => {
+          const h = Math.max(4, level * tallest * voice.space)
+          return [i * step + 1, (height - h) / 2, Math.max(1, step - 2), h]
+        })
+        const played = Math.round(clamp(progress) * count)
+        const tone = pen.createLinearGradient(0, 0, width, 0)
+        tone.addColorStop(0, color)
+        tone.addColorStop(1, color2 ?? color)
+        fill(bars.slice(0, played), tone)
+        fill(bars.slice(played), css.color)
+        return stays
+      }
       // The song that comes in takes the floor as the other one leaves it.
       const free = leaving && voice !== leaving ? gently(leaving.lift) : 1, room = tallest * roomy(voice.space) * free
       // The strength only depends on the place, so a bar never changes at once.
@@ -215,7 +233,7 @@ export function createBars(canvas: HTMLCanvasElement) {
       })
       if (!still) voices.push(...old.map(voice => ({ ...voice, share: 0 })))
       scene = now
-      measure()
+      if (now.progress === undefined) measure()
       if (still) {
         rest()
         draw(0)

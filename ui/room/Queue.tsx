@@ -91,7 +91,7 @@ const Row = memo(function Row({ space, hint, handlers, ...cells }: Cells & {
   const help = useId()
   const { song: { id, name, blocked }, inMashup, moving } = cells
   const look = (blocked ? '' : ' loose') + (inMashup ? ' in-mashup' : '') + (space ? ' space' : moving ? ' moving' : '')
-  return <li className={'row line' + look} data-song={id} aria-label={name} aria-describedby={blocked || moving ? help : hint}
+  return <li className={'row line queue-song' + look} data-song={id} aria-label={name} aria-describedby={blocked || moving ? help : hint}
     {...handlers(cells.song)}><Cells {...cells} help={help} /></li>
 })
 
@@ -137,7 +137,7 @@ export const Queue = memo(function Queue({
         counting && ready < visible.length && `${ready} de ${visible.length} prontas`].filter(Boolean).join(' · ')}</span>
       <AutoMode shuffle={shuffle} />
       <div className="row push">
-        {suggestionsOn !== undefined && <button type="button"
+        {suggestionsOn !== undefined && <button type="button" className="quiet-toggle"
           onClick={() => act({ type: 'setSuggestions', on: !suggestionsOn })}>
           {suggestionsOn ? 'Desligar' : 'Ativar'} sugestões</button>}
         <div className="icons">
@@ -190,7 +190,7 @@ export const Queue = memo(function Queue({
     {/* Covers the page, so nothing under the song answers to the mouse and the cursor is the same everywhere. */}
     {held && <div className={'hand' + (held.landing ? ' landing' : held.refused ? ' refused' : '')} aria-hidden="true"
       onWheel={event => { list.current!.scrollTop += event.deltaY }}>
-      <div key={held.key} ref={float} inert className="row line" style={{ width: held.width, height: held.height }}>
+      <div key={held.key} ref={float} inert className="row line queue-song" style={{ width: held.width, height: held.height }}>
         <Cells song={songs.find(s => s.id === held.song.id) ?? held.song} change={change} act={act} editing={editor?.songId === held.song.id}
           place={(visibleShown.findIndex(s => s.id === held.song.id) + 1) || 1} />
       </div>

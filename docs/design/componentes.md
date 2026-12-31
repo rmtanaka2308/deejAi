@@ -8,7 +8,7 @@ Referência para RF-01 a RF-08 (fase 1) e RF-09 a RF-12 e RF-29 (fase 2). Abra [
 - De 1280 × 720 em diante, reservar no mínimo **300 px** para régua e faixas. Cabeçalhos de 300 px fazem parte da linha do tempo. Nenhum painel lateral. A largura restante pertence à música. Janelas maiores ampliam as ondas. Até 800 px de altura, reduzir primeiro os espaços das barras e a altura mínima de faixa de 84 para 78 px.
 - Com 32 faixas, usar 52 px por linha. Retirar primeiro o volume do cabeçalho, disponível no mixer. Manter nome, Mudo, Solo e onda. Rolar as linhas na vertical com roda ou foco, com régua parada. Na implementação, deslocar régua e clipes juntos na horizontal, mantendo cabeçalhos visíveis. O mixer rola na horizontal independentemente. A página permanece parada.
 - Sem faixas, ocultar o rodapé. Na fase 1, com faixas, mostrar apenas Mixer e Efeitos na barra de 44 px. Remover a IA também da ordem de foco. Na fase 2, acrescentar Assistente IA. Um único painel ocupa de 136 a 196 px adicionais (18% da altura, dentro desses limites). Trocar de painel preserva ajustes, rascunho e proposta. Repetir a escolha, usar “Recolher” ou Esc devolve a altura e o foco ao botão. Conteúdo longo rola dentro do painel.
-- Usar [tokens.css](tokens.css). Segoe UI ou fonte do sistema em 14 px, apoio em 13, títulos em 18 e destaque em 24. Peso 600 para ações. Números da régua e relógio em Consolas ou monoespaçada. Espaços de 4, 8, 12, 16 e 24 px. Raios de 5 px nos controles e 9 nos painéis. Transição de borda em 140 ms, instantânea com redução de movimento. O que gira dá uma volta em 1,4 s e fica parado com redução de movimento.
+- Usar [tokens.css](tokens.css). Segoe UI ou fonte do sistema em 14 px, apoio em 13, títulos em 18 e destaque em 24. Peso 600 para ações. Números da régua e relógio em Consolas ou monoespaçada. Espaços de 4, 8, 12, 16 e 24 px. Raios de 7 px nos controles e 8 nos painéis. Transição de borda em 140 ms, instantânea com redução de movimento. O que gira dá uma volta em 1,4 s e fica parado com redução de movimento.
 
 ## Contrato dos componentes
 
@@ -52,23 +52,24 @@ Com o chat aberto, selecionar já cita: a pessoa está montando um pedido. Com e
 
 Razões para 1, calculadas por script a partir dos valores hexadecimais dos tokens. Para cada canal sRGB dividido por 255, usar `c / 12,92` até 0,04045 e `((c + 0,055) / 1,055) ^ 2,4` acima. Luminância = 0,2126 R + 0,7152 G + 0,0722 B. Dividir a luminância maior acrescida de 0,05 pela menor acrescida de 0,05. Comparar antes de arredondar.
 
-Exigir **4,5** para texto nas três superfícies e em ação, **3** para borda funcional, foco e gráficos. O número escuro sobre a marca amarela usa o par inverso de foco e base (13,98). A coluna divisória verifica apenas elementos gráficos que cruzam a grade. Linhas decorativas não delimitam controles. Traço indica combinação sem uso. O foco de 2 px fica separado de fundos claros por uma faixa escura. A alça do deslizante e o cursor também têm contorno escuro para atravessar trilho e ondas.
+Exigir **4,5** para texto nas três superfícies e em ação, **3** para borda funcional, foco e gráficos. O número escuro sobre a marca usa o par inverso de foco e base. A coluna divisória verifica apenas elementos gráficos que cruzam a grade. Linhas decorativas não delimitam controles. Traço indica combinação sem uso. O foco de 2 px fica separado de fundos claros por uma faixa escura. A alça do deslizante e o cursor também têm contorno escuro para atravessar trilho e ondas.
 
 | Frente / fundo | surface-base | surface-panel | surface-raised | border-divider | action |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `--text-primary` | 14,90 | 12,10 | 8,91 | 6,72 | — |
-| `--text-secondary` | 10,18 | 8,27 | 6,09 | 4,59 | — |
-| `--border-control` | 7,18 | 5,83 | 4,30 | 3,24 | — |
-| `--action` | 10,56 | 8,58 | 6,32 | 4,76 | — |
-| `--text-on-action` | — | — | — | — | 10,09 |
-| `--danger` | 8,76 | 7,12 | 5,24 | 3,95 | — |
-| `--warning` | 11,77 | 9,56 | 7,04 | 5,31 | — |
-| `--success` | 10,75 | 8,73 | 6,43 | 4,85 | — |
-| `--focus` | 13,98 | 11,36 | 8,36 | 6,31 | — |
-| `--track-sky` | 10,01 | 8,13 | 5,99 | 4,52 | — |
-| `--track-mint` | 10,31 | 8,38 | 6,17 | 4,65 | — |
-| `--track-lilac` | 8,85 | 7,19 | 5,29 | 3,99 | — |
-| `--track-peach` | 10,03 | 8,15 | 6,00 | 4,52 | — |
+| `--text-primary` | 17,78 | 16,74 | 14,26 | 13,00 | — |
+| `--text-secondary` | 8,47 | 7,97 | 6,79 | 6,20 | — |
+| `--text-over-bars` | 11,02 | 10,38 | 8,84 | 8,06 | — |
+| `--border-control` | 4,29 | 4,04 | 3,44 | 3,14 | — |
+| `--action` | 11,33 | 10,67 | 9,09 | 8,29 | — |
+| `--text-on-action` | — | — | — | — | 10,85 |
+| `--danger` | 9,85 | 9,28 | 7,90 | 7,21 | — |
+| `--warning` | 13,81 | 13,00 | 11,08 | 10,10 | — |
+| `--success` | 12,57 | 11,83 | 10,08 | 9,19 | — |
+| `--focus` | 13,62 | 12,82 | 10,92 | 9,96 | — |
+| `--track-sky` | 11,45 | 10,78 | 9,18 | 8,37 | — |
+| `--track-mint` | 11,95 | 11,25 | 9,58 | 8,74 | — |
+| `--track-lilac` | 9,83 | 9,26 | 7,89 | 7,19 | — |
+| `--track-peach` | 11,48 | 10,80 | 9,20 | 8,39 | — |
 
 ## Sala simples com chat · fase 1
 
@@ -177,25 +178,16 @@ Em `conflict` com `started`, mostrar no lugar da proposta o triângulo de atenç
 
 Usar botões de pelo menos 34 px de altura, com 8 px entre eles. Se não couberem lado a lado, empilhar na mesma ordem, ocupando a largura disponível. Tab e Shift+Tab percorrem as ações. Enter ou Espaço ativa só o botão em foco. O contorno em `--focus` tem 2 px e afastamento de 2 px. Ao surgir o conflito, anunciar uma vez o motivo, os nomes, o que ainda pode mudar e as opções com o custo, sem tomar o foco de quem escreve. Se o controle em foco sumir, voltar ao campo do pedido. Se a fila mudar de novo e a aplicação entrar em conflito, atualizar o resumo e pedir nova escolha. Quando der certo, mostrar o que entrou e oferecer **Desfazer pedido** em um passo.
 
+### Janela de Letras
+
+Na janela separada, a música atual e a próxima ficam no cabeçalho com os controles de reprodução entre elas. Durante um mashup, os rótulos indicam a voz e a base. Sem capa, aparece um disco. A Sala continua responsável pela reprodução.
+
+A letra sincronizada acompanha a posição no arquivo, inclusive quando a faixa começa em outro trecho ou muda de velocidade. O verso atual fica em destaque no centro. A preferência de movimento reduzido desativa a rolagem suave. Letras sem marcação de tempo permitem leitura livre.
+
+No rodapé, as barras reagem ao som. A parte colorida indica quanto já tocou. O relógio usa a posição e a duração da reprodução, como na Sala. Durante uma transição, mostra o tempo da troca.
+
 ### Contraste da Sala
 
-Nos cartões de “Já tocaram”, as misturas em sRGB dão **6,75** para nome, artista e ícone e **5,94** para duração em repouso. Com o cartão em destaque, a duração chega a **7,86** e o ícone a **7,66**.
+A [tabela de contraste](#contraste-wcag-aa) vale também para o [tema do chat](../../ui/components/theme.css). A conversa usa o texto secundário para informações de apoio, a cor de ação nos comandos principais e a superfície elevada nas respostas em destaque.
 
-Pelas misturas sRGB do [tema do chat](../../ui/components/theme.css) e a fórmula WCAG, sobre `cli-surface` o texto principal chega a **14,17**, `cli-muted` a **5,79**, `cli-accent` a **6,56** e `--warning` a **10,75**. No botão preenchido, `--text-on-action` sobre `cli-accent` chega a **7,60**. No fundo do chat, o menor contraste dos textos da conversa é **6,73** para `cli-muted`.
-
-Razões para 1 recalculadas dos tokens atuais pela fórmula WCAG acima. A sugestão usa texto secundário sobre a base sem transparência. A borda tracejada usa a cor de controle. Divisórias são decorativas. O cursor amarelo tem separação escura da onda. O texto escuro sobre a ação azul chega a **10,99**.
-
-| Frente | Base | Painel | Elevada |
-| --- | ---: | ---: | ---: |
-| Texto principal | 17,07 | 14,78 | 11,45 |
-| Texto secundário | 10,83 | 9,38 | 7,26 |
-| Borda de controle | 7,18 | 6,21 | 4,81 |
-| Ação | 11,42 | 9,89 | 7,66 |
-| Erro | 9,24 | 8,00 | 6,20 |
-| Atenção | 12,95 | 11,22 | 8,69 |
-| Sucesso | 11,78 | 10,20 | 7,91 |
-| Foco | 15,87 | 13,74 | 10,65 |
-| Onda azul | 10,74 | 9,30 | 7,20 |
-| Verde menta | 11,20 | 9,70 | 7,52 |
-| Lilás | 9,22 | 7,99 | 6,19 |
-| Cor de música, no pior tom | 10,09 | 8,73 | 6,77 |
+No painel de reprodução, `--text-over-bars` mantém o artista e o andamento legíveis. Os testes no WebView medem o contraste sobre as barras em movimento e durante a troca de música, com mínimo de 4,5 para o texto. Na fila, o título das próximas músicas usa a cor principal. As que já tocaram usam a cor secundária.

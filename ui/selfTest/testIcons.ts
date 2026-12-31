@@ -40,7 +40,7 @@ export async function testIcons(expect: Expect) {
   reads(header, 'deejAi Sala Fim de tarde · Salvando…', 'while the project is saved')
   screen.show(calm)
 
-  const all = ['Projeto', 'Abrir projeto', 'Salvar', 'Desfazer', 'Refazer', 'Adicionar músicas', 'Adicionar pasta',
+  const all = ['Projeto', 'Abrir projeto', 'Salvar', 'Letras', 'Desfazer', 'Refazer', 'Adicionar músicas', 'Adicionar pasta',
     ...['Brisa', 'Lume', 'Pulso'].flatMap(song => [playNow(song), 'Remover ' + song])]
   const drawn = [header, queue].flatMap(buttons).filter(button => {
     const { width, height } = button.getBoundingClientRect(), picture = button.querySelector('svg')?.getBoundingClientRect()

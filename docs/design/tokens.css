@@ -1,18 +1,19 @@
 :root {
   color-scheme: dark;
-  --surface-base: #0c1522;
-  --surface-panel: #142336;
-  --surface-raised: #213650;
-  --text-primary: #f3f7ff;
-  --text-secondary: #b6c9df;
-  --border-control: #8aa5c0;
-  --border-divider: #324860;
-  --action: #87d6ff;
-  --text-on-action: #081a2a;
+  --surface-base: #0c0c0e;
+  --surface-panel: #141416;
+  --surface-raised: #232326;
+  --text-primary: #f4f4f5;
+  --text-secondary: #aaaab2;
+  --text-over-bars: #c2c2c8;
+  --border-control: #75757f;
+  --border-divider: #2a2a2e;
+  --action: #ffb580;
+  --text-on-action: #121214;
   --danger: #ff9caa;
   --warning: #ffd28b;
   --success: #65e5be;
-  --focus: #fff09b;
+  --focus: #ffcf99;
   --track-sky: #81cfff;
   --track-mint: #64dfbe;
   --track-lilac: #c5aaff;
@@ -20,10 +21,12 @@
   /* Each song draws only its hue (ui/room/songColors.ts), so every one is as easy to read as the others. */
   --song-lightness: 0.82;
   --song-strength: 0.1;
-  --font-body: "Segoe UI", system-ui, sans-serif;
+  --font-body: "Inter Variable", "Segoe UI", system-ui, sans-serif;
   --font-number: Consolas, monospace;
   --size-small: 13px;
   --size-body: 14px;
+  --tracking-title: -0.025em;
+  --size-song: 15px;
   --size-title: 18px;
   --size-display: 24px;
   --weight-strong: 600;
@@ -32,8 +35,8 @@
   --space-md: 12px;
   --space-lg: 16px;
   --space-xl: 24px;
-  --radius-small: 5px;
-  --radius-medium: 9px;
+  --radius-small: 7px;
+  --radius-medium: 8px;
   --height-control: 34px;
   --height-track: 84px;
   --height-compact: 52px;

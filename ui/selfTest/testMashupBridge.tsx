@@ -37,7 +37,10 @@ export async function testMashupBridge(expect: Expect) {
     const trigger = [...screen.place.querySelectorAll<HTMLElement>('button')]
       .find(b => /Mashup.*Brisa.*Lume/i.test(b.ariaLabel ?? b.textContent ?? ''))
     expect(!!trigger, 'a button represents the mashup link between Brisa and Lume', 'none')
-    expect(!button(screen.place, 'Tirar mashup'), 'while closed, "Tirar mashup" is not in the tab order or screen', 'present')
+    // The always-visible × has a longer accessible name beginning with the same words.
+    const detailRemoval = () => [...screen.place.querySelectorAll('button')]
+      .find(b => (b.ariaLabel ?? b.textContent?.trim()) === 'Tirar mashup')
+    expect(!detailRemoval(), 'while closed, "Tirar mashup" is not in the tab order or screen', 'present')
     const unlink = button(screen.place, 'Tirar mashup entre Brisa e Lume')
     expect(!!unlink && unlink.checkVisibility(), 'a direct × button beside the mashup link unlinks it', unlink?.outerHTML ?? 'none')
     if (unlink) {
@@ -52,7 +55,7 @@ export async function testMashupBridge(expect: Expect) {
       flushSync(() => trigger.click())
       await pass(20)
       expect(trigger.getAttribute('aria-expanded') === 'true', 'clicking opens the bridge detail', trigger.getAttribute('aria-expanded'))
-      const remove = button(screen.place, 'Tirar mashup')
+      const remove = detailRemoval()
       expect(!!remove && remove.checkVisibility(), 'once opened, "Tirar mashup" is visible and focusable', remove?.outerHTML ?? 'none')
       const region = remove?.closest<HTMLElement>('[role="region"], [role="dialog"], .bridge-card, .bridge-detail') ?? screen.place
       expect(/Voz.*Brisa/i.test(region.textContent ?? '') && /Base.*Lume/i.test(region.textContent ?? ''),
@@ -67,7 +70,7 @@ export async function testMashupBridge(expect: Expect) {
 
         flushSync(() => trigger.click())
         await pass(20)
-        const again = button(screen.place, 'Tirar mashup')
+        const again = detailRemoval()
         screen.asked()
         again?.click()
         await pass(20)

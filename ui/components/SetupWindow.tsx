@@ -143,39 +143,44 @@ function SpotifySettings({ say }: { say: (words: string) => void }) {
     }
   }
 
-  return <section aria-label="Spotify (fallback de capas)" className="flex flex-col gap-2">
+  return <section aria-label="Capas pelo Spotify (opcional)" className="flex flex-col gap-2">
     <div className="flex items-center justify-between">
-      <h3 className="font-semibold">Spotify (fallback de capas)</h3>
+      <h3 className="font-semibold">Capas pelo Spotify (opcional)</h3>
       <span className={'flex items-center gap-1 text-sm [&_svg]:size-4 ' + (connected ? 'text-success' : 'text-muted-foreground')}>
         {connected ? <><CircleCheck />Conectado</> : 'Desconectado'}
       </span>
     </div>
-    <div className="flex flex-col gap-2 rounded-lg border border-border bg-background p-3 text-sm">
-      <p className="text-muted-foreground">
-        Usado só quando o arquivo não tem capa e o MusicBrainz não encontra. Crie um app em{' '}
-        <a href="https://developer.spotify.com/dashboard" target="_blank" rel="noreferrer" className="underline">
-          Spotify Dashboard
-        </a>{' '}
-        com Redirect URI <code className="select-all">{SPOTIFY_REDIRECT_URI}</code> e cole o Client ID abaixo.
-      </p>
-      <div className="flex items-center gap-2">
-        <input
-          type="text"
-          value={clientId}
-          onChange={e => setClientId(e.target.value)}
-          placeholder="Client ID do Spotify"
-          aria-label="Client ID do Spotify"
-          disabled={busy}
-          className="min-w-0 flex-1 rounded border border-border bg-background px-2 py-1 text-sm"
-        />
-        {connected ? <Button variant="outline" onClick={() => { disconnectSpotify(); say('Spotify desconectado.') }}>
-          Desconectar
-        </Button> : <Button variant="outline" disabled={busy || !clientId.trim()} onClick={() => void onConnect()}>
-          {busy ? 'Aguardando login…' : 'Conectar Spotify'}
-        </Button>}
+    <details open={connected || !!error || undefined} className="rounded-lg border border-border bg-background p-3 text-sm">
+      <summary className="cursor-pointer text-muted-foreground hover:text-foreground">
+        {connected ? 'Gerenciar conexão com o Spotify' : 'Configurar busca extra de capas pelo Spotify'}
+      </summary>
+      <div className="mt-2 flex flex-col gap-2">
+        <p className="text-muted-foreground">
+          Opcional: usado só quando o arquivo não traz capa própria nem encontramos capa pública. Crie um app em{' '}
+          <a href="https://developer.spotify.com/dashboard" target="_blank" rel="noreferrer" className="underline">
+            Spotify Dashboard
+          </a>{' '}
+          com Redirect URI <code className="select-all">{SPOTIFY_REDIRECT_URI}</code> e cole o Client ID abaixo.
+        </p>
+        <div className="flex items-center gap-2">
+          <input
+            type="text"
+            value={clientId}
+            onChange={e => setClientId(e.target.value)}
+            placeholder="Client ID do Spotify"
+            aria-label="Client ID do Spotify"
+            disabled={busy}
+            className="min-w-0 flex-1 rounded border border-border bg-background px-2 py-1 text-sm"
+          />
+          {connected ? <Button variant="outline" onClick={() => { disconnectSpotify(); say('Spotify desconectado.') }}>
+            Desconectar
+          </Button> : <Button variant="outline" disabled={busy || !clientId.trim()} onClick={() => void onConnect()}>
+            {busy ? 'Aguardando login…' : 'Conectar Spotify'}
+          </Button>}
+        </div>
+        {error && <p className="text-destructive">{error}</p>}
       </div>
-      {error && <p className="text-destructive">{error}</p>}
-    </div>
+    </details>
   </section>
 }
 

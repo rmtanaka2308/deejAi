@@ -62,16 +62,18 @@ export function AutoMode({ shuffle }: { shuffle?: boolean }) {
   const description = (on ? '' : 'A IA conectada usa sua cota. ')
     + `O DJ ${order}. Sem pedir confirmação, pode criar mashups e trocar transições futuras que você escolheu. `
     + 'Mantém a música atual e as transições já iniciadas.' + (on ? ' Desfaça no chat.' : '')
+  const expanded = on || !!failed || !!problem || !!waiting || !!retrying || refused || !!mode?.mashups?.length
   const Toggle = on ? ToggleRight : ToggleLeft
-  return <div className="row auto-mode">
+  return <div className={'row auto-mode' + (expanded ? ' expanded' : '')}>
     <button type="button" aria-pressed={on} aria-describedby={help} disabled={!!failed}
+      data-tip={!expanded ? description : undefined}
       onClick={async () => setRefused(!await act({ kind: 'setAutoMode', on: !on }))}>
       <Toggle aria-hidden="true" />Modo automático</button>
-    <div id={help} className="soft name" role={failed ? undefined : 'status'} aria-atomic="true">
+    <div id={help} className={expanded ? 'soft name' : 'soft'} role={failed ? undefined : 'status'} aria-atomic="true">
       <strong className={failed || problem ? 'warning' : on ? 'accent' : undefined}>{state}</strong>
-      {' · '}{reason ?? description}
-      {problem && ' Quando resolver, ligue o modo de novo.'}
-      {refused && !reason && ' Não foi possível mudar o modo. Tente de novo.'}
+      {expanded
+        ? <>{' · '}{reason ?? description}{problem && ' Quando resolver, ligue o modo de novo.'}{refused && !reason && ' Não foi possível mudar o modo. Tente de novo.'}</>
+        : <span className="spoken">{' · '}{description}</span>}
     </div>
     {problem && (!connected
       ? <button type="button" aria-haspopup="dialog" onClick={event => connect(event.currentTarget)}>Conectar IA</button>

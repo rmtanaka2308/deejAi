@@ -367,7 +367,7 @@ void App::openLyricsWindow(const juce::String &url)
     {
         std::function<void()> onClose;
         LyricsWindow(const Browser::Options &opts, const juce::String &targetUrl, std::function<void()> closeCb)
-            : DocumentWindow("deejAi — Letras", juce::Colour(0xff0b0f17),
+            : DocumentWindow("deejAi - Letras", juce::Colour(0xff0c0c0e),
                              DocumentWindow::minimiseButton | DocumentWindow::closeButton),
               onClose(std::move(closeCb))
         {

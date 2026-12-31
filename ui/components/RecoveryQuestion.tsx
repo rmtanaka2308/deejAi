@@ -39,7 +39,7 @@ export function RecoveryQuestion({ project, act }: { project: RoomState['project
       </AlertDialogDescription>
       <AlertDialogFooter>
         <Button onClick={() => answer('recover')}>Recuperar</Button>
-        <Button variant="outline" onClick={() => answer('delete')}>Apagar</Button>
+        <Button variant="outline" className="border-destructive text-destructive" onClick={() => answer('delete')}>Apagar</Button>
         <AlertDialogCancel ref={later}>Agora não</AlertDialogCancel>
       </AlertDialogFooter>
     </AlertDialogContent>}

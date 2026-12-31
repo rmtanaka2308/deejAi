@@ -104,7 +104,7 @@ function setupHarness(motionFast = '0.15s') {
   vi.stubGlobal('DOMRect', FakeDOMRect)
   vi.stubGlobal('ResizeObserver', FakeResizeObserver)
   vi.stubGlobal('devicePixelRatio', 1)
-  vi.stubGlobal('getComputedStyle', () => ({ getPropertyValue: (name: string) => style[name] ?? '' }))
+  vi.stubGlobal('getComputedStyle', () => ({ color: 'gray', getPropertyValue: (name: string) => style[name] ?? '' }))
   vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
     const id = nextFrameId++
     pending.set(id, cb)
@@ -163,6 +163,20 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers()
   vi.unstubAllGlobals()
+})
+
+it('centers the lyrics spectrum and colors only the elapsed part, even while paused', () => {
+  const h = setupHarness()
+  h.bars.show({ playing: true, song: songA, part: 0, progress: 0.25, levels: () => tone(medium) })
+  const playing = h.stepFor(0.5).at(-1)!.bars
+  expect(playing.length).toBeGreaterThan(0)
+  expect(playing.every(b => Math.abs(b.y + b.h / 2 - height / 2) < 0.01)).toBe(true)
+  expect(playing.every(b => (b.color === 'gray') === (b.x >= width / 4))).toBe(true)
+  h.bars.show({ playing: false, song: songA, part: 0, progress: 1, levels: () => undefined })
+  const paused = h.stepFor(2).at(-1)!.bars
+  expect(paused.length).toBe(playing.length)
+  expect(paused.every(b => b.color !== 'gray' && b.h > 0 && b.h < playing[0].h)).toBe(true)
+  h.stop()
 })
 
 describe('bars entry and exit transitions (#206)', () => {
