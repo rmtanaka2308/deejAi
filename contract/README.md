@@ -402,6 +402,7 @@ O C++ monta a mixagem da Sala e manda o estado pronto para desenhar ([ADR 0010](
 | `moveSong` | Muda uma música de lugar na fila | `songId` e `afterId`, a música que fica logo antes dela. Sem `afterId`, ela vira a próxima |
 | `requeueSong` | Põe de volta na fila uma música de `played`, em um passo do desfazer. Ela volta como uma entrada nova, e o que já se ouviu fica na mixagem ([ADR 0014](../docs/adr/0014-musica-recolocada-na-fila.md)) | `songId` e `afterId`, a música que fica logo antes dela, que pode ser a que toca. Sem `afterId`, ela vai para o fim ou, com o aleatório ligado, para um lugar sorteado |
 | `removeSong` | Tira uma música da fila | `songId` |
+| `editSongInfo` | Muda o nome e o autor que aparecem, em um passo do desfazer, sem mexer no arquivo. Vale para a que toca, as próximas e as que já tocaram, e para todas as entradas da mesma mídia | `songId`, `title` (vazio mostra o nome do arquivo) e `artist` (vazio apaga o autor) |
 | `retryNotice`, `dismissNotice` | Tenta de novo o que o aviso conta, ou fecha o aviso | `noticeId` |
 | `acceptSuggestion` | A música sugerida vira a próxima, em um passo do desfazer | `suggestionId` |
 | `dismissSuggestion` | Tira a sugestão. Não vem outra até a próxima música começar | `suggestionId` |

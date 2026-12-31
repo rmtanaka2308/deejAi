@@ -293,6 +293,19 @@ void refuse(Sala &sala, const Id &suggestion)
     CHECK(sala.bus.snapshot() == before);
 }
 
+TEST_CASE("The same suggestion shows edited song info immediately", "[suggestions]")
+{
+    Sala sala(example());
+    sala.settle();
+    const auto before = sala.suggestion("near");
+    REQUIRE_FALSE(sala.room->editSongInfo(before.song.id, "Maré", "Nina"));
+    const auto after = sala.suggestion("Maré");
+    CHECK(after.song.artist == "Nina");
+    CHECK(after.id == before.id);
+    REQUIRE(sala.undo().ok);
+    CHECK(sala.suggestion("near") == before);
+}
+
 TEST_CASE("The app suggests the next song that is worth it, and the project does not change", "[suggestions]")
 {
     Sala sala(example());

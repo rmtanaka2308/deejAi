@@ -338,6 +338,8 @@ struct Randomizer
             const auto type = below(2) == 0 ? TransitionType::Crossfade : TransitionType::BassSwap;
             return SetTransitionInfoCommand{changes ? one(project.transitions) : id, type, clip.id, one(clips), 1 - db};
         }
+        case 50:
+            return SetMediaMetadataCommand{one(project.media), "Faixa " + std::to_string(ids), "Nina"};
         case 48:
             return SetClipPitchCommand{clip.id, static_cast<int>(below(5)) - 2};
         case 49: {

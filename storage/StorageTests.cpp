@@ -736,6 +736,25 @@ TEST_CASE("Shuffle is optional in version one and only accepts booleans", "[stor
     }
 }
 
+TEST_CASE("Edited media tags survive saving and reopening a v1 project", "[storage]")
+{
+    TempDir temp;
+    const auto dir = temp.path / "tags";
+    ProjectSession session;
+    REQUIRE(session.createProject(dir, {generateId(), "Tags", 48000, 120.0, {4, 4}}).ok);
+    const auto media = generateId();
+    REQUIRE(session.bus().execute(ImportMediaCommand{media, "media/a.wav", "sha256:a", 480000, "A", "B"}).ok);
+    REQUIRE(session.bus().execute(SetMediaMetadataCommand{media, "Maré", "João"}).ok);
+    const auto edited = session.bus().snapshot();
+    REQUIRE(session.saveProject().ok);
+    REQUIRE(session.openProject(dir).ok);
+    const auto reopened = session.bus().snapshot();
+    CHECK(reopened.formatVersion == 1);
+    CHECK(reopened == edited);
+    CHECK(reopened.media.front().title == "Maré");
+    CHECK(reopened.media.front().artist == "João");
+}
+
 TEST_CASE("The queue survives saving and reopening, and a broken one is refused with the entry in the message",
           "[storage]")
 {

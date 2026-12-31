@@ -1000,6 +1000,25 @@ ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const Imp
     return ExecutionOutcome::mutated({cmd.id});
 }
 
+ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const SetMediaMetadataCommand &cmd,
+                         const BeforeMutate &beforeMutate)
+{
+    if (!isValidUuid(cmd.mediaId))
+        return ExecutionOutcome::failure(ErrorCode::InvalidId, "mediaId must be a canonical lowercase UUID");
+    auto media = findChildById(root.getChildWithName(kMediaList), cmd.mediaId);
+    if (!media.isValid())
+        return ExecutionOutcome::failure(ErrorCode::NotFound, "Media not found");
+    if (!isValidUtf8Text(cmd.title) || !isValidUtf8Text(cmd.artist))
+        return ExecutionOutcome::failure(ErrorCode::InvalidValue, "Invalid media tags");
+    if (toStdString(media[kTitle]) == cmd.title && toStdString(media[kArtist]) == cmd.artist)
+        return ExecutionOutcome::noOp();
+
+    notifyMutate(beforeMutate);
+    media.setProperty(kTitle, toJuceString(cmd.title), um);
+    media.setProperty(kArtist, toJuceString(cmd.artist), um);
+    return ExecutionOutcome::mutated({cmd.mediaId});
+}
+
 ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const CreateClipCommand &cmd,
                          const BeforeMutate &beforeMutate)
 {

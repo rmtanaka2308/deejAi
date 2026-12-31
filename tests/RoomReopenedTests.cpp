@@ -66,6 +66,25 @@ void checkFirstChange(const Desk &desk, const std::vector<room::PlacedSong> &sav
 
 const auto cutOrTransition = {SongChange::Cut, SongChange::Transition};
 
+TEST_CASE("Redoing song info keeps the early change saved with a reopened mix", "[room][reopenedUndo]")
+{
+    Desk desk;
+    desk.add("a", 120);
+    desk.add("b", 124);
+    desk.add("c", 118);
+    nextDuringFirst(desk, SongChange::Cut);
+    openAgain(desk);
+    const auto before = desk.bus.snapshot();
+    REQUIRE_FALSE(desk.room->editSongInfo(desk.entry("a").id, "Maré", "Nina"));
+    const auto edited = desk.bus.snapshot();
+    desk.turns();
+    REQUIRE(desk.undo());
+    CHECK(desk.bus.snapshot() == before);
+    REQUIRE(desk.redo());
+    desk.turns();
+    CHECK(desk.bus.snapshot() == edited);
+}
+
 // Case A.
 TEST_CASE("In a mix that was opened again, undoing an edit of the second song brings back where the first gave way",
           "[room][reopenedUndo]")

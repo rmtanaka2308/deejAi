@@ -109,6 +109,8 @@ Command decode(const Json &c)
                                   static_cast<std::int64_t>(c["durationSamples"].number()),
                                   c.has("title") ? c["title"].str() : "",
                                   c.has("artist") ? c["artist"].str() : ""};
+    if (kind == "set_media_metadata")
+        return SetMediaMetadataCommand{c["mediaId"].str(), c["title"].str(), c["artist"].str()};
     if (kind == "create_clip")
         return CreateClipCommand{c["id"].str(),
                                  c["trackId"].str(),
@@ -880,6 +882,8 @@ bool dispatchRoom(BridgeServices &services, const Json &request, Object &respons
                                      action.has("afterId") ? std::optional(action["afterId"].str()) : std::nullopt);
         else if (kind == "removeSong")
             error = room.remove(action["songId"].str());
+        else if (kind == "editSongInfo")
+            error = room.editSongInfo(action["songId"].str(), action["title"].str(), action["artist"].str());
         else if (kind == "retryNotice")
             room.retryNotice(action["noticeId"].str());
         else if (kind == "dismissNotice")

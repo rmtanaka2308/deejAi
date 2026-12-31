@@ -2,6 +2,7 @@
 
 #include "MashupJob.h"
 #include "ProjectStems.h"
+#include "QueueChanges.h"
 
 #include <algorithm>
 #include <cmath>
@@ -497,6 +498,7 @@ std::optional<Mashups::End> Mashups::jobChanged(const JobStatus &status)
     separation->done = std::max(separation->done, status.progress.value_or(0));
     if (!status.finished())
         return {};
+    refreshNames();
     if (status.state == JobState::Cancelled)
         return stop(Notice::Tone::Info, "Separação cancelada");
     const auto &song = separation == separations.begin() ? making_->recipe.voice : making_->recipe.base;
@@ -606,8 +608,21 @@ std::optional<Mashups::End> Mashups::build()
     return {};
 }
 
+void Mashups::refreshNames()
+{
+    const auto project = bus_.snapshot();
+    for (auto *song : {&making_->recipe.voice, &making_->recipe.base})
+    {
+        const auto entry = std::ranges::find(project.queue, song->entry, &QueueEntry::id);
+        const auto media = std::ranges::find(project.media, song->mediaId, &MediaItem::id);
+        if (entry != project.queue.end() && media != project.media.end())
+            song->name = shownName(&*media, entry->fileName);
+    }
+}
+
 std::optional<JobError> Mashups::place(JobSuccess &song)
 {
+    refreshNames();
     const auto &made = std::get<ImportMediaCommand>(song.commands.front());
     // An undo may have brought back another one of the same pair meanwhile.
     if (auto why = whyRepeated_ ? whyRepeated_(making_->recipe) : std::nullopt)
@@ -635,15 +650,18 @@ std::optional<JobError> Mashups::place(JobSuccess &song)
     return {};
 }
 
+std::string Mashups::bridgeNotice(const std::string &voice, const std::string &base)
+{
+    return "Mashup adicionado entre “" + voice + "” e “" + base + "”.";
+}
+
 Mashups::End Mashups::finish(const JobStatus &status)
 {
     auto making = leave();
     const auto &[voice, base, parts, isBridge] = making.recipe;
     if (status.state == JobState::Done)
         return {Notice::Tone::Success,
-                isBridge ? "Mashup adicionado entre “" + voice.name + "” e “" + base.name + "”."
-                         : "Mashup adicionado ao fim da fila.",
-                making.entry};
+                isBridge ? bridgeNotice(voice.name, base.name) : "Mashup adicionado ao fim da fila.", making.entry};
     if (status.state == JobState::Cancelled)
         return {Notice::Tone::Info, "Mashup cancelado", {}, std::move(making.recipe)};
     const auto error = status.error.value_or(JobError{});

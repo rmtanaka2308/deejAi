@@ -680,6 +680,61 @@ TEST_CASE("Songs from inside a saved mix come in with a warning that their names
             "Para ver os nomes, abra a mixagem em vez de adicionar os arquivos.");
 }
 
+TEST_CASE("Editing song info follows the media through playback, the queue and history", "[room][edit]")
+{
+    Sala sala;
+    sala.add({sala.song("first.wav", 0.5f, 10), sala.song("next.wav", 0.3f, 10)}, 2);
+    sala.play();
+    sala.hearOnly(0.5f, 0.5);
+    const auto before = sala.bus.snapshot();
+    const auto first = before.queue.front().id, next = before.queue.back().id;
+    const auto missing = sala.room->editSongInfo(generateId(), "Maré", "Nina");
+    REQUIRE(missing);
+    CHECK(missing->code == ErrorCode::NotFound);
+    CHECK(missing->message == "Esta música não está mais na fila.");
+    CHECK(sala.bus.snapshot() == before);
+
+    REQUIRE_FALSE(sala.room->editSongInfo(first, "Maré", "Nina"));
+    const auto edited = sala.room->state();
+    REQUIRE(edited.playback);
+    CHECK(edited.playback->song.name == "Maré");
+    CHECK(edited.playback->song.artist == "Nina");
+    CHECK_FALSE(edited.blocked.undo);
+    sala.hearOnly(0.5f, 0.5);
+    REQUIRE(sala.undo().ok);
+    CHECK(sala.bus.snapshot() == before);
+    CHECK(sala.now() == "first");
+    CHECK(sala.room->state().playback->song.artist.empty());
+    REQUIRE(sala.redo().ok);
+    CHECK(sala.now() == "Maré");
+    CHECK(sala.room->state().playback->song.artist == "Nina");
+
+    REQUIRE_FALSE(sala.room->editSongInfo(next, "Lume", "João"));
+    CHECK(sala.next() == Names{"Lume"});
+    CHECK(sala.room->state().queue.front().song.artist == "João");
+    REQUIRE(sala.undo().ok);
+    CHECK(sala.next() == Names{"next"});
+    REQUIRE(sala.redo().ok);
+    sala.hearOnly(0.5f, 0.5);
+    sala.seek(8);
+    REQUIRE(sala.room->state().playback->mix);
+    REQUIRE_FALSE(sala.room->editSongInfo(next, "Sol", "Lia"));
+    CHECK(sala.room->state().playback->mix->to.name == "Sol");
+    CHECK(sala.room->state().playback->mix->to.artist == "Lia");
+    sala.seek(11);
+    REQUIRE(sala.played() == Names{"Maré"});
+    REQUIRE_FALSE(sala.room->editSongInfo(first, "", ""));
+    CHECK(sala.played() == Names{"first"});
+    CHECK(sala.room->state().played.front().artist.empty());
+    REQUIRE(sala.undo().ok);
+    CHECK(sala.played() == Names{"Maré"});
+    CHECK(sala.room->state().played.front().artist == "Nina");
+    const auto after = sala.bus.snapshot();
+    CHECK(after.queue == before.queue);
+    CHECK(after.tracks == before.tracks);
+    CHECK(after.transitions == before.transitions);
+}
+
 TEST_CASE("Changing what comes next never touches the song that plays", "[room][edit]")
 {
     Sala sala;

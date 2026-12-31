@@ -114,6 +114,13 @@ struct ImportMediaCommand
     std::optional<MashupRecipe> mashup{};
 };
 
+struct SetMediaMetadataCommand
+{
+    Id mediaId;
+    std::string title;
+    std::string artist;
+};
+
 // Clip commands
 struct CreateClipCommand
 {
@@ -386,8 +393,8 @@ struct SetTimeSignatureCommand
 
 using Command =
     std::variant<AddTrackCommand, RemoveTrackCommand, RenameTrackCommand, ReorderTrackCommand, ImportMediaCommand,
-                 CreateClipCommand, MoveClipCommand, SplitClipCommand, TrimClipCommand, DuplicateClipCommand,
-                 DeleteClipCommand, SetClipFadesCommand, SetClipSpeedCommand, SetClipPitchCommand,
+                 SetMediaMetadataCommand, CreateClipCommand, MoveClipCommand, SplitClipCommand, TrimClipCommand,
+                 DuplicateClipCommand, DeleteClipCommand, SetClipFadesCommand, SetClipSpeedCommand, SetClipPitchCommand,
                  SetClipStemLevelsCommand, SetVolumeCommand, SetPanCommand, SetMuteCommand, SetSoloCommand,
                  AddBusCommand, RemoveBusCommand, RouteTrackCommand, RouteBusCommand, AddEffectCommand,
                  RemoveEffectCommand, ReorderEffectCommand, SetEffectParamsCommand, AddAutomationPointsCommand,
@@ -410,6 +417,8 @@ inline std::string_view commandName(const Command &command) noexcept
                 return "reorder_track";
             else if constexpr (std::is_same_v<T, ImportMediaCommand>)
                 return "import_media";
+            else if constexpr (std::is_same_v<T, SetMediaMetadataCommand>)
+                return "set_media_metadata";
             else if constexpr (std::is_same_v<T, CreateClipCommand>)
                 return "create_clip";
             else if constexpr (std::is_same_v<T, MoveClipCommand>)

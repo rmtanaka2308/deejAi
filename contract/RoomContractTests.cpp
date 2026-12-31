@@ -94,6 +94,10 @@ struct FakeRoom final : room::Control
     {
         return called("remove " + song);
     }
+    std::optional<CommandError> editSongInfo(const Id &song, std::string title, std::string artist) override
+    {
+        return called("edit " + song + " " + title + " " + artist);
+    }
     void retryNotice(const Id &notice) override
     {
         called("retry " + notice);
@@ -753,6 +757,7 @@ TEST_CASE("Each request reaches the Sala once and brings the new state, or the r
         {R"({"kind":"requeueSong","songId":"a","afterId":"b"})", "requeue a after b"},
         {R"({"kind":"requeueSong","songId":"a"})", "requeue a"},
         {R"({"kind":"removeSong","songId":"a"})", "remove a"},
+        {R"({"kind":"editSongInfo","songId":"a","title":"Maré","artist":"Nina"})", "edit a Maré Nina"},
         {R"({"kind":"acceptSuggestion","suggestionId":"g"})", "accept g"},
         {R"({"kind":"makeMashup","voiceId":"a","baseId":"b"})", "mashup of a over b"},
     };

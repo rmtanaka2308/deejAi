@@ -292,6 +292,18 @@
       "required": ["kind", "id", "path", "hash", "durationSamples"],
       "additionalProperties": false
     },
+    "SetMediaMetadataCommand": {
+      "type": "object",
+      "description": "Changes the displayed name and artist of the media without changing the file or its tags. This edit can be undone. An empty title makes the Sala use the file name.",
+      "properties": {
+        "kind": { "const": "set_media_metadata" },
+        "mediaId": { "type": "string", "description": "Id of the imported media." },
+        "title": { "type": "string", "description": "New song name, or an empty string to use the file name." },
+        "artist": { "type": "string", "description": "New artist, or an empty string to clear it." }
+      },
+      "required": ["kind", "mediaId", "title", "artist"],
+      "additionalProperties": false
+    },
     "CreateClipCommand": {
       "type": "object",
       "description": "Puts a stretch of a media on a track. Fails when the stretch goes past the end of the file or the fades do not fit in the clip.",
@@ -708,6 +720,7 @@
         { "$ref": "#/$defs/RenameTrackCommand" },
         { "$ref": "#/$defs/ReorderTrackCommand" },
         { "$ref": "#/$defs/ImportMediaCommand" },
+        { "$ref": "#/$defs/SetMediaMetadataCommand" },
         { "$ref": "#/$defs/CreateClipCommand" },
         { "$ref": "#/$defs/MoveClipCommand" },
         { "$ref": "#/$defs/SplitClipCommand" },
@@ -1118,6 +1131,18 @@
       "required": ["kind", "songId"],
       "additionalProperties": false
     },
+    "RoomEditSongInfo": {
+      "type": "object",
+      "description": "Changes the displayed song name and artist of a song in the Sala, as one undo step.",
+      "properties": {
+        "kind": { "const": "editSongInfo" },
+        "songId": { "type": "string", "description": "Id of the song's place in the queue, as in RoomSong.id." },
+        "title": { "type": "string", "description": "New song name, or an empty string to use the file name." },
+        "artist": { "type": "string", "description": "New artist, or an empty string to clear it." }
+      },
+      "required": ["kind", "songId", "title", "artist"],
+      "additionalProperties": false
+    },
     "RoomRetryNotice": {
       "type": "object",
       "description": "Tries again what a notice says that went wrong.",
@@ -1271,6 +1296,7 @@
         { "$ref": "#/$defs/RoomMoveSong" },
         { "$ref": "#/$defs/RoomRequeueSong" },
         { "$ref": "#/$defs/RoomRemoveSong" },
+        { "$ref": "#/$defs/RoomEditSongInfo" },
         { "$ref": "#/$defs/RoomRetryNotice" },
         { "$ref": "#/$defs/RoomDismissNotice" },
         { "$ref": "#/$defs/RoomAcceptSuggestion" },

@@ -119,6 +119,7 @@ class Mashups
         // For another try. Absent when it would end the same way.
         std::optional<Recipe> again{};
     };
+    static std::string bridgeNotice(const std::string &voice, const std::string &base);
 
     Mashups(MashupTools tools, JobManager &jobs, const CommandBus &bus, GapBetween gapBetween = {},
             WhyRepeated whyRepeated = {});
@@ -246,6 +247,8 @@ class Mashups
     // What comes after a separation: another one, or the new song.
     std::optional<End> goOn();
     std::optional<End> build();
+    // The person may edit the names of the two songs while the mashup is being made.
+    void refreshNames();
     double progress() const;
     // Gives the new song its place in the queue, right before it enters the project. An error means that it stays out.
     std::optional<JobError> place(JobSuccess &song);

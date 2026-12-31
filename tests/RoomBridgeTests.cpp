@@ -42,6 +42,35 @@ Id bridgeEntryId(const Desk &desk, const std::string &voice, const std::string &
     return (first + 1)->id;
 }
 
+TEST_CASE("Editing song info updates a mashup, its notice and the open editor", "[bridgeEditor]")
+{
+    Desk desk;
+    desk.add("Cais");
+    desk.add("Maré");
+    desk.add("Lume");
+    const auto voice = desk.id("Maré"), base = desk.id("Lume");
+    desk.holdSeparating = true;
+    REQUIRE_FALSE(desk.room->makeMashup(voice, base));
+    desk.waitStep(room::Mashup::Step::Separating);
+    REQUIRE_FALSE(desk.room->editSongInfo(voice, "Sol", "Nina"));
+    CHECK(desk.room->state().mashup->voice == "Sol");
+    CHECK(desk.room->lastMashup()->voice == "Sol");
+    desk.holdSeparating = false;
+    CHECK(desk.waitEnd().text == "Mashup adicionado entre “Sol” e “Lume”.");
+    const auto bridge = bridgeEntryId(desk, "Maré", "Lume");
+    CHECK(rowOf(desk, bridge).song.name == "Voz de Sol com a base de Lume");
+    REQUIRE_FALSE(desk.room->editTransition(base));
+    REQUIRE_FALSE(desk.room->editSongInfo(voice, "Lua", ""));
+    const auto state = desk.room->state();
+    REQUIRE(state.editor);
+    CHECK(state.editor->from == "Lua");
+    CHECK(rowOf(desk, bridge).bridge == room::Bridge{"Lua", "Lume"});
+    CHECK(state.notices.back().text == "Mashup adicionado entre “Lua” e “Lume”.");
+    REQUIRE(desk.undo());
+    CHECK(desk.room->state().editor->from == "Sol");
+    CHECK(desk.room->state().notices.back().text == "Mashup adicionado entre “Sol” e “Lume”.");
+}
+
 TEST_CASE("The Sala marks a bridge on the queue and playback, and clears it when the pair separates", "[bridgeEditor]")
 {
     Desk desk;

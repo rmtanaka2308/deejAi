@@ -202,6 +202,17 @@ export type ImportMediaCommand = {
   durationSamples: Samples
 }
 
+/** Changes the displayed name and artist of the media without changing the file or its tags. This edit can be undone. An empty title makes the Sala use the file name. */
+export type SetMediaMetadataCommand = {
+  kind: "set_media_metadata"
+  /** Id of the imported media. */
+  mediaId: string
+  /** New song name, or an empty string to use the file name. */
+  title: string
+  /** New artist, or an empty string to clear it. */
+  artist: string
+}
+
 /** Puts a stretch of a media on a track. Fails when the stretch goes past the end of the file or the fades do not fit in the clip. */
 export type CreateClipCommand = {
   kind: "create_clip"
@@ -556,7 +567,7 @@ export type SetTimeSignatureCommand = {
 }
 
 /** An edit of the project. Each one can be undone. */
-export type Command = AddTrackCommand | RemoveTrackCommand | RenameTrackCommand | ReorderTrackCommand | ImportMediaCommand | CreateClipCommand | MoveClipCommand | SplitClipCommand | TrimClipCommand | DuplicateClipCommand | DeleteClipCommand | SetClipFadesCommand | SetClipSpeedCommand | SetClipPitchCommand | SetClipStemLevelsCommand | SetVolumeCommand | SetPanCommand | SetMuteCommand | SetSoloCommand | AddBusCommand | RemoveBusCommand | RouteTrackCommand | RouteBusCommand | AddEffectCommand | RemoveEffectCommand | ReorderEffectCommand | SetEffectParamsCommand | AddAutomationPointsCommand | ClearAutomationCommand | SetTransitionInfoCommand | RemoveTransitionInfoCommand | AddToQueueCommand | MoveInQueueCommand | RemoveFromQueueCommand | LinkQueueEntryCommand | SetQueueShuffleCommand | SetQueueFixedCommand | SetChosenTransitionCommand | SetProjectTempoCommand | SetTimeSignatureCommand
+export type Command = AddTrackCommand | RemoveTrackCommand | RenameTrackCommand | ReorderTrackCommand | ImportMediaCommand | SetMediaMetadataCommand | CreateClipCommand | MoveClipCommand | SplitClipCommand | TrimClipCommand | DuplicateClipCommand | DeleteClipCommand | SetClipFadesCommand | SetClipSpeedCommand | SetClipPitchCommand | SetClipStemLevelsCommand | SetVolumeCommand | SetPanCommand | SetMuteCommand | SetSoloCommand | AddBusCommand | RemoveBusCommand | RouteTrackCommand | RouteBusCommand | AddEffectCommand | RemoveEffectCommand | ReorderEffectCommand | SetEffectParamsCommand | AddAutomationPointsCommand | ClearAutomationCommand | SetTransitionInfoCommand | RemoveTransitionInfoCommand | AddToQueueCommand | MoveInQueueCommand | RemoveFromQueueCommand | LinkQueueEntryCommand | SetQueueShuffleCommand | SetQueueFixedCommand | SetChosenTransitionCommand | SetProjectTempoCommand | SetTimeSignatureCommand
 
 /** Runs one command, as one undo step. */
 export type ExecuteRequest = {
@@ -811,6 +822,17 @@ export type RoomRemoveSong = {
   songId: string
 }
 
+/** Changes the displayed song name and artist of a song in the Sala, as one undo step. */
+export type RoomEditSongInfo = {
+  kind: "editSongInfo"
+  /** Id of the song's place in the queue, as in RoomSong.id. */
+  songId: string
+  /** New song name, or an empty string to use the file name. */
+  title: string
+  /** New artist, or an empty string to clear it. */
+  artist: string
+}
+
 /** Tries again what a notice says that went wrong. */
 export type RoomRetryNotice = {
   kind: "retryNotice"
@@ -909,7 +931,7 @@ export type RoomCancelMashup = {
 }
 
 /** What the person can do in the Sala, the mode that plays a queue of songs by itself. */
-export type RoomOperation = RoomPlay | RoomPause | RoomNext | RoomPrevious | RoomPlaySong | RoomAddSongs | RoomAddFolder | RoomAddDragged | RoomMoveSong | RoomRequeueSong | RoomRemoveSong | RoomRetryNotice | RoomDismissNotice | RoomAcceptSuggestion | RoomDismissSuggestion | RoomSetSuggestions | RoomEditTransition | RoomCancelTransition | RoomApplyTransition | RoomSetOrderWaits | RoomSetShuffle | RoomChooseMashup | RoomMakeMashup | RoomCancelMashup
+export type RoomOperation = RoomPlay | RoomPause | RoomNext | RoomPrevious | RoomPlaySong | RoomAddSongs | RoomAddFolder | RoomAddDragged | RoomMoveSong | RoomRequeueSong | RoomRemoveSong | RoomEditSongInfo | RoomRetryNotice | RoomDismissNotice | RoomAcceptSuggestion | RoomDismissSuggestion | RoomSetSuggestions | RoomEditTransition | RoomCancelTransition | RoomApplyTransition | RoomSetOrderWaits | RoomSetShuffle | RoomChooseMashup | RoomMakeMashup | RoomCancelMashup
 
 /** Does something in the Sala and answers with its new state. */
 export type RoomRequest = {

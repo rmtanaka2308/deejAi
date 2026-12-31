@@ -120,6 +120,7 @@ class Room final : public Control
                                          const std::optional<ImmediateTransition> &transition = std::nullopt) override;
     std::optional<CommandError> move(const Id &song, const std::optional<Id> &after) override;
     std::optional<CommandError> remove(const Id &song) override;
+    std::optional<CommandError> editSongInfo(const Id &song, std::string title, std::string artist) override;
     std::optional<CommandError> requeueSong(const Id &song, const std::optional<Id> &after = std::nullopt) override;
     void retryNotice(const Id &notice) override;
     void dismissNotice(const Id &notice) override;

@@ -76,11 +76,6 @@ std::string toUtf8(const std::filesystem::path &path)
     return {text.begin(), text.end()};
 }
 
-std::string stem(const std::string &fileName)
-{
-    return toUtf8(toPath(fileName).stem());
-}
-
 // std::ranges::contains comes only with C++23.
 template <class List, class Value, class Projection = std::identity>
 bool contains(const List &list, const Value &value, Projection projection = {})
@@ -192,6 +187,8 @@ struct Room::Impl
         std::string path;
         // The mashup that it tells about.
         std::optional<Mashups::End> mashup{};
+        // Song that was playing when another file failed to open.
+        Id stillPlaying{};
     };
     struct Facts
     {
@@ -375,6 +372,8 @@ struct Room::Impl
     Way undoing, redoing;
     // What lastMashup() tells, without the progress, and the place of the new song in the queue, once it has one.
     std::optional<LastMashup> latestMashup;
+    Id latestVoice, latestBase;
+    bool latestIsBridge = false;
     Id latestMashupEntry;
     // Starts when the one that was cancelled stops.
     std::optional<Mashups::Recipe> nextMashup;
@@ -690,7 +689,7 @@ struct Room::Impl
         song.clip.id = known.clipId;
         song.clip.mediaId = mediaId;
         song.trackId = known.trackId;
-        song.name = item.title.empty() ? stem(entry.fileName) : item.title;
+        song.name = shownName(&item, entry.fileName);
         song.artist = item.artist;
         if (!known.unmounted || known.unmounted->clip.mediaId != mediaId)
             song.volumeDb = learned == read.end() ? volumeOf(mediaId, from) : learned->second.gainDb;
@@ -2444,6 +2443,25 @@ struct Room::Impl
         return {};
     }
 
+    std::optional<CommandError> editSongInfo(const Id &song, std::string title, std::string artist)
+    {
+        // Played songs stay in the project queue. A removed entry may still have a file in memory.
+        const auto &queue = project().queue;
+        const auto entry = std::ranges::find(queue, song, &QueueEntry::id);
+        if (entry == queue.end())
+            return CommandError{ErrorCode::NotFound, kNotInQueue};
+        const auto *media = mediaOf(*entry, project());
+        if (!media)
+            return refused(kSongIsBeingRead);
+        const auto result = bus.executeGroup("Editar nome e autor",
+                                             {SetMediaMetadataCommand{media->id, std::move(title), std::move(artist)}});
+        if (result.error)
+            return CommandError{result.error->code, result.error->code == ErrorCode::InvalidValue
+                                                        ? "O nome ou o autor contém caracteres inválidos."
+                                                        : "Não foi possível editar o nome e o autor desta música."};
+        return {};
+    }
+
     std::optional<CommandError> requeue(const Id &song, const std::optional<Id> &after)
     {
         follow();
@@ -2515,9 +2533,9 @@ struct Room::Impl
             // The other errors may come from inside the app, with words that are not for the person.
             text +=
                 ". " + (error.code == ErrorCode::MediaWriteFailed ? error.message : "Algo deu errado. Tente de novo.");
-        if (playing() && !timeline().songs.empty())
-            text += " " + timeline().songs[currentIndex(timeline(), moment().now)].name + " continua tocando.";
         show(Notice::Tone::Error, std::move(text), known.path);
+        if (playing() && !timeline().songs.empty())
+            notices.back().stillPlaying = timeline().songs[currentIndex(timeline(), moment().now)].entryId;
         follow();
     }
 
@@ -2841,8 +2859,25 @@ struct Room::Impl
         return PlannedMashup{found.voice.name, found.base.name, found.parts.reason.text,
                              [this, found] { return startMashup(found); }};
     }
+    std::string currentName(const Id &id, const std::string &fallback = {}) const
+    {
+        const auto &queue = project().queue;
+        const auto entry = std::ranges::find(queue, id, &QueueEntry::id);
+        return entry == queue.end() ? fallback : shownName(mediaOf(*entry, project()), entry->fileName);
+    }
+    void rememberMashup(const Mashups::Recipe &recipe)
+    {
+        latestVoice = recipe.voice.entry;
+        latestBase = recipe.base.entry;
+        latestIsBridge = recipe.isBridge;
+        latestMashup = {generateId(), recipe.voice.name, recipe.base.name, Mashup{}};
+        latestMashupEntry.clear();
+    }
     std::optional<CommandError> startMashup(Mashups::Recipe recipe)
     {
+        // A retry or a request from the AI can outlive the names it was prepared with.
+        recipe.voice.name = currentName(recipe.voice.entry, recipe.voice.name);
+        recipe.base.name = currentName(recipe.base.entry, recipe.base.name);
         // Songs may still fill it before the new one is ready, which then enters anyway.
         if (auto full = whyFull(project().queue, held(moment())))
             return refused(*std::move(full));
@@ -2856,15 +2891,13 @@ struct Room::Impl
             editing.reset();
             return {};
         }
-        LastMashup started{generateId(), recipe.voice.name, recipe.base.name, Mashup{}};
-        if (auto error = mashups.make(std::move(recipe)))
+        if (auto error = mashups.make(recipe))
             return error;
         // An order that was asked for before may still part the two songs.
         if (mashups.joining())
             calculation.reset();
         editing.reset();
-        latestMashup = std::move(started);
-        latestMashupEntry.clear();
+        rememberMashup(recipe);
         forgetMashupNotices();
         return {};
     }
@@ -2873,7 +2906,7 @@ struct Room::Impl
         auto error = startMashup(recipe);
         if (!error)
             return;
-        latestMashup = {generateId(), recipe.voice.name, recipe.base.name, Mashup{}};
+        rememberMashup(recipe);
         tellMashup({Notice::Tone::Error, std::move(error->message), {}, recipe});
     }
     void cancelMashup()
@@ -2887,8 +2920,16 @@ struct Room::Impl
         if (!latestMashup || (!latestMashupEntry.empty() && !isQueued(latestMashupEntry)))
             return {};
         auto last = *latestMashup;
+        last.voice = currentName(latestVoice, last.voice);
+        last.base = currentName(latestBase, last.base);
         if (auto *now = std::get_if<Mashup>(&last.now))
+        {
             *now = mashups.state().value_or(Mashup{});
+            now->voice = last.voice;
+            now->base = last.base;
+        }
+        else if (auto &notice = std::get<Notice>(last.now); latestIsBridge && notice.tone == Notice::Tone::Success)
+            notice.text = Mashups::bridgeNotice(last.voice, last.base);
         return last;
     }
     // Only about the last one.
@@ -2957,7 +2998,9 @@ struct Room::Impl
                 entry.fixed = false;
             std::erase_if(shown.media, [this](const MediaItem &media) {
                 const auto known = read.find(media.id);
-                return known != read.end() && known->second.own;
+                // Reading a file is automatic. Changing the tags it came with is a visible edit.
+                return known != read.end() && known->second.own && media.title == known->second.media.title &&
+                       media.artist == known->second.media.artist;
             });
             std::ranges::sort(shown.tracks, {}, &Track::id);
             for (auto &track : shown.tracks)
@@ -3266,7 +3309,7 @@ struct Room::Impl
         song.clip.id = known == memory.end() ? generateId() : known->second.clipId;
         song.clip.mediaId = mediaId;
         song.trackId = known == memory.end() ? generateId() : known->second.trackId;
-        song.name = item.title.empty() ? stem(entry.fileName) : item.title;
+        song.name = shownName(&item, entry.fileName);
         song.artist = item.artist;
         song.fileSamples = item.durationSamples;
         song.bridge = bridgeOf(item);
@@ -3726,9 +3769,9 @@ struct Room::Impl
             song != timeline().songs.end())
             return describe(*song);
         if (const auto *item = mediaOf(entry, project()))
-            return {entry.id, item->title.empty() ? stem(entry.fileName) : item->title, item->artist,
+            return {entry.id, shownName(item, entry.fileName), item->artist,
                     double(item->durationSamples) / timeline().sampleRate, factsOf(item->id).bpm};
-        return {entry.id, stem(entry.fileName), {}, {}, {}};
+        return {entry.id, shownName(nullptr, entry.fileName), {}, {}, {}};
     }
 
     State state()
@@ -3830,7 +3873,11 @@ struct Room::Impl
             auto neighbours = neighboursIn(project().queue, songs);
             mashups.offer(std::move(songs), std::move(neighbours), std::move(made));
         }
-        now.mashup = mashups.state();
+        const auto last = lastMashup();
+        if (last && std::holds_alternative<Mashup>(last->now))
+            now.mashup = std::get<Mashup>(last->now);
+        else
+            now.mashup = mashups.state();
         if (mashups.isChoosing())
             for (const auto &entry : project().queue)
                 if (isMashup(entry))
@@ -3842,6 +3889,11 @@ struct Room::Impl
         for (const auto &shown : notices)
         {
             now.notices.push_back(shown.notice);
+            if (shown.mashup && last && std::holds_alternative<Notice>(last->now))
+                now.notices.back().text = std::get<Notice>(last->now).text;
+            if (!shown.stillPlaying.empty())
+                if (const auto name = currentName(shown.stillPlaying); !name.empty())
+                    now.notices.back().text += " " + name + " continua tocando.";
             // The reason can change during the same wait. Keep the notice the person can dismiss.
             if (shown.notice.id == waitingNotice && mashups.isMaking())
                 now.notices.back().text = isReading()
@@ -3936,6 +3988,10 @@ std::optional<CommandError> Room::move(const Id &song, const std::optional<Id> &
 std::optional<CommandError> Room::remove(const Id &song)
 {
     return impl_->remove(song);
+}
+std::optional<CommandError> Room::editSongInfo(const Id &song, std::string title, std::string artist)
+{
+    return impl_->editSongInfo(song, std::move(title), std::move(artist));
 }
 std::optional<CommandError> Room::requeueSong(const Id &song, const std::optional<Id> &after)
 {

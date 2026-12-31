@@ -361,6 +361,8 @@ class Control
     // leaves the list of the songs that played (ADR 0014).
     virtual std::optional<CommandError> requeueSong(const Id &song, const std::optional<Id> &after) = 0;
     virtual std::optional<CommandError> remove(const Id &song) = 0;
+    // Updates every occurrence of the same media in one undo step. An empty title shows the file name.
+    virtual std::optional<CommandError> editSongInfo(const Id &song, std::string title, std::string artist) = 0;
     virtual void retryNotice(const Id &notice) = 0;
     virtual void dismissNotice(const Id &notice) = 0;
     // The song becomes the next one, as with move(). A suggestion that no longer holds is refused.

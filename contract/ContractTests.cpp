@@ -1099,6 +1099,7 @@ TEST_CASE("Every wire edit matches the typed edit, including undo and redo")
         {ReorderTrackCommand{a, 1}, {{"trackId", a}, {"newIndex", 1}}},
         {ImportMediaCommand{media, "a.wav", "abc", maxSamples},
          {{"id", media}, {"path", "a.wav"}, {"hash", "abc"}, {"durationSamples", maxSamples}}},
+        {SetMediaMetadataCommand{media, "Maré", "João"}, {{"mediaId", media}, {"title", "Maré"}, {"artist", "João"}}},
         {CreateClipCommand{clip, a, media, 1.25, 17, 96000, 0.25, 0.5},
          {{"id", clip},
           {"trackId", a},

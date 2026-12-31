@@ -3,6 +3,7 @@
 #include "ClipFades.h"
 #include "ClipTime.h"
 #include "Curves.h"
+#include "QueueChanges.h"
 #include "Transition.h"
 
 #include <algorithm>
@@ -384,10 +385,12 @@ Timeline readTimeline(const ProjectSnapshot &project)
             const auto entry = std::ranges::find(project.queue, clip.id, &QueueEntry::clipId);
             if (entry == project.queue.end())
                 continue;
-            PlacedSong song{entry->id, clip, track.id, track.name, {}, track.mixer.volumeDb, 0, 0, 0};
+            PlacedSong song{entry->id, clip, track.id, {}, {}, track.mixer.volumeDb, 0, 0, 0};
             if (const auto media = std::ranges::find(project.media, clip.mediaId, &MediaItem::id);
                 media != project.media.end())
             {
+                // The track keeps its own name when the person edits the media.
+                song.name = shownName(&*media, entry->fileName);
                 song.artist = media->artist;
                 song.fileSamples = media->durationSamples;
                 song.bridge = bridgeOf(*media);

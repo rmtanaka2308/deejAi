@@ -125,6 +125,50 @@ TEST_CASE("Effect registry exposes all Phase 1 effect types", "[command_bus]")
     REQUIRE(findEffectType("unknown_fx") == nullptr);
 }
 
+TEST_CASE("Editing both media tags is one undo step and leaves the mix alone", "[command_bus]")
+{
+    Fixture f;
+    const auto before = f.bus.snapshot();
+    auto after = before;
+    after.media.front().title = "Maré";
+    after.media.front().artist = "João";
+    const SetMediaMetadataCommand edit{f.mediaId, "Maré", "João"};
+    CHECK(commandName(edit) == "set_media_metadata");
+    REQUIRE(f.bus.execute(edit).ok);
+    const auto changes = f.bus.changes(1);
+    REQUIRE(changes);
+    REQUIRE(changes->media.size() == 1);
+    CHECK(changes->media.front().item == after.media.front());
+    CHECK_FALSE(f.bus.onlyQueueChanged());
+    const auto revision = f.bus.revision();
+    REQUIRE(f.bus.execute(edit).ok);
+    CHECK(f.bus.revision() == revision);
+    requireUndoRedoRoundTrip(f.bus, before, after);
+    REQUIRE(f.bus.execute(SetMediaMetadataCommand{f.mediaId, "", ""}).ok);
+    requireUndoRedoRoundTrip(f.bus, after, before);
+}
+
+TEST_CASE("Invalid media tag edits leave the project and its history intact", "[command_bus]")
+{
+    Fixture f;
+    const auto before = f.bus.snapshot();
+    const auto revision = f.bus.revision();
+    const auto reject = [&](const SetMediaMetadataCommand &edit, ErrorCode code) {
+        const auto result = f.bus.execute(edit);
+        REQUIRE(result.error);
+        CHECK(result.error->code == code);
+        CHECK(f.bus.revision() == revision);
+        CHECK(f.bus.snapshot() == before);
+    };
+    reject({"bad", "", ""}, ErrorCode::InvalidId);
+    reject({generateId(), "", ""}, ErrorCode::NotFound);
+    for (const auto &bad : {std::string("a\0b", 3), std::string("\xc3\x28")})
+    {
+        reject({f.mediaId, bad, "Artist"}, ErrorCode::InvalidValue);
+        reject({f.mediaId, "Title", bad}, ErrorCode::InvalidValue);
+    }
+}
+
 TEST_CASE("Track commands: add, rename, reorder, remove and invalid cases", "[command_bus]")
 {
     CommandBus bus;

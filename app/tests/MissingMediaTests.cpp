@@ -164,6 +164,10 @@ struct StubRoom final : room::Control
     {
         return std::nullopt;
     }
+    std::optional<CommandError> editSongInfo(const Id &, std::string, std::string) override
+    {
+        return std::nullopt;
+    }
     void retryNotice(const Id &) override
     {
     }

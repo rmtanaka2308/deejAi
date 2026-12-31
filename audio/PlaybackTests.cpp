@@ -2566,6 +2566,7 @@ TEST_CASE_METHOD(Fixture, "Incremental edits and rebuilds agree after command se
     run(SetClipSpeedCommand{first, 1});
     compare();
     const auto dry = engine.render(0, 24000);
+    run(SetMediaMetadataCommand{media, "Maré", "Nina"});
     run(AddBusCommand{x, "X"});
     run(AddBusCommand{y, "Y"});
     run(RouteBusCommand{x, y});
