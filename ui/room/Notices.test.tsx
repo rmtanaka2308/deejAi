@@ -35,7 +35,7 @@ afterEach(() => {
 })
 
 const added = (id: string, actions: Notice['actions'] = ['undo', 'dismiss']): Notice =>
-  ({ id, tone: 'success', text: 'Mashup adicionado ao fim da fila.', actions })
+  ({ id, tone: 'success', text: 'Mashup adicionado entre “Maré” e “Lume”.', actions })
 
 function open(notices: Notice[]) {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)

@@ -68,12 +68,12 @@ export async function testMashup(expect: Expect) {
   await choose('Escolher voz', 'Pulso')
   expect(find('Voz: tocando agora, Maré')?.getAttribute('aria-pressed') === 'false', 'manual choice clears shortcut pressed state', find('Voz: tocando agora, Maré')?.outerHTML ?? '')
   await accepts('pulso', 'brisa', 'after choosing Pulso manually for the voice')
-  await use('Escolher Pulso sobre Cais')
+  await use('Escolher Lume sobre Maré')
   focusIs('Escolher voz', 'after choosing a suggestion')
-  await accepts('pulso', 'cais', 'after choosing the suggestion of Pulso over Cais')
+  await accepts('lume', 'mare', 'after choosing the suggestion of Lume over Maré')
   // The app found a better pair meanwhile.
   screen.show({ mashup: { ...mashup, pairs: mashup.pairs.slice(1) } })
-  await accepts('pulso', 'cais', 'with other suggestions')
+  await accepts('lume', 'mare', 'with other suggestions')
 
   focusOn(find('Escolher base')!)
   press('Escape')

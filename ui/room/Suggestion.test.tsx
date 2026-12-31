@@ -14,7 +14,7 @@ const starts = (html: string, card: RegExp) => html.split(card).slice(1).map(ins
 it.each([
   ['the next song', playing.state, /<div class="row ghost"[^>]*>/, 1, ['lucide-move-right', 'Transição']],
   ['the editor', editing.state, /<div class="offer"[^>]*>/, 1, ['lucide-move-right', 'Transição']],
-  ['the pairs of a mashup', mashup.state, /<li(?: class="chosen")?>(?=<div class="grow">)/, 4, ['lucide-layers', 'Mashup']],
+  ['the pairs of a mashup', mashup.state, /<li(?: class="chosen")?>(?=<div class="grow">)/, 3, ['lucide-layers', 'Mashup']],
 ] as const)('starts the card with an icon and the kind: %s', (_, state, card, count, kind) => {
   expect(starts(show(state).html, card)).toEqual(Array(count).fill(kind))
 })

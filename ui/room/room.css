@@ -452,7 +452,7 @@
 .room .mix-end { display: flex; flex-wrap: wrap; gap: var(--space-sm); }
 .room .mix-end > p { flex-basis: 100%; }
 .room .mix-end .mix-part { flex: 1 1 30ch; align-content: start; }
-.room .mix-end .mix-part:first-child { flex-grow: 2; }
+.room .mix-end .mix-lyrics { flex-grow: 2; }
 .room .mix-end .mix-part > button { justify-self: start; }
 .room .mix-end [role="radio"] { padding: var(--space-xs) var(--space-sm); text-align: left; line-height: 1.25; }
 .room .mix-length { display: grid; gap: 2px; }

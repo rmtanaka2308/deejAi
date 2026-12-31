@@ -35,6 +35,7 @@ export function Room({ state, act, levels, readSpectrum }: {
     [state.notices, copyProblem, missing, allMissing])
   const song = playback?.song, to = playback?.mix?.to
   const songs = useMemo(() => songsOf({ played, playback: song && { song, mix: to && { to } }, queue }), [played, song, to, queue])
+  const mashupSongs = useMemo(() => songsOf({ playback: song && { song, mix: to && { to } }, queue }), [song, to, queue])
   const nowSong = to ?? song
   const nextSong = nextSongOf(queue)
   const choosingMashups = mashup?.kind === 'choosing' ? mashup.mashups : undefined
@@ -212,7 +213,7 @@ export function Room({ state, act, levels, readSpectrum }: {
       {mashup?.kind === 'choosing' ? <section className="queue" aria-label="Fila">
         <div className="row"><AutoMode shuffle={shuffle} /></div>
         <Notices notices={notices} canUndo={canUndo} act={act} />
-        <MashupChoice pairs={mashup.pairs} mashups={mashupIds} songs={songs} currentId={nowSong?.id} nextId={nextSong?.id} act={act} say={say} />
+        <MashupChoice pairs={mashup.pairs} mashups={mashupIds} songs={mashupSongs} currentId={nowSong?.id} nextId={nextSong?.id} act={act} say={say} />
       </section>
       : <Queue queue={queue} played={played} current={(to ?? song)?.id} notices={notices} canUndo={canUndo}
         busy={work && mashupWaits(work)} counting={!!playback && playback.state !== 'stopped'} automaticOrder={automaticOrder} shuffle={shuffle}

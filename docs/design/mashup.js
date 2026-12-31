@@ -171,7 +171,7 @@ function notice() {
   const message = {
     download:'Baixando o modelo · 84 MB', working:'Separando as músicas', ready:forTransition?'Partes prontas':'Prévia pronta',
     cancelled:'Separação cancelada', error:'Não foi possível separar as músicas.',
-    declined:'Nada foi baixado.', accepted:'Mashup adicionado ao fim da fila.', undone:'Edição desfeita.',
+    declined:'Nada foi baixado.', accepted:'Mashup adicionado entre “Maré” e “Lume”.', undone:'Edição desfeita.',
     fallback:'As partes não ficaram prontas a tempo. A Sala usou a troca de graves sem parar o som.'
   }[job]
   if (!message) return ''
@@ -389,7 +389,7 @@ document.addEventListener('click',event=>{
     case 'accept':
       save({mix:{name:pairName(),time:'00:24'}})
       job='accepted'; open=false; playing=false
-      return render('undo','Mashup adicionado ao fim da fila')
+      return render('undo','Mashup adicionado entre “Maré” e “Lume”')
     case 'undo': case 'redo': return changeHistory(action==='undo')
     case 'transition':
       open=false; playing=false; late=false

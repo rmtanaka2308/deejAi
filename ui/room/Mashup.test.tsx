@@ -41,7 +41,7 @@ it('offers shortcuts for Tocando agora and Próxima in both Voz and Base, remove
   const page = show(scenes.mashup.state)
   expect(page.text).toContain('Mashup Voz de uma música sobre a base de outra')
   // Tocando agora (Maré) and Próxima (Brisa) are offered as shortcuts in both selectors and removed from the <select> options.
-  const remaining = ['Cais', 'Lume', 'Pulso']
+  const remaining = ['Lume', 'Pulso']
   expect(list(page.html, 'Escolher voz')).toEqual({ songs: remaining, chosen: [], blocked: ['Lume'] })
   expect(list(page.html, 'Escolher base')).toEqual({ songs: remaining, chosen: ['Lume'], blocked: [] })
   expect(group(page.html, 'Voz')).toContain('Maré')
@@ -59,7 +59,14 @@ it('offers shortcuts for Tocando agora and Próxima in both Voz and Base, remove
   expect(page.text).toContain('Sugestões')
   expect(page.text).toContain('O tom combina se a voz subir um pouco.')
   expect(page.names.filter(name => name.startsWith('Escolher')))
-    .toEqual(['Escolher Brisa sobre Pulso', 'Escolher Lume sobre Maré', 'Escolher Pulso sobre Cais'])
+    .toEqual(['Escolher Brisa sobre Pulso', 'Escolher Lume sobre Maré'])
+})
+
+it('leaves out played songs and suggestions that use them', () => {
+  const pair = { voiceId: 'pulso', baseId: 'cais', reason: 'Ritmos parecidos e tons que combinam.' }
+  const page = show({ ...scenes.mashup.state, mashup: { kind: 'choosing', pairs: [pair] } })
+  expect(page.names).not.toContain('Escolher Pulso sobre Cais')
+  expect(page.text).toContain('Nenhum par combina por enquanto. Adicione mais músicas.')
 })
 
 it('leaves out of the lists and blocks in shortcuts the songs that are mashups already', () => {
@@ -132,19 +139,20 @@ it('handles bridge mashups, transitions, missing songs and duplicates in shortcu
   expect(noPlayback.explanation('Voz: tocando agora')).toBe('Nenhuma música está tocando agora.')
 
   // Same song appearing as both current and next does not duplicate the shortcut target or the options.
-  // Default pair is (Cais, Maré), so Base holds Tocando agora (Maré) and Voz blocks Maré as already chosen.
+  // Default pair is (Maré, Brisa): Voz holds Tocando agora (Maré), which blocks Maré in Base, and Próxima is a duplicate.
   const duplicate = show({
     ...scenes.mashup.state,
     queue: [{ ...scenes.mashup.state.playback!.song, ready: true }, ...scenes.mashup.state.queue],
     mashup: choose,
   })
-  expect(duplicate.button('Base: tocando agora, Maré').props).toMatchObject({ 'aria-pressed': true })
-  expect(duplicate.button('Voz: tocando agora, Maré').props).toMatchObject({ 'aria-disabled': true })
+  expect(duplicate.button('Voz: tocando agora, Maré').props).toMatchObject({ 'aria-pressed': true })
+  expect(duplicate.button('Base: tocando agora, Maré').props).toMatchObject({ 'aria-disabled': true })
+  expect(duplicate.explanation('Base: tocando agora, Maré')).toBe('Esta música já está escolhida na voz.')
   expect(duplicate.button('Voz: próxima').props).toMatchObject({ 'aria-disabled': true })
   expect(duplicate.button('Base: próxima').props).toMatchObject({ 'aria-disabled': true })
   expect(duplicate.explanation('Voz: próxima')).toBe('É a mesma música que está tocando agora.')
-  expect(list(duplicate.html, 'Escolher voz').songs).toEqual(['Cais', 'Brisa', 'Lume', 'Pulso'])
-  expect(list(duplicate.html, 'Escolher base').songs).toEqual(['Cais', 'Brisa', 'Lume', 'Pulso'])
+  expect(list(duplicate.html, 'Escolher voz').songs).toEqual(['Brisa', 'Lume', 'Pulso'])
+  expect(list(duplicate.html, 'Escolher base').songs).toEqual(['Brisa', 'Lume', 'Pulso'])
 })
 
 it('keeps both shortcuts working when only the current and next songs exist', () => {
@@ -223,8 +231,8 @@ it('brings what the engine says of the mashup and of its end', async () => {
     ['"mashup":{"kind":"choosing","mashups":["s2"],"pairs":[]},"notices":[],', { mashup: { kind: 'choosing', pairs: [], mashups: ['s2'] } }],
     ['"mashup":{"base":"Lume","kind":"making","progress":0.42,"step":"separating","voice":"Maré"},"notices":[],',
       { mashup: { kind: 'making', voice: 'Maré', base: 'Lume', step: 'separating', progress: 0.42 } }],
-    ['"notices":[{"actions":["undo","dismiss"],"id":"n1","text":"Mashup adicionado ao fim da fila.","tone":"success"}],',
-      { notices: [{ id: 'n1', tone: 'success', text: 'Mashup adicionado ao fim da fila.', actions: ['undo', 'dismiss'] }] }],
+    ['"notices":[{"actions":["undo","dismiss"],"id":"n1","text":"Mashup adicionado entre “Maré” e “Lume”.","tone":"success"}],',
+      { notices: [{ id: 'n1', tone: 'success', text: 'Mashup adicionado entre “Maré” e “Lume”.', actions: ['undo', 'dismiss'] }] }],
   ]
   for (const [part, expected] of states) {
     const { state, leave } = connect(said(part))

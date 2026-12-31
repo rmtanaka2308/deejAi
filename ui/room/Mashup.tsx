@@ -34,15 +34,16 @@ export const MashupChoice = memo(function MashupChoice({
     if (voices.current && !voices.current.disabled) voices.current.focus()
     else panel.current?.querySelector<HTMLElement>('button:not([aria-disabled="true"]), select:not(:disabled)')?.focus()
   }, [])
-  // What the person sees does not change by itself. While no pair fits, the first one that does comes in.
-  const [asked, setAsked] = useState<Pair | undefined>(pairs[0])
-  if (!asked && pairs.length) setAsked(pairs[0])
   const byId = new Map(songs.map(song => [song.id, song]))
   const excluded = new Set(mashups)
   const originals = [...byId.values()].filter(({ id }) => !excluded.has(id))
   const here = (pair?: Pair) => pair && pair.voiceId !== pair.baseId &&
     [pair.voiceId, pair.baseId].every(id => byId.has(id) && !excluded.has(id)) ? pair : undefined
-  const { voiceId, baseId } = here(asked) ?? here(pairs[0]) ?? {
+  const validPairs = pairs.filter(pair => here(pair))
+  // What the person sees does not change by itself. While no pair fits, the first one that does comes in.
+  const [asked, setAsked] = useState<Pair | undefined>(validPairs[0])
+  if (!asked && validPairs.length) setAsked(validPairs[0])
+  const { voiceId, baseId } = here(asked) ?? here(validPairs[0]) ?? {
     voiceId: originals[0]?.id ?? '',
     baseId: originals[1]?.id ?? '',
   }
@@ -135,8 +136,8 @@ export const MashupChoice = memo(function MashupChoice({
       {selector('base', baseId, voiceId, baseId => setAsked({ voiceId, baseId }))}
     </div>
     {voice && !missing && <MashupEnd voice={voice} line={line} short={short} pickLine={setLine} pickShort={setShort} />}
-    {pairs.length ? <h3>Sugestões</h3> : <p className="soft">Nenhum par combina por enquanto. Adicione mais músicas.</p>}
-    {pairs.length > 0 && <ul className="strip">{pairs.map(pair => {
+    {validPairs.length ? <h3>Sugestões</h3> : <p className="soft">Nenhum par combina por enquanto. Adicione mais músicas.</p>}
+    {validPairs.length > 0 && <ul className="strip">{validPairs.map(pair => {
       const isChosen = pair.voiceId === voiceId && pair.baseId === baseId
       const names = { voice: name(pair.voiceId), base: name(pair.baseId) }
       return <li key={pair.voiceId + pair.baseId} className={isChosen ? 'chosen' : undefined}>

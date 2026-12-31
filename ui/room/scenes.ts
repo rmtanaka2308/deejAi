@@ -162,8 +162,7 @@ export const scenes = {
       mashup: { kind: 'choosing', pairs: [
         { voiceId: 'mare', baseId: 'lume', reason: 'Mesmo ritmo e tom.' },
         { voiceId: 'brisa', baseId: 'pulso', reason: 'O tom combina se a voz subir um pouco.' },
-        { voiceId: 'lume', baseId: 'mare', reason: 'Mesmo ritmo e tom.' },
-        { voiceId: 'pulso', baseId: 'cais', reason: 'Ritmos parecidos e tons que combinam.' },
+        { voiceId: 'lume', baseId: 'mare', reason: 'O tom combina se a voz subir um pouco.' },
       ] },
     },
   },
@@ -178,7 +177,7 @@ export const scenes = {
     state: {
       ...calm,
       queue: [...calm.queue, { ...queued({ id: 'mashup', name: 'Voz de Maré com a base de Lume', seconds: 24 }), fixed: true }],
-      notices: [{ id: 'mashup', tone: 'success', text: 'Mashup adicionado ao fim da fila.', actions: ['undo', 'dismiss'] }],
+      notices: [{ id: 'mashup', tone: 'success', text: 'Mashup adicionado entre “Maré” e “Lume”.', actions: ['undo', 'dismiss'] }],
     },
   },
   mashupFailed: {

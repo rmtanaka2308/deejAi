@@ -55,7 +55,7 @@ export function MashupEnd({ voice, line, short, pickLine, pickShort }: {
     select.current?.focus()
   }
   return <div className="mix-end">
-    <div className="mix-part" role="group" aria-label="Até onde vai o mashup">
+    <div className="mix-part mix-lyrics" role="group" aria-label="Até onde vai o mashup">
       <strong aria-hidden="true">Até onde vai o mashup</strong>
       {enabled ? <>
         <NativeSelect ref={select} aria-label="Terminar depois de" aria-describedby="mashup-preview"
