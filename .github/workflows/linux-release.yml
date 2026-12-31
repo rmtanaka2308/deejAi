@@ -1,0 +1,210 @@
+name: Linux Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: 'Publicar pacote como Pre-release no GitHub'
+        required: false
+        default: true
+        type: boolean
+      release_tag:
+        description: 'Tag da release no GitHub'
+        required: false
+        default: 'linux-latest'
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    name: linux (release)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install system dependencies
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            nasm \
+            zip \
+            unzip \
+            patchelf \
+            libasound2-dev \
+            libfreetype-dev \
+            libfontconfig-dev \
+            libgtk-3-dev \
+            libwebkit2gtk-4.1-dev \
+            libx11-dev \
+            libxcomposite-dev \
+            libxcursor-dev \
+            libxext-dev \
+            libxinerama-dev \
+            libxrandr-dev \
+            libxrender-dev
+          clang++ --version
+          cmake --version
+          ninja --version
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22.24.0'
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Configure vcpkg binary cache path
+        id: vcpkg-path
+        shell: bash
+        run: |
+          cache_dir="$RUNNER_TEMP/vcpkg-archives"
+          mkdir -p "$cache_dir"
+          echo "VCPKG_DEFAULT_BINARY_CACHE=$cache_dir" >> "$GITHUB_ENV"
+          echo "image=${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore vcpkg binary cache
+        id: vcpkg-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
+          key: linux-x64-vcpkg-${{ steps.vcpkg-path.outputs.image }}-${{ hashFiles('vcpkg.json', 'cmake/vcpkg-toolchain.cmake', 'cmake/ports/**') }}
+          restore-keys: |
+            linux-x64-vcpkg-${{ steps.vcpkg-path.outputs.image }}-
+            linux-x64-vcpkg-
+
+      - name: Configure (Release)
+        shell: bash
+        run: cmake --preset linux-release -DBUILD_TESTING=OFF
+
+      - name: Build deejai_app (Release)
+        shell: bash
+        run: cmake --build --preset linux-release --target deejai_app --parallel 4
+
+      - name: Package Linux bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          art_dir="out/lr/app/deejai_app_artefacts/Release"
+          if [ ! -d "$art_dir" ]; then
+            art_dir="out/lr/app/deejai_app_artefacts"
+          fi
+          echo "Packaging from: $art_dir"
+          ls -la "$art_dir"
+
+          stage="dist/deejAi-linux-x64"
+          rm -rf dist
+          mkdir -p "$stage/lib"
+          cp -a "$art_dir/." "$stage/"
+
+          # Copy any shared libraries from the build tree (e.g. libonnxruntime.so*)
+          # into lib/ and rewrite RPATH so the bundle is relocatable.
+          for bin in "$stage/deejAi" "$stage/deejai_separator"; do
+            if [ ! -f "$bin" ]; then
+              echo "Missing expected binary: $bin"
+              exit 1
+            fi
+            while IFS= read -r lib_path; do
+              [ -n "$lib_path" ] || continue
+              base="$(basename "$lib_path")"
+              cp -L "$lib_path" "$stage/lib/$base"
+            done < <(ldd "$bin" | awk -v prefix="$PWD/out/" '$3 ~ "^"prefix { print $3 }' | sort -u)
+            patchelf --set-rpath '$ORIGIN:$ORIGIN/lib' "$bin"
+          done
+
+          # Also rewrite RPATH on bundled shared libraries if any were copied.
+          for so in "$stage"/lib/*.so*; do
+            [ -f "$so" ] || continue
+            patchelf --set-rpath '$ORIGIN' "$so" || true
+          done
+
+          echo "--- Verifying ldd ---"
+          for bin in "$stage/deejAi" "$stage/deejai_separator"; do
+            echo "== $bin =="
+            ldd "$bin"
+            if ldd "$bin" | grep -E "not found|$PWD/out/"; then
+              echo "ERROR: unresolved or non-relocatable library in $bin"
+              exit 1
+            fi
+          done
+
+          echo "--- Smoke-testing deejai_separator ---"
+          set +e
+          sep_out="$("$stage/deejai_separator")"
+          sep_code=$?
+          set -e
+          echo "deejai_separator exit=$sep_code output=$sep_out"
+          test "$sep_code" -eq 2
+
+          cat > "$stage/README-Linux.txt" <<'EOF'
+          deejAi (Linux x86_64)
+
+          Dependências de sistema (Ubuntu 24.04 / Debian):
+            sudo apt install libasound2t64 libgtk-3-0t64 libwebkit2gtk-4.1-0
+
+          Como executar:
+            ./deejAi
+          EOF
+
+          tar -C dist -czf dist/deejAi-linux-x64.tar.gz deejAi-linux-x64
+          (cd dist && sha256sum deejAi-linux-x64.tar.gz > deejAi-linux-x64.tar.gz.sha256)
+          ls -lh dist/deejAi-linux-x64.tar.gz dist/deejAi-linux-x64.tar.gz.sha256
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: deejAi-linux-x64
+          path: |
+            dist/deejAi-linux-x64.tar.gz
+            dist/deejAi-linux-x64.tar.gz.sha256
+          retention-days: 14
+
+      - name: Publish GitHub Pre-release
+        if: ${{ inputs.publish_release != false }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag || 'linux-latest' }}
+        run: |
+          set -euo pipefail
+          short_sha="$(git rev-parse --short HEAD)"
+          commit_msg="$(git log -1 --pretty=%s)"
+          notes="Build Linux (x86_64, Ubuntu 24.04, Release) gerado a partir de \`${short_sha}\`: ${commit_msg}
+
+          ### Como usar
+          \`\`\`bash
+          tar -xzf deejAi-linux-x64.tar.gz
+          cd deejAi-linux-x64
+          ./deejAi
+          \`\`\`
+
+          Dependências no Ubuntu 24.04:
+          \`\`\`bash
+          sudo apt install libasound2t64 libgtk-3-0t64 libwebkit2gtk-4.1-0
+          \`\`\`"
+
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" \
+              dist/deejAi-linux-x64.tar.gz \
+              dist/deejAi-linux-x64.tar.gz.sha256 \
+              --clobber
+            gh release edit "$RELEASE_TAG" \
+              --title "deejAi Linux (${short_sha})" \
+              --notes "$notes" \
+              --target "$GITHUB_SHA"
+          else
+            gh release create "$RELEASE_TAG" \
+              dist/deejAi-linux-x64.tar.gz \
+              dist/deejAi-linux-x64.tar.gz.sha256 \
+              --prerelease \
+              --title "deejAi Linux (${short_sha})" \
+              --notes "$notes" \
+              --target "$GITHUB_SHA"
+          fi
