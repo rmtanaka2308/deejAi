@@ -4,6 +4,7 @@
 #include "CommandBridge.h"
 #include <functional>
 #include <juce_data_structures/juce_data_structures.h>
+#include <string>
 
 namespace deejai
 {
@@ -39,6 +40,18 @@ class Preferences
     // Whether the person accepted the terms of the model that separates songs. There is no way back from it.
     bool stemModelAccepted() const;
     void acceptStemModel();
+
+    // Audio output and headphone cue preferences.
+    std::string mainOutputDevice() const;
+    void setMainOutputDevice(std::string device);
+    std::string cueOutputDevice() const;
+    void setCueOutputDevice(std::string device);
+    // "mirror" (default) or "silent".
+    std::string cueIdleMode() const;
+    void setCueIdleMode(std::string mode);
+    // Linear cue volume in [0.0, 1.0], default 0.8.
+    double cueVolume() const;
+    void setCueVolume(double volume);
 
     // Calls it now and after every change, until another one takes its place. An empty one only stops the calls.
     void applyVolumeTo(ApplyVolume apply);

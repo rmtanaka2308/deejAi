@@ -11,6 +11,8 @@
 #include "Version.h"
 #include <algorithm>
 #include <chrono>
+#include <cmath>
+#include <cstdlib>
 #include <iostream>
 #include <mutex>
 #include <unordered_map>
@@ -67,6 +69,49 @@ juce::File localFolder()
 #else
     return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("deejAi");
 #endif
+}
+
+std::optional<std::string> queryParam(const juce::String &query, const juce::String &name)
+{
+    if (query.isEmpty())
+        return std::nullopt;
+    const auto key = name + "=";
+    for (const auto &part : juce::StringArray::fromTokens(query, "&", ""))
+    {
+        if (part.startsWith(key))
+        {
+            const auto raw = part.substring(key.length()).replaceCharacter('+', ' ');
+            return juce::URL::removeEscapeChars(raw).toStdString();
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<double> parseDoubleParam(const std::string &text)
+{
+    if (text.empty())
+        return std::nullopt;
+    char *end = nullptr;
+    const double value = std::strtod(text.c_str(), &end);
+    if (end != text.c_str() + text.size() || !std::isfinite(value))
+        return std::nullopt;
+    return value;
+}
+
+Browser::Resource jsonResource(const juce::var &value)
+{
+    const auto body = juce::JSON::toString(value, true).toStdString();
+    const auto *first = reinterpret_cast<const std::byte *>(body.data());
+    return Browser::Resource{{first, first + body.size()}, "application/json"};
+}
+
+std::string songLabelOf(const MediaItem *media, const std::string &fileName)
+{
+    if (media != nullptr && !media->title.empty())
+        return media->title;
+    const auto &fallback = !fileName.empty() ? fileName : (media != nullptr ? media->path : std::string{});
+    const auto dot = fallback.rfind('.');
+    return dot == 0 || dot == std::string::npos ? fallback : fallback.substr(0, dot);
 }
 } // namespace
 
@@ -466,6 +511,9 @@ Browser::Options App::browserOptions()
                            if (!art.has_value())
                                return std::nullopt;
                            return Browser::Resource{std::move(art->bytes), std::move(art->mimeType)};
+                       },
+                       [this](const juce::String &path) -> std::optional<Browser::Resource> {
+                           return handleAudioRoute(path);
                        })
         .withNativeFunction("projectRequest",
                             [this](const juce::Array<juce::var> &args, auto complete) {
@@ -679,6 +727,12 @@ void App::startPlayback()
                 return file != nullptr ? std::optional(StretchedFile{file->path, file}) : std::nullopt;
             });
         preferences->applyVolumeTo([this](double volumeDb, bool muted) { playback->setVolume(volumeDb, muted); });
+        if (const auto mainDevice = preferences->mainOutputDevice(); !mainDevice.empty())
+            playback->setMainOutputDevice(mainDevice);
+        playback->cue().setIdleMode(preferences->cueIdleMode() == "silent" ? CueIdleMode::Silent : CueIdleMode::Mirror);
+        playback->cue().setGain(static_cast<float>(preferences->cueVolume()));
+        if (const auto cueDevice = preferences->cueOutputDevice(); !cueDevice.empty())
+            playback->cue().setDevice(cueDevice);
         const auto syncMissing = [this] {
             if (saver != nullptr && playback != nullptr)
                 if (const auto missing = playback->missingMedia())
@@ -925,5 +979,195 @@ void App::handleAsyncUpdate()
 {
     if (jobs != nullptr)
         jobs->pump();
+}
+
+Browser::Resource App::audioStateResource() const
+{
+    auto *root = new juce::DynamicObject();
+    juce::Array<juce::var> devices;
+    if (playback != nullptr)
+        for (const auto &name : playback->outputDevices())
+            devices.add(juce::String::fromUTF8(name.c_str()));
+    root->setProperty("devices", devices);
+
+    const std::string mainDev = playback != nullptr
+                                    ? playback->mainOutputDevice()
+                                    : (preferences != nullptr ? preferences->mainOutputDevice() : std::string{});
+    const std::string cueDev = playback != nullptr
+                                   ? playback->cue().currentDevice()
+                                   : (preferences != nullptr ? preferences->cueOutputDevice() : std::string{});
+    const std::string cueIdle = playback != nullptr
+                                    ? (playback->cue().idleMode() == CueIdleMode::Silent ? "silent" : "mirror")
+                                    : (preferences != nullptr ? preferences->cueIdleMode() : std::string{"mirror"});
+    const double cueVol = preferences != nullptr
+                              ? preferences->cueVolume()
+                              : (playback != nullptr ? static_cast<double>(playback->cue().gain()) : 0.8);
+
+    root->setProperty("mainDevice", juce::String::fromUTF8(mainDev.c_str()));
+    root->setProperty("cueDevice", juce::String::fromUTF8(cueDev.c_str()));
+    root->setProperty("cueIdle", juce::String::fromUTF8(cueIdle.c_str()));
+    root->setProperty("cueVolume", cueVol);
+
+    if (playback != nullptr)
+    {
+        const auto cueStatus = playback->cue().status();
+        if (cueStatus.playing)
+        {
+            auto *playingObj = new juce::DynamicObject();
+            playingObj->setProperty("songId", juce::String::fromUTF8(cueStatus.songId.c_str()));
+            playingObj->setProperty("kind", juce::String::fromUTF8(cueStatus.kind.c_str()));
+            playingObj->setProperty("label", juce::String::fromUTF8(cueStatus.label.c_str()));
+            playingObj->setProperty("startSeconds", cueStatus.startSeconds);
+            playingObj->setProperty("endSeconds", cueStatus.endSeconds);
+            playingObj->setProperty("positionSeconds", cueStatus.positionSeconds);
+            root->setProperty("cuePlaying", juce::var(playingObj));
+        }
+        else
+        {
+            root->setProperty("cuePlaying", juce::var());
+        }
+    }
+    else
+    {
+        root->setProperty("cuePlaying", juce::var());
+    }
+
+    return jsonResource(juce::var(root));
+}
+
+std::optional<Browser::Resource> App::handleAudioRoute(const juce::String &path)
+{
+    const auto cleanPath = path.upToFirstOccurrenceOf("?", false, false);
+    const auto query = path.contains("?") ? path.fromFirstOccurrenceOf("?", false, false) : juce::String{};
+
+    if (cleanPath == "/audio/state")
+        return audioStateResource();
+
+    if (cleanPath == "/audio/config")
+    {
+        if (const auto main = queryParam(query, "main"))
+        {
+            if (playback != nullptr)
+                playback->setMainOutputDevice(*main);
+            if (preferences != nullptr)
+                preferences->setMainOutputDevice(playback != nullptr ? playback->mainOutputDevice() : *main);
+        }
+        if (const auto cue = queryParam(query, "cue"))
+        {
+            if (playback != nullptr)
+                playback->cue().setDevice(*cue);
+            if (preferences != nullptr)
+                preferences->setCueOutputDevice(playback != nullptr ? playback->cue().currentDevice() : *cue);
+        }
+        if (const auto idle = queryParam(query, "idle"))
+        {
+            const std::string normalized = (*idle == "silent") ? "silent" : "mirror";
+            if (preferences != nullptr)
+                preferences->setCueIdleMode(normalized);
+            if (playback != nullptr)
+                playback->cue().setIdleMode(normalized == "silent" ? CueIdleMode::Silent : CueIdleMode::Mirror);
+        }
+        if (const auto vol = queryParam(query, "vol"))
+        {
+            if (const auto parsed = parseDoubleParam(*vol))
+            {
+                const double clamped = std::clamp(*parsed, 0.0, 1.0);
+                if (preferences != nullptr)
+                    preferences->setCueVolume(clamped);
+                if (playback != nullptr)
+                    playback->cue().setGain(static_cast<float>(clamped));
+            }
+        }
+        return audioStateResource();
+    }
+
+    if (cleanPath == "/audio/cue/play")
+    {
+        if (session != nullptr && playback != nullptr)
+        {
+            if (const auto songId = queryParam(query, "songId"); songId.has_value() && !songId->empty())
+            {
+                const auto snapshot = session->bus().snapshot();
+                std::string mediaId;
+                std::string fileName;
+                for (const auto &entry : snapshot.queue)
+                {
+                    if (entry.id == *songId && entry.mediaId.has_value())
+                    {
+                        mediaId = *entry.mediaId;
+                        fileName = entry.fileName;
+                        break;
+                    }
+                }
+                if (mediaId.empty())
+                {
+                    for (const auto &track : snapshot.tracks)
+                    {
+                        for (const auto &clip : track.clips)
+                        {
+                            if (clip.id == *songId)
+                            {
+                                mediaId = clip.mediaId;
+                                break;
+                            }
+                        }
+                        if (!mediaId.empty())
+                            break;
+                    }
+                }
+                if (mediaId.empty())
+                    mediaId = *songId;
+
+                const MediaItem *mediaItem = nullptr;
+                for (const auto &item : snapshot.media)
+                {
+                    if (item.id == mediaId)
+                    {
+                        mediaItem = &item;
+                        break;
+                    }
+                }
+
+                if (mediaItem != nullptr)
+                {
+                    const auto filePath = session->files().find(mediaItem->path);
+                    const auto parseQueryDouble = [&](const juce::String &name) {
+                        const auto raw = queryParam(query, name);
+                        if (!raw.has_value())
+                            return 0.0;
+                        return parseDoubleParam(*raw).value_or(0.0);
+                    };
+                    const double startSeconds = parseQueryDouble("start");
+                    const double endSeconds = parseQueryDouble("end");
+                    const auto kindParam = queryParam(query, "kind");
+                    const std::string kind =
+                        (kindParam.has_value() && !kindParam->empty()) ? *kindParam : std::string{"song"};
+                    const auto labelParam = queryParam(query, "label");
+                    const std::string label = (labelParam.has_value() && !labelParam->empty())
+                                                  ? *labelParam
+                                                  : songLabelOf(mediaItem, fileName);
+
+                    if (playback->cue().currentDevice().empty())
+                    {
+                        if (room != nullptr)
+                            (void)room->pause();
+                        else
+                            (void)playback->pause();
+                    }
+                    playback->cue().playFileSlice(filePath, startSeconds, endSeconds, *songId, kind, label);
+                }
+            }
+        }
+        return audioStateResource();
+    }
+
+    if (cleanPath == "/audio/cue/stop")
+    {
+        if (playback != nullptr)
+            playback->cue().stop();
+        return audioStateResource();
+    }
+
+    return std::nullopt;
 }
 } // namespace deejai

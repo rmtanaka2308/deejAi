@@ -431,4 +431,57 @@ TEST_CASE_METHOD(Folder, "Configured AI accounts persist across runs and fall ba
         CHECK_FALSE(loaded.activeAccountId.has_value());
     }
 }
+
+TEST_CASE_METHOD(Folder, "Audio output and cue preferences persist and fall back safely when damaged",
+                 "[preferences][audio]")
+{
+    {
+        Preferences preferences(file);
+        CHECK(preferences.mainOutputDevice().empty());
+        CHECK(preferences.cueOutputDevice().empty());
+        CHECK(preferences.cueIdleMode() == "mirror");
+        CHECK(preferences.cueVolume() == 0.8);
+    }
+    CHECK_FALSE(root.exists());
+
+    {
+        Preferences preferences(file);
+        preferences.setMainOutputDevice("Alto-falantes (Estéreo)");
+        preferences.setCueOutputDevice("Fones USB (DJ)");
+        preferences.setCueIdleMode("silent");
+        preferences.setCueVolume(0.45);
+        CHECK(preferences.mainOutputDevice() == "Alto-falantes (Estéreo)");
+        CHECK(preferences.cueOutputDevice() == "Fones USB (DJ)");
+        CHECK(preferences.cueIdleMode() == "silent");
+        CHECK(preferences.cueVolume() == 0.45);
+    }
+    {
+        Preferences preferences(file);
+        CHECK(preferences.mainOutputDevice() == "Alto-falantes (Estéreo)");
+        CHECK(preferences.cueOutputDevice() == "Fones USB (DJ)");
+        CHECK(preferences.cueIdleMode() == "silent");
+        CHECK(preferences.cueVolume() == 0.45);
+
+        preferences.setMainOutputDevice("");
+        preferences.setCueOutputDevice("");
+        preferences.setCueIdleMode("invalid");
+        preferences.setCueVolume(2.5);
+        CHECK(preferences.mainOutputDevice().empty());
+        CHECK(preferences.cueOutputDevice().empty());
+        CHECK(preferences.cueIdleMode() == "mirror");
+        CHECK(preferences.cueVolume() == 1.0);
+        preferences.setCueVolume(-0.5);
+        CHECK(preferences.cueVolume() == 0.0);
+    }
+
+    const juce::String badVol = GENERATE("", "loud", "nan", "inf", "-0.1", "1.5");
+    CAPTURE(badVol.toStdString());
+    write("<PROPERTIES><VALUE name=\"cueIdleMode\" val=\"unknown\"/><VALUE name=\"cueVolume\" val=\"" + badVol +
+          "\"/></PROPERTIES>");
+    {
+        Preferences preferences(file);
+        CHECK(preferences.cueIdleMode() == "mirror");
+        CHECK(preferences.cueVolume() == 0.8);
+    }
+}
 } // namespace

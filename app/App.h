@@ -140,6 +140,8 @@ class App : public juce::JUCEApplication, private juce::AsyncUpdater
     void lookForQuestion();
     void warn(const char *title, const juce::String &message, std::function<void(int)> closed);
     void openLyricsWindow(const juce::String &url);
+    std::optional<Browser::Resource> handleAudioRoute(const juce::String &path);
+    Browser::Resource audioStateResource() const;
     void projectChanged(const ChangeEvent &event);
     void jobChanged(const JobStatus &status);
     void handleAsyncUpdate() override;

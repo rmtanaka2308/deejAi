@@ -19,6 +19,10 @@ struct AudioOutput::Impl final : juce::AudioIODeviceCallback, juce::ChangeListen
     std::atomic<int> silentFrames{0};
     bool attached = false;
     juce::String defaultName;
+    // Configured output device name; empty means follow the system default.
+    juce::String configuredDevice;
+
+    AudioMirrorTap mirrorTap;
 
     // The message thread only says where the volume goes. The way there belongs to the audio thread, except that
     // refresh() prepares it while there are no callbacks.
@@ -65,15 +69,59 @@ struct AudioOutput::Impl final : juce::AudioIODeviceCallback, juce::ChangeListen
         engine.pause();
     }
 
-    juce::String currentDefault()
+    juce::AudioIODeviceType *deviceType()
     {
         if (auto *type = manager.getCurrentDeviceTypeObject())
+            return type;
+        const auto &types = manager.getAvailableDeviceTypes();
+        return types.isEmpty() ? nullptr : types[0];
+    }
+
+    juce::String currentDefault()
+    {
+        if (auto *type = deviceType())
             return type->getDeviceNames(false)[type->getDefaultDeviceIndex(false)];
         return {};
     }
 
+    std::vector<std::string> listOutputDevices()
+    {
+        std::vector<std::string> names;
+        if (auto *type = deviceType())
+        {
+            type->scanForDevices();
+            for (const auto &name : type->getDeviceNames(false))
+                names.push_back(name.toStdString());
+        }
+        return names;
+    }
+
+    bool openNamedDevice(const juce::String &name)
+    {
+        juce::AudioDeviceManager::AudioDeviceSetup preferred;
+        preferred.outputDeviceName = name;
+        preferred.sampleRate = 48000;
+        preferred.bufferSize = 256;
+        auto error = manager.initialise(0, 2, nullptr, false, name, &preferred);
+        if (error.isEmpty() && usable() && manager.getCurrentAudioDevice()->getName() == name)
+            return true;
+
+        // Retry with the device's native sample rate and buffer size.
+        juce::AudioDeviceManager::AudioDeviceSetup nativeSetup;
+        nativeSetup.outputDeviceName = name;
+        error = manager.initialise(0, 2, nullptr, false, name, &nativeSetup);
+        return error.isEmpty() && usable() && manager.getCurrentAudioDevice()->getName() == name;
+    }
+
     bool open()
     {
+        if (configuredDevice.isNotEmpty())
+        {
+            if (openNamedDevice(configuredDevice))
+                return true;
+            // Named device unavailable; fall back to default so playback can still recover if needed.
+            manager.closeAudioDevice();
+        }
         juce::AudioDeviceManager::AudioDeviceSetup preferred;
         preferred.sampleRate = 48000;
         preferred.bufferSize = 256;
@@ -113,6 +161,7 @@ struct AudioOutput::Impl final : juce::AudioIODeviceCallback, juce::ChangeListen
         device->stop();
         projectRate = engine.sampleRate();
         deviceRate = device->getCurrentSampleRate();
+        mirrorTap.setSampleRate(deviceRate);
         ratio = projectRate / deviceRate;
         // JUCE's base latency is in input (project) samples. Only the device
         // latency needs conversion, and the equal-rate path bypasses the filter.
@@ -140,14 +189,47 @@ struct AudioOutput::Impl final : juce::AudioIODeviceCallback, juce::ChangeListen
         return true;
     }
 
+    bool selectDevice(const std::string &name)
+    {
+        const auto next = juce::String::fromUTF8(name.c_str());
+        if (next.isEmpty())
+        {
+            configuredDevice.clear();
+            return refresh(true);
+        }
+        const auto previous = configuredDevice;
+        configuredDevice = next;
+        const bool ok = refresh(true);
+        auto *device = manager.getCurrentAudioDevice();
+        if (ok && device != nullptr && device->getName() == next)
+            return true;
+        // Requested device could not be opened; keep previous configuration and report failure.
+        configuredDevice = previous;
+        if (previous.isNotEmpty() && (!ok || device == nullptr || device->getName() != previous))
+            refresh(true);
+        return false;
+    }
+
     void changeListenerCallback(juce::ChangeBroadcaster *) override
     {
         if (!attached)
             return;
-        const auto name = currentDefault();
-        const bool switched = name.isNotEmpty() && name != defaultName;
-        if (switched || !ready.load() || !usable())
-            refresh(switched);
+        if (configuredDevice.isEmpty())
+        {
+            const auto name = currentDefault();
+            const bool switched = name.isNotEmpty() && name != defaultName;
+            if (switched || !ready.load() || !usable())
+                refresh(switched);
+            return;
+        }
+        auto *device = manager.getCurrentAudioDevice();
+        const bool onFallback = device == nullptr || device->getName() != configuredDevice;
+        bool configuredAvailable = false;
+        if (onFallback)
+            if (auto *type = deviceType())
+                configuredAvailable = type->getDeviceNames(false).contains(configuredDevice);
+        if (configuredAvailable || !ready.load() || !usable())
+            refresh(true);
     }
 
     void timerCallback() override
@@ -223,6 +305,11 @@ struct AudioOutput::Impl final : juce::AudioIODeviceCallback, juce::ChangeListen
         }
         fill(out, channels, frames);
         applyGain(out, channels, frames);
+        if (channels > 0 && out[0])
+        {
+            const float *right = (channels > 1 && out[1]) ? out[1] : nullptr;
+            mirrorTap.write(out[0], right, frames);
+        }
         countSilence(out, channels, frames);
     }
 
@@ -289,7 +376,20 @@ AudioOutput::AudioOutput(PlaybackEngine &engine, juce::AudioDeviceManager &manag
 AudioOutput::~AudioOutput() = default;
 bool AudioOutput::openDefault()
 {
+    impl->configuredDevice.clear();
     return impl->refresh(true);
+}
+std::vector<std::string> AudioOutput::outputDevices() const
+{
+    return impl->listOutputDevices();
+}
+bool AudioOutput::setDevice(const std::string &name)
+{
+    return impl->selectDevice(name);
+}
+std::string AudioOutput::currentDevice() const
+{
+    return impl->configuredDevice.toStdString();
 }
 void AudioOutput::listenForSilence()
 {
@@ -310,5 +410,13 @@ bool AudioOutput::isOpen() const
 {
     // A driver may stop on its own thread. ready falls at once, attached only on the next refresh.
     return impl->attached && impl->ready.load();
+}
+AudioMirrorTap &AudioOutput::mirrorTap() noexcept
+{
+    return impl->mirrorTap;
+}
+const AudioMirrorTap &AudioOutput::mirrorTap() const noexcept
+{
+    return impl->mirrorTap;
 }
 } // namespace deejai

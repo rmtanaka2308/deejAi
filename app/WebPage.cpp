@@ -114,7 +114,7 @@ struct SpotifyLoopback
 };
 } // namespace
 
-Browser::Options pageOptions(PageFiles files, CoverLookup cover)
+Browser::Options pageOptions(PageFiles files, CoverLookup cover, AudioRoute audio)
 {
     auto spotify = std::make_shared<SpotifyLoopback>();
     return Browser::Options{}
@@ -122,7 +122,10 @@ Browser::Options pageOptions(PageFiles files, CoverLookup cover)
         .withKeepPageLoadedWhenBrowserIsHidden()
         .withUserAgent("deejAi/0.1 (https://github.com/rmtanaka2308/deejAi)")
         .withResourceProvider(
-            [files, cover = std::move(cover), spotify](const juce::String &path) -> std::optional<Browser::Resource> {
+            [files, cover = std::move(cover), audio = std::move(audio),
+             spotify](const juce::String &path) -> std::optional<Browser::Resource> {
+                if (audio && path.startsWith("/audio/"))
+                    return audio(path);
                 if (path.startsWith("/spotify/oauth/"))
                     return spotify->handle(path);
                 if (cover && path.startsWith("/cover/"))

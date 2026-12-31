@@ -9,10 +9,11 @@ namespace deejai
 struct PlaybackSession::Impl
 {
     CommandBus &bus;
-    // Destroyed in reverse order: the output stops the callbacks before the engine goes away.
+    // Destroyed in reverse order: cueOutput detaches from output before output stops callbacks before engine goes away.
     std::unique_ptr<juce::AudioDeviceManager> manager;
     PlaybackEngine engine;
     std::unique_ptr<AudioOutput> output;
+    std::unique_ptr<CueOutput> cueOutput;
     ObserverToken observer = 0;
     // From fadeOut() on, nothing plays again.
     bool leaving = false;
@@ -21,6 +22,7 @@ struct PlaybackSession::Impl
     bool loaded = false;
     // Of the app, for this output and for the next ones.
     float gain = 1;
+    std::string mainDevice;
     // Last set of missing media ids reported to `onMissingMediaChanged` (nullopt until the engine loads).
     std::optional<std::vector<Id>> lastMissing;
     std::function<void()> onMissingMediaChanged;
@@ -28,7 +30,8 @@ struct PlaybackSession::Impl
     Impl(CommandBus &session, PlaybackEngine::ResolvePath resolve, std::unique_ptr<juce::AudioDeviceManager> devices,
          PlaybackEngine::FindStretched findStretched)
         : bus(session), manager(std::move(devices)),
-          engine(std::move(resolve), 256, std::move(findStretched), PlaybackEngine::MissingFiles::retryOnEdit)
+          engine(std::move(resolve), 256, std::move(findStretched), PlaybackEngine::MissingFiles::retryOnEdit),
+          cueOutput(std::make_unique<CueOutput>(nullptr))
     {
         sync();
         // Every change reaches the bus on the message thread, which is where the engine is updated. The engine ignores
@@ -43,6 +46,7 @@ struct PlaybackSession::Impl
     ~Impl()
     {
         bus.removeObserver(observer);
+        cueOutput.reset();
         output.reset();
     }
 
@@ -56,6 +60,8 @@ struct PlaybackSession::Impl
         catch (const std::exception &)
         {
             // The engine asks for the callbacks to stop. The next snapshot rebuilds the edit.
+            if (cueOutput != nullptr)
+                cueOutput->setMirrorTap(nullptr);
             output.reset();
             loaded = false;
             return;
@@ -66,7 +72,12 @@ struct PlaybackSession::Impl
             output = std::make_unique<AudioOutput>(engine, *manager);
             output->setGain(gain);
             // Without a device, the output keeps retrying and status() reports it.
-            output->openDefault();
+            if (mainDevice.empty())
+                output->openDefault();
+            else
+                output->setDevice(mainDevice);
+            if (cueOutput != nullptr)
+                cueOutput->setMirrorTap(&output->mirrorTap());
         }
         notifyMissingIfChanged();
     }
@@ -110,6 +121,8 @@ void PlaybackSession::stretchedChanged()
 void PlaybackSession::fadeOut(std::function<void()> done)
 {
     impl->leaving = true;
+    if (impl->cueOutput != nullptr)
+        impl->cueOutput->stop();
     impl->engine.pause();
     if (impl->output == nullptr || !impl->output->isOpen())
         return done();
@@ -133,6 +146,52 @@ void PlaybackSession::setVolume(double volumeDb, bool muted)
         muted ? 0.0f : juce::Decibels::decibelsToGain(static_cast<float>(volumeDb), static_cast<float>(kMinVolumeDb));
     if (impl->output != nullptr)
         impl->output->setGain(impl->gain);
+}
+
+std::vector<std::string> PlaybackSession::outputDevices() const
+{
+    if (impl->output != nullptr)
+        return impl->output->outputDevices();
+    std::vector<std::string> names;
+    auto *type = impl->manager->getCurrentDeviceTypeObject();
+    if (type == nullptr)
+    {
+        const auto &types = impl->manager->getAvailableDeviceTypes();
+        if (!types.isEmpty())
+            type = types[0];
+    }
+    if (type != nullptr)
+    {
+        type->scanForDevices();
+        for (const auto &name : type->getDeviceNames(false))
+            names.push_back(name.toStdString());
+    }
+    return names;
+}
+
+std::string PlaybackSession::mainOutputDevice() const
+{
+    return impl->output != nullptr ? impl->output->currentDevice() : impl->mainDevice;
+}
+
+bool PlaybackSession::setMainOutputDevice(const std::string &name)
+{
+    impl->mainDevice = name;
+    if (impl->output == nullptr)
+        return true;
+    const bool ok = impl->output->setDevice(name);
+    impl->mainDevice = impl->output->currentDevice();
+    return ok;
+}
+
+CueOutput &PlaybackSession::cue()
+{
+    return *impl->cueOutput;
+}
+
+const CueOutput &PlaybackSession::cue() const
+{
+    return *impl->cueOutput;
 }
 
 std::optional<std::vector<Id>> PlaybackSession::missingMedia() const

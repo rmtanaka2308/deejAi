@@ -1,9 +1,12 @@
 #pragma once
 #include "CommandBus.h"
+#include "CueOutput.h"
 #include "PlaybackEngine.h"
 #include "Transport.h"
 #include <functional>
 #include <memory>
+#include <string>
+#include <vector>
 
 namespace juce
 {
@@ -37,6 +40,17 @@ class PlaybackSession final : public Transport
     // How loud the person hears it, from kMinVolumeDb (silence) to 0 dB. It belongs to the app: the project, its undo
     // and what it renders stay the same. It lasts as long as this object, whatever happens to the engine or the device.
     void setVolume(double volumeDb, bool muted);
+
+    // Lists available output device names from the audio backend.
+    std::vector<std::string> outputDevices() const;
+    // Configured main output device name, or "" when following the system default.
+    std::string mainOutputDevice() const;
+    // Selects the main output device ("" = system default) and reopens cleanly.
+    bool setMainOutputDevice(const std::string &name);
+
+    // Independent headphone (Cue) output attached to the main output's lock-free mirror tap.
+    CueOutput &cue();
+    const CueOutput &cue() const;
 
     // Media items whose source file is currently missing or unreadable according to the engine.
     // Empty optional while the engine has not loaded a snapshot yet (e.g. after apply() threw). Message thread only.

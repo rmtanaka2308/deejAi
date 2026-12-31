@@ -16,7 +16,10 @@ using PageFiles = const char *(*)(const char *name, int &size);
 // Resolves `/cover/<id>` requests from the embedded page into cover art bytes and MIME type.
 using CoverLookup = std::function<std::optional<Browser::Resource>(const juce::String &id)>;
 
-Browser::Options pageOptions(PageFiles files, CoverLookup cover = {});
+// Handles `/audio/*` requests from the embedded page.
+using AudioRoute = std::function<std::optional<Browser::Resource>(const juce::String &path)>;
+
+Browser::Options pageOptions(PageFiles files, CoverLookup cover = {}, AudioRoute audio = {});
 
 // Keeps the WebView2 profile in the folder. Returns false when WebView2 is not installed.
 // Other systems have neither, so there it always returns true.

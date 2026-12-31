@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdlib>
 #include <utility>
 
 namespace deejai
@@ -15,7 +16,9 @@ constexpr auto volumeKey = "volumeDb", mutedKey = "muted", agentKey = "chatAgent
                claudeName = "claude", codexName = "codex", openRouterName = "openrouter",
                orderWaitsKey = "queueWaitsForEditor", placeKey = "chatPlace", heightKey = "chatHeight",
                widthKey = "chatWidth", sideName = "side", stemModelKey = "stemModelAccepted",
-               accountsKey = "chatAccounts";
+               accountsKey = "chatAccounts", mainOutputDeviceKey = "mainOutputDevice",
+               cueOutputDeviceKey = "cueOutputDevice", cueIdleModeKey = "cueIdleMode", cueVolumeKey = "cueVolume";
+constexpr double kDefaultCueVolume = 0.8;
 constexpr int kAccountsVersion = 1;
 
 // Where the choice of each agent is kept.
@@ -314,5 +317,62 @@ bool Preferences::stemModelAccepted() const
 void Preferences::acceptStemModel()
 {
     properties.setValue(stemModelKey, true);
+}
+
+std::string Preferences::mainOutputDevice() const
+{
+    return properties.getValue(mainOutputDeviceKey).toStdString();
+}
+
+void Preferences::setMainOutputDevice(std::string device)
+{
+    if (device.empty())
+        properties.removeValue(mainOutputDeviceKey);
+    else
+        properties.setValue(mainOutputDeviceKey, juce::String::fromUTF8(device.c_str()));
+}
+
+std::string Preferences::cueOutputDevice() const
+{
+    return properties.getValue(cueOutputDeviceKey).toStdString();
+}
+
+void Preferences::setCueOutputDevice(std::string device)
+{
+    if (device.empty())
+        properties.removeValue(cueOutputDeviceKey);
+    else
+        properties.setValue(cueOutputDeviceKey, juce::String::fromUTF8(device.c_str()));
+}
+
+std::string Preferences::cueIdleMode() const
+{
+    return properties.getValue(cueIdleModeKey) == "silent" ? "silent" : "mirror";
+}
+
+void Preferences::setCueIdleMode(std::string mode)
+{
+    properties.setValue(cueIdleModeKey, mode == "silent" ? "silent" : "mirror");
+}
+
+double Preferences::cueVolume() const
+{
+    if (!properties.containsKey(cueVolumeKey))
+        return kDefaultCueVolume;
+    const auto raw = properties.getValue(cueVolumeKey).trim();
+    if (raw.isEmpty())
+        return kDefaultCueVolume;
+    const auto utf8 = raw.toStdString();
+    char *end = nullptr;
+    const double saved = std::strtod(utf8.c_str(), &end);
+    if (end != utf8.c_str() + utf8.size() || !std::isfinite(saved) || saved < 0.0 || saved > 1.0)
+        return kDefaultCueVolume;
+    return saved;
+}
+
+void Preferences::setCueVolume(double volume)
+{
+    const double clamped = std::isfinite(volume) ? std::clamp(volume, 0.0, 1.0) : kDefaultCueVolume;
+    properties.setValue(cueVolumeKey, clamped);
 }
 } // namespace deejai
