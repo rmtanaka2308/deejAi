@@ -2,8 +2,9 @@ import { ArrowLeft, ArrowRightLeft, AudioLines, Check, ChevronUp, Layers, Mic } 
 import { createContext, memo, use, useLayoutEffect, useRef, useState } from 'react'
 import { NativeSelect } from '../components/NativeSelect'
 import { Action } from './Action'
+import type { AudioOutputsState, CueSliceRequest } from './audioCue'
 import { IconButton } from './IconButton'
-import { MashupEnd, voiceKey, type MashupLine } from './MashupEnd'
+import { MashupEnd, voiceKey, type MashupEndPick } from './MashupEnd'
 import { songColors } from './songColors'
 import type { MashupPair, MashupWork, RoomAction, Song } from './state'
 import { SuggestionKind } from './Suggestion'
@@ -23,9 +24,18 @@ export const MashupButton = ({ busy, act }: Act & { busy?: string }) =>
 
 /** Chooses the two songs of a mashup, in the place of the queue. Drawn again only when the songs or the pairs change. */
 export const MashupChoice = memo(function MashupChoice({
-  pairs, mashups = [], songs, currentId, nextId, act, say,
+  pairs, mashups = [], songs, currentId, nextId, playbackPosition, audioState, onPlayCue, onStopCue, act, say,
 }: Act & {
-  pairs: MashupPair[], mashups?: string[], songs: Song[], currentId?: string, nextId?: string, say: (text: string) => void
+  pairs: MashupPair[]
+  mashups?: string[]
+  songs: Song[]
+  currentId?: string
+  nextId?: string
+  playbackPosition?: number
+  audioState?: AudioOutputsState | null
+  onPlayCue?: (request: CueSliceRequest) => Promise<AudioOutputsState | null>
+  onStopCue?: () => Promise<AudioOutputsState | null>
+  say: (text: string) => void
 }) {
   const panel = useRef<HTMLElement>(null)
   const voices = useRef<HTMLSelectElement>(null)
@@ -48,10 +58,10 @@ export const MashupChoice = memo(function MashupChoice({
     baseId: originals[1]?.id ?? '',
   }
   const voice = byId.get(voiceId)
-  const [line, setLine] = useState<MashupLine>()
+  const [endPick, setEndPick] = useState<MashupEndPick>()
   const [short, setShort] = useState(false)
   // The end of one voice says nothing of another.
-  if (line && (!voice || line.key !== voiceKey(voice))) setLine(undefined)
+  if (endPick && (!voice || endPick.key !== voiceKey(voice))) setEndPick(undefined)
   const nowRaw = currentId ? byId.get(currentId) : undefined
   const nextDuplicate = !!nextId && nextId === currentId
   const nextRaw = nextId && !nextDuplicate ? byId.get(nextId) : undefined
@@ -122,7 +132,7 @@ export const MashupChoice = memo(function MashupChoice({
       <IconButton icon={ArrowLeft} name="Voltar à fila" onClick={close} />
       <h2 className="title">Mashup</h2><small>Voz de uma música sobre a base de outra</small>
       <Action className="primary push" blocked={missing} onClick={() => act({
-        type: 'makeMashup', voiceId, baseId, ...line && { voiceEndSeconds: line.end }, ...short && { short },
+        type: 'makeMashup', voiceId, baseId, ...endPick && { voiceEndSeconds: endPick.end }, ...short && { short },
       })}>
         <Check />Aceitar mashup</Action>
     </div>
@@ -135,7 +145,18 @@ export const MashupChoice = memo(function MashupChoice({
       }} />
       {selector('base', baseId, voiceId, baseId => setAsked({ voiceId, baseId }))}
     </div>
-    {voice && !missing && <MashupEnd voice={voice} line={line} short={short} pickLine={setLine} pickShort={setShort} />}
+    {voice && !missing && <MashupEnd
+      voice={voice}
+      pick={endPick}
+      short={short}
+      voiceColor={color({ id: voice.id })}
+      playbackPosition={voice.id === currentId ? playbackPosition : undefined}
+      audioState={audioState}
+      onPlayCue={onPlayCue}
+      onStopCue={onStopCue}
+      pickEnd={setEndPick}
+      pickShort={setShort}
+    />}
     {validPairs.length ? <h3>Sugestões</h3> : <p className="soft">Nenhum par combina por enquanto. Adicione mais músicas.</p>}
     {validPairs.length > 0 && <ul className="strip">{validPairs.map(pair => {
       const isChosen = pair.voiceId === voiceId && pair.baseId === baseId
@@ -153,7 +174,7 @@ export const MashupChoice = memo(function MashupChoice({
         {isChosen ? <Check className="accent" role="img" aria-label="Par escolhido" />
           : <IconButton icon={ChevronUp} name={`Escolher ${names.voice} sobre ${names.base}`} tip="Escolher este par" onClick={() => {
             setAsked(pair)
-            setLine(undefined)
+            setEndPick(undefined)
             // This button leaves.
             voices.current!.focus()
           }} />}

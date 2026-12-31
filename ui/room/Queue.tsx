@@ -1,6 +1,7 @@
-import { Ban, createLucideIcon, FolderPlus, Layers, Play, Trash2 } from 'lucide-react'
+import { Ban, createLucideIcon, FolderPlus, Headphones, Layers, Play, Trash2 } from 'lucide-react'
 import { Fragment, memo, useId } from 'react'
 import { Action } from './Action'
+import type { AudioOutputsState, CueSliceRequest } from './audioCue'
 import { AutoMode } from './AutoMode'
 import { BridgeLink, type BridgeEntry } from './BridgeLink'
 import { ChangeButton } from './ChangeButton'
@@ -48,13 +49,23 @@ type Cells = Act & {
   editing: boolean
   /** The change to this song is about to start. */
   coming?: boolean
+  /** Separate headphone output is active, so rows offer a quick cue button. */
+  cueDeviceActive?: boolean
+  /** Song id currently playing in the headphone cue, if any. */
+  cuePlayingSongId?: string
+  onPlayCue?: (request: CueSliceRequest) => Promise<AudioOutputsState | null>
+  onStopCue?: () => Promise<AudioOutputsState | null>
   change: (press: SongPress) => void
 }
 
-function Cells({ song, place, incomingBridge, inMashup, moving, editing, coming, help, change, act }: Cells & { help?: string }) {
+function Cells({
+  song, place, incomingBridge, inMashup, moving, editing, coming,
+  cueDeviceActive, cuePlayingSongId, onPlayCue, onStopCue, help, change, act,
+}: Cells & { help?: string }) {
   const { id, name, artist, transition, transitionBlocked, blocked } = song
   const bridgeBlocked = incomingBridge ? incomingBridge.blocked : blocked
   const removeBlocked = blocked ?? (inMashup ? 'Esta música faz parte de um mashup. Tire o mashup no × primeiro.' : undefined)
+  const cuePlayingHere = Boolean(cueDeviceActive && cuePlayingSongId === id)
   return <>
     <ChangeButton icon={Play} name={`Tocar ${name} agora`} tip="Tocar agora" className="play" blocked={song.playBlocked}
       songId={id} coming={coming} change={change} data-play="" />
@@ -74,6 +85,16 @@ function Cells({ song, place, incomingBridge, inMashup, moving, editing, coming,
         aria-expanded={editing} onClick={() => act(editing ? { type: 'cancelTransition' } : { type: 'editTransition', songId: id })}>
         Transição · {shortTransition(transition)}</Action>}
     {song.seconds !== undefined && <span className="number accent">{clock(song.seconds)}</span>}
+    {cueDeviceActive && song.ready && !song.bridge && onPlayCue && onStopCue && (
+      <IconButton
+        icon={Headphones}
+        name={cuePlayingHere ? `Parar pré-escuta de ${name}` : `Pré-escutar ${name} no fone`}
+        tip={cuePlayingHere ? 'Parar pré-escuta' : 'Ouvir no fone'}
+        className={cuePlayingHere ? 'icon cue-row playing' : 'icon cue-row'}
+        aria-pressed={cuePlayingHere}
+        onClick={() => void (cuePlayingHere ? onStopCue() : onPlayCue({ songId: id, kind: 'song' }))}
+      />
+    )}
     <IconButton icon={Trash2} name={'Remover ' + name} tip="Remover" className="icon remove" blocked={removeBlocked}
       reasonId={blocked ? help : undefined} data-remove=""
       onClick={() => act({ type: 'removeSong', songId: id })} />
@@ -102,7 +123,8 @@ const Space = ({ index, end, height }: NonNullable<ReturnType<typeof useRequeue>
 
 /** Drawn again only when the queue changes, not on every tick of the playback. */
 export const Queue = memo(function Queue({
-  queue, played, current, notices, automaticOrder, shuffle, suggestionsOn, suggestion, editor, canUndo, busy, counting, coming, readSpectrum, change, act, say,
+  queue, played, current, notices, automaticOrder, shuffle, suggestionsOn, suggestion, editor, canUndo, busy, counting, coming,
+  cueDeviceActive, cuePlayingSongId, onPlayCue, onStopCue, readSpectrum, change, act, say,
 }: Act & Pick<RoomState, 'queue' | 'played' | 'notices' | 'automaticOrder' | 'shuffle' | 'suggestionsOn' | 'suggestion' | 'editor'> & {
   canUndo: boolean
   /** Why another mashup cannot start now. */
@@ -113,6 +135,10 @@ export const Queue = memo(function Queue({
   counting: boolean
   /** The change to the first song is about to start. */
   coming: boolean
+  cueDeviceActive?: boolean
+  cuePlayingSongId?: string
+  onPlayCue?: (request: CueSliceRequest) => Promise<AudioOutputsState | null>
+  onStopCue?: () => Promise<AudioOutputsState | null>
   readSpectrum?: SpectrumReader
   change: (press: SongPress) => void
   say: (text: string) => void
@@ -181,7 +207,10 @@ export const Queue = memo(function Queue({
             incomingBridge={incomingBridge} inMashup={inMashup}
             place={visual + (gap && gap.index <= visual ? 2 : 1)} moving={moving?.songId === song.id && !space ? help : undefined}
             space={space} hint={hint} editing={editor?.songId === song.id}
-            coming={coming && song.id === nextSongId} handlers={handlers} change={change} act={act} /></Fragment>
+            coming={coming && song.id === nextSongId}
+            cueDeviceActive={cueDeviceActive} cuePlayingSongId={cuePlayingSongId}
+            onPlayCue={onPlayCue} onStopCue={onStopCue}
+            handlers={handlers} change={change} act={act} /></Fragment>
         })
       })()}{gap?.index === visibleShown.length && <Space {...gap} />}</ol>
       {!!played?.length && <Played songs={played} ending={!!gap?.end} press={back.press} requeue={back.requeue} />}

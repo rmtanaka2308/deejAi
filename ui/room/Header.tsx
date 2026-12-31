@@ -1,4 +1,4 @@
-import { AlignLeft, FileMusic, FolderOpen, Info, Redo2, Save, Settings, Undo2 } from 'lucide-react'
+import { AlignLeft, FileMusic, FolderOpen, Headphones, Info, Redo2, Save, Settings, Undo2 } from 'lucide-react'
 import { use, useEffect, useRef, useState } from 'react'
 import { SettingsButton } from '../chat/setup'
 import { IconButton } from './IconButton'
@@ -7,11 +7,18 @@ import type { RoomAction, RoomState } from './state'
 const create = ['newProject', 'Novo projeto'] as const
 const saveAs = ['saveProjectAs', 'Salvar como…'] as const
 
-export function Header({ project, blocked, lyricsOpen, onToggleLyrics, songAboutOpen, onToggleSongAbout, act }: Pick<RoomState, 'project' | 'blocked'> & {
+export function Header({
+  project, blocked, lyricsOpen, onToggleLyrics, songAboutOpen, onToggleSongAbout,
+  audioOutputsOpen, onToggleAudioOutputs, cueActive, cuePlaying, act,
+}: Pick<RoomState, 'project' | 'blocked'> & {
   lyricsOpen?: boolean
   onToggleLyrics?: () => void
   songAboutOpen?: boolean
   onToggleSongAbout?: () => void
+  audioOutputsOpen?: boolean
+  onToggleAudioOutputs?: () => void
+  cueActive?: boolean
+  cuePlaying?: boolean
   act: (action: RoomAction) => void
 }) {
   const [open, setOpen] = useState(false)
@@ -49,6 +56,15 @@ export function Header({ project, blocked, lyricsOpen, onToggleLyrics, songAbout
     <div className="icons push">
       {onToggleLyrics && <IconButton icon={AlignLeft} name="Letras" aria-pressed={!!lyricsOpen} onClick={onToggleLyrics} />}
       {onToggleSongAbout && <IconButton icon={Info} name="Sobre a música" aria-haspopup="dialog" aria-expanded={!!songAboutOpen} onClick={onToggleSongAbout} />}
+      {onToggleAudioOutputs && <IconButton
+        icon={Headphones}
+        name={cuePlaying ? 'Saídas de áudio · Pré-escuta tocando' : cueActive ? 'Saídas de áudio · Fone ativo' : 'Saídas de áudio'}
+        className={cuePlaying ? 'icon cue-playing' : cueActive ? 'icon cue-active' : 'icon'}
+        aria-haspopup="dialog"
+        aria-expanded={!!audioOutputsOpen}
+        onClick={onToggleAudioOutputs}>
+        {(cueActive || cuePlaying) && <i className="dot cue-dot" />}
+      </IconButton>}
       <IconButton icon={Undo2} name="Desfazer" blocked={blocked.undo} onClick={() => act({ type: 'undo' })} />
       <IconButton icon={Redo2} name="Refazer" blocked={blocked.redo} onClick={() => act({ type: 'redo' })} />
       {settings && <IconButton icon={Settings} name="Configurações" data-settings aria-haspopup="dialog" aria-expanded={settings.isOpen} onClick={settings.open} />}

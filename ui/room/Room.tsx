@@ -1,4 +1,6 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent } from 'react'
+import { AudioOutputs } from './AudioOutputs'
+import { canReachLocalAudio, fetchAudioState, playCueSlice, stopCue, type AudioOutputsState, type CueSliceRequest } from './audioCue'
 import { Automatic, AutoMode } from './AutoMode'
 import type { Scene } from './bars'
 import { Header } from './Header'
@@ -50,6 +52,8 @@ export function Room({ state, act, levels, readSpectrum }: {
   const [spoken, setSpoken] = useState('')
   const [lyricsOpen, setLyricsOpen] = useState(false)
   const [songAboutOpen, setSongAboutOpen] = useState(false)
+  const [audioOutputsOpen, setAudioOutputsOpen] = useState(false)
+  const [audioState, setAudioState] = useState<AudioOutputsState | null>(null)
   const lastVoiceRef = useRef<{ songId: string, fileTime: number } | undefined>(undefined)
   // Readers skip a text equal to the last one, so a repeated one gains an invisible difference.
   const say = useCallback((text: string) => setSpoken(last => last === text ? text + '\u00a0' : text), [])
@@ -57,6 +61,42 @@ export function Room({ state, act, levels, readSpectrum }: {
   const closeLyrics = useCallback(() => setLyricsOpen(false), [])
   const toggleSongAbout = useCallback(() => setSongAboutOpen(was => !was), [])
   const closeSongAbout = useCallback(() => setSongAboutOpen(false), [])
+  const toggleAudioOutputs = useCallback(() => setAudioOutputsOpen(was => !was), [])
+  const closeAudioOutputs = useCallback(() => setAudioOutputsOpen(false), [])
+  const handlePlayCue = useCallback(async (request: CueSliceRequest) => {
+    const next = await playCueSlice(request)
+    if (next) setAudioState(next)
+    return next
+  }, [])
+  const handleStopCue = useCallback(async () => {
+    const next = await stopCue()
+    if (next) setAudioState(next)
+    return next
+  }, [])
+  // Probe local audio outputs once on mount when running under a real HTTP/WebView origin.
+  useEffect(() => {
+    if (!canReachLocalAudio()) return
+    const controller = new AbortController()
+    void fetchAudioState({ signal: controller.signal }).then(next => {
+      if (!controller.signal.aborted && next) setAudioState(next)
+    })
+    return () => controller.abort()
+  }, [])
+  // While a headphone cue preview is active, poll gently so progress and natural completion stay in sync.
+  const isCuePlaying = Boolean(audioState?.cuePlaying)
+  useEffect(() => {
+    if (!isCuePlaying || !canReachLocalAudio()) return
+    const controller = new AbortController()
+    const timer = setInterval(() => {
+      void fetchAudioState({ signal: controller.signal }).then(next => {
+        if (!controller.signal.aborted && next) setAudioState(next)
+      })
+    }, 500)
+    return () => {
+      clearInterval(timer)
+      controller.abort()
+    }
+  }, [isCuePlaying])
   const popoutLyrics = useCallback(() => {
     setLyricsOpen(false)
     window.open('/?view=lyrics', '_blank')
@@ -200,7 +240,9 @@ export function Room({ state, act, levels, readSpectrum }: {
     onDragOver={event => { if (files(event)) event.preventDefault() }}
     onDrop={event => { if (files(event)) event.preventDefault() }}>
     <Header project={project} blocked={blocked} lyricsOpen={lyricsOpen} onToggleLyrics={toggleLyrics}
-      songAboutOpen={songAboutOpen} onToggleSongAbout={toggleSongAbout} act={act} />
+      songAboutOpen={songAboutOpen} onToggleSongAbout={toggleSongAbout}
+      audioOutputsOpen={audioOutputsOpen} onToggleAudioOutputs={toggleAudioOutputs}
+      cueActive={Boolean(audioState?.cueDevice)} cuePlaying={isCuePlaying} act={act} />
     {empty ? <section className="empty stack" aria-label="Começar">
       <Notices notices={notices} canUndo={canUndo} act={act} />
       <MashupProgress act={act} />
@@ -213,15 +255,30 @@ export function Room({ state, act, levels, readSpectrum }: {
       {mashup?.kind === 'choosing' ? <section className="queue" aria-label="Fila">
         <div className="row"><AutoMode shuffle={shuffle} /></div>
         <Notices notices={notices} canUndo={canUndo} act={act} />
-        <MashupChoice pairs={mashup.pairs} mashups={mashupIds} songs={mashupSongs} currentId={nowSong?.id} nextId={nextSong?.id} act={act} say={say} />
+        <MashupChoice
+          pairs={mashup.pairs}
+          mashups={mashupIds}
+          songs={mashupSongs}
+          currentId={nowSong?.id}
+          nextId={nextSong?.id}
+          playbackPosition={playback?.mix ? (playback.mix.fileTime ?? playback.mix.elapsed) : (playback?.fileTime ?? playback?.position)}
+          audioState={audioState}
+          onPlayCue={handlePlayCue}
+          onStopCue={handleStopCue}
+          act={act}
+          say={say}
+        />
       </section>
       : <Queue queue={queue} played={played} current={(to ?? song)?.id} notices={notices} canUndo={canUndo}
         busy={work && mashupWaits(work)} counting={!!playback && playback.state !== 'stopped'} automaticOrder={automaticOrder} shuffle={shuffle}
         suggestionsOn={suggestionsOn} suggestion={queueSuggestion(state)} editor={editor}
+        cueDeviceActive={Boolean(audioState?.cueDevice)} cuePlayingSongId={audioState?.cuePlaying?.songId}
+        onPlayCue={handlePlayCue} onStopCue={handleStopCue}
         readSpectrum={readSpectrum} coming={coming} change={change} act={act} say={say} />}
     </>}
     <p className="spoken" role="status">{spoken}</p>
     {songAboutOpen && <SongAbout song={aboutSong} onClose={closeSongAbout} />}
+    {audioOutputsOpen && <AudioOutputs state={audioState} onStateChange={setAudioState} onClose={closeAudioOutputs} />}
     <Tip />
   </div>
   return <MashupNow value={work}>

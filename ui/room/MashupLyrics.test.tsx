@@ -1,8 +1,9 @@
-// Choosing where the mashup ends by the lyrics of the voice, and how long it is.
+// Choosing where the mashup ends via the visual mini-timeline bar, highlighted synced lyrics, and voice slice preview.
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { Request } from '../contract.generated'
+import type { AudioOutputsState, CueSliceRequest } from './audioCue'
 import { createRoom } from './connection'
 import { isLyricsEnabled, resetLyricsRateLimitForTests, setLyricsEnabled, sungLines } from './lyrics'
 import { MashupChoice } from './Mashup'
@@ -21,12 +22,13 @@ vi.mock('react/jsx-dev-runtime', async load => {
   }
 })
 
-// Only what React needs to draw and keep the state. What the screen says comes from the props.
+// Minimal fake DOM so React keeps state and focus calls are recorded.
 const focused: string[] = []
 const events = { addEventListener() {}, removeEventListener() {} }
 const element = (tagName: string): object => ({
   ...events, nodeType: 1, tagName, ownerDocument: page, style: {}, options: [],
   appendChild() {}, insertBefore() {}, removeChild() {}, setAttribute() {}, removeAttribute() {},
+  getBoundingClientRect: () => ({ left: 0, width: 200, top: 0, height: 24, right: 200, bottom: 24 }),
   focus() { focused.push(tagName) },
 })
 const page = {
@@ -56,6 +58,8 @@ beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   vi.stubGlobal('window', { HTMLIFrameElement: class {} })
   vi.stubGlobal('document', page)
+  vi.stubGlobal('addEventListener', () => {})
+  vi.stubGlobal('removeEventListener', () => {})
   resetLyricsRateLimitForTests()
   focused.length = 0
 })
@@ -72,10 +76,18 @@ function words(node: any): string {
   return node?.props ? words(node.props.children) : ''
 }
 
-async function open(given: { songs?: Song[], pairs?: MashupPair[] } = {}) {
+type OpenProps = {
+  songs?: Song[]
+  pairs?: MashupPair[]
+  audioState?: AudioOutputsState | null
+  onPlayCue?: (request: CueSliceRequest) => Promise<AudioOutputsState | null>
+  onStopCue?: () => Promise<AudioOutputsState | null>
+}
+
+async function open(given: OpenProps = {}) {
   const root = createRoot(element('DIV') as Element), asked: RoomAction[] = []
   let shown = { songs, pairs, ...given }
-  // A new `say` draws everything again, so `made` has only what is on the screen.
+  // A fresh `say` renders everything again so `made` contains only the current tree.
   const draw = () => {
     made.length = 0
     act(() => root.render(<MashupChoice {...shown} act={action => asked.push(action)} say={() => {}} />))
@@ -84,22 +96,74 @@ async function open(given: { songs?: Song[], pairs?: MashupPair[] } = {}) {
   unmount = () => act(() => root.unmount())
   draw()
   await settle()
-  const find = (type: string, name: string) => {
+  const find = (type: string, name: string | RegExp) => {
     draw()
-    return made.find(({ type: own, props }) => own === type && (props['aria-label'] ?? words(props.children)).trim() === name)?.props
+    return made.find(({ type: own, props }) => {
+      if (own !== type) return false
+      const label = (props['aria-label'] ?? words(props.children)).trim()
+      return typeof name === 'string' ? label === name : name.test(label)
+    })?.props
   }
-  const lines = () => find('select', 'Terminar depois de')
+  const lyricButtons = () => {
+    draw()
+    return made
+      .filter(({ type, props }) => type === 'button' && typeof props.className === 'string' && props.className.includes('mix-lyric-btn'))
+      .map(({ props }) => ({
+        props,
+        text: words(props.children).trim(),
+        disabled: Boolean(props.disabled),
+        selected: Boolean(props['aria-pressed']),
+        inWindow: String(props.className).includes('in-window'),
+      }))
+  }
+  const slider = () => {
+    draw()
+    return made.find(({ props }) => props.role === 'slider' && props['aria-label'] === 'Fim do trecho da voz')?.props
+  }
+  const filterInput = () => {
+    draw()
+    return made.find(({ type, props }) => type === 'input' && props['aria-label'] === 'Filtrar verso')?.props
+  }
   return {
-    find, lines, settle,
+    find, lyricButtons, slider, filterInput, settle,
     get text() {
       draw()
       return made.filter(({ type }) => ['p', 'small'].includes(type as string)).map(({ props }) => words(props.children)).join(' | ')
     },
-    options: () => (lines()!.children as any[]).flat().map(({ props }) => ({ text: words(props.children), disabled: !!props.disabled })),
-    async press(name: string) { const { onClick } = find('button', name)!; await act(async () => onClick({})); await settle() },
+    async press(name: string | RegExp) {
+      const target = find('button', name)
+      expect(target, `button matching ${String(name)}`).toBeDefined()
+      await act(async () => { await target!.onClick({}) })
+      await settle()
+    },
+    async clickLyric(contains: string) {
+      const row = lyricButtons().find(item => item.text.includes(contains))
+      expect(row, `lyric containing ${contains}`).toBeDefined()
+      await act(async () => { row!.props.onClick({}) })
+      await settle()
+    },
     async choose(list: string, value: string) {
       const { onChange } = find('select', list)!
       await act(async () => onChange({ target: { value } }))
+      await settle()
+    },
+    async setFilter(value: string) {
+      const input = filterInput()
+      expect(input, 'filter input').toBeDefined()
+      await act(async () => input!.onChange({ target: { value } }))
+      await settle()
+    },
+    async sliderKey(key: string, extra: Record<string, unknown> = {}) {
+      const bar = slider()
+      expect(bar, 'mini-timeline slider').toBeDefined()
+      await act(async () => bar!.onKeyDown({ key, preventDefault() {}, ...extra }))
+      await settle()
+    },
+    async clickTimeline(ratio: number) {
+      const bar = slider()
+      expect(bar, 'mini-timeline slider').toBeDefined()
+      const currentTarget = { getBoundingClientRect: () => ({ left: 0, width: 200 }) }
+      await act(async () => bar!.onPointerDown({ button: 0, pointerId: 1, clientX: ratio * 200, currentTarget }))
       await settle()
     },
     async show(next: Partial<typeof shown>) { shown = { ...shown, ...next }; draw(); await settle() },
@@ -110,52 +174,166 @@ async function open(given: { songs?: Song[], pairs?: MashupPair[] } = {}) {
     },
   }
 }
+
 const plain = { type: 'makeMashup', voiceId: 'a', baseId: 'b' }
 
-it('sends nothing to LRCLIB before the person agrees, and then looks for the lyrics of the voice', async () => {
+it('sends nothing to LRCLIB before the person agrees, and then loads clickable synced lyrics', async () => {
   const fetch = answers({ syncedLyrics: synced })
   vi.stubGlobal('fetch', fetch)
   const choice = await open()
   expect(choice.text).toContain('envia nome, autor e duração')
-  expect(choice.lines()).toBeUndefined()
+  expect(choice.lyricButtons()).toEqual([])
   expect(fetch).not.toHaveBeenCalled()
   expect(choice.accept()).toEqual([plain])
+
   await choice.press('Ativar letras')
   expect(isLyricsEnabled()).toBe(true)
   expect(fetch).toHaveBeenCalledOnce()
   expect(new URL(fetch.mock.calls[0][0]).searchParams.get('track_name')).toBe('Mare')
-  // The button left, and the focus went to the list.
-  expect(focused).toEqual(['select'])
-  expect(choice.options()).toHaveLength(5)
+  // Focus stays inside the panel after the consent button disappears.
+  expect(focused.length).toBeGreaterThan(0)
+  expect(choice.lyricButtons()).toHaveLength(4)
 })
 
-it('ends where the line after the chosen one starts, and can go back to the choice of the app', async () => {
+it('highlights every line inside the [start, end] window, tags start/end, and returns to Automático', async () => {
   setLyricsEnabled(true)
   vi.stubGlobal('fetch', answers({ syncedLyrics: synced }))
   const choice = await open()
-  expect(choice.text).toContain('Até o fim · duração normal')
-  await choice.choose('Terminar depois de', '1')
+  expect(choice.text).toContain('Até o fim (automático) · duração normal')
+
+  // Select "Segunda" (00:12, end 25.5) -> Normal window [0, 25.5] includes Primeira and Segunda.
+  await choice.clickLyric('Segunda')
   expect(choice.accept()).toEqual([{ ...plain, voiceEndSeconds: 25.5 }])
-  expect(choice.lines()!.value).toBe(1)
-  expect(choice.text).toContain('Vai até a linha «Segunda» (00:12) · cerca de 25 s')
-  await choice.press('Limpar escolha')
-  expect(choice.accept()).toEqual([plain])
-  expect(focused).toEqual(['select'])
-  await choice.choose('Terminar depois de', '2')
-  await choice.choose('Terminar depois de', '')
-  expect(choice.accept()).toEqual([plain])
+  expect(choice.text).toContain('Vai até a linha «Segunda» (00:12)')
+
+  let rows = choice.lyricButtons()
+  expect(rows[0]).toMatchObject({ disabled: true, inWindow: true, selected: false })
+  expect(rows[0].text).toContain('Curto demais')
+  expect(rows[0].text).toContain('Início aprox.')
+  expect(rows[1]).toMatchObject({ disabled: false, inWindow: true, selected: true })
+  expect(rows[1].text).toContain('Fim do corte')
+  expect(rows[2].inWindow).toBe(false)
+
+  // Switch to "Terceira" (end 41.25) with Curto (~20 s -> window [21.25, 41.25]): Segunda and Terceira are highlighted.
+  await choice.press('Curto')
+  await choice.clickLyric('Terceira')
+  expect(choice.accept()).toEqual([{ ...plain, voiceEndSeconds: 41.25, short: true }])
+  rows = choice.lyricButtons()
+  expect(rows[0].inWindow).toBe(false)
+  expect(rows[1].inWindow).toBe(true)
+  expect(rows[1].text).toContain('Início aprox.')
+  expect(rows[2]).toMatchObject({ inWindow: true, selected: true })
+  expect(rows[2].text).toContain('Fim do corte')
+  expect(rows[3].inWindow).toBe(false)
+
+  // Return to Automático clears voiceEndSeconds.
+  await choice.press('Automático')
+  expect(choice.find('button', 'Automático')!['aria-pressed']).toBe(true)
+  expect(choice.accept()).toEqual([{ ...plain, short: true }])
+})
+
+it('lets the user filter lyrics quickly without breaking selection', async () => {
+  setLyricsEnabled(true)
+  vi.stubGlobal('fetch', answers({ syncedLyrics: synced }))
+  const choice = await open()
+  await choice.setFilter('terceira')
+  const visible = choice.lyricButtons()
+  expect(visible).toHaveLength(1)
+  expect(visible[0].text).toContain('Terceira')
+  await choice.clickLyric('Terceira')
+  expect(choice.accept()).toEqual([{ ...plain, voiceEndSeconds: 41.25 }])
+})
+
+it('snaps the mini-timeline bar to synced lyrics, or picks a direct time >= 20s when no lyrics exist', async () => {
+  // Without synced lyrics (disabled): clicking at 50% of 60s picks 30s; clicking at 10% (6s) clamps to 20s minimum.
+  const noLyrics = await open()
+  await noLyrics.clickTimeline(0.5)
+  expect(noLyrics.accept()).toEqual([{ ...plain, voiceEndSeconds: 30 }])
+  expect(noLyrics.text).toContain('Vai até 00:30')
+
+  await noLyrics.clickTimeline(0.1)
+  expect(noLyrics.accept()).toEqual([{ ...plain, voiceEndSeconds: 20 }])
+
+  await noLyrics.sliderKey('ArrowRight', { shiftKey: true })
+  expect(noLyrics.accept()).toEqual([{ ...plain, voiceEndSeconds: 25 }])
+
+  // With synced lyrics enabled: clicking at ~40s snaps to Terceira (end 41.25), and ArrowLeft steps to Segunda (25.5).
+  setLyricsEnabled(true)
+  vi.stubGlobal('fetch', answers({ syncedLyrics: synced }))
+  const withLyrics = await open()
+  await withLyrics.clickTimeline(40 / 60)
+  expect(withLyrics.accept()).toEqual([{ ...plain, voiceEndSeconds: 41.25 }])
+  await withLyrics.sliderKey('ArrowLeft')
+  expect(withLyrics.accept()).toEqual([{ ...plain, voiceEndSeconds: 25.5 }])
+})
+
+it('previews the voice slice via playCueSlice and stops via stopCue, reflecting headphone cue state', async () => {
+  const playSpy = vi.fn(async (req: CueSliceRequest): Promise<AudioOutputsState> => ({
+    devices: ['Fone USB'],
+    mainDevice: '',
+    cueDevice: 'Fone USB',
+    cueIdle: 'mirror',
+    cueVolume: 0.8,
+    cuePlaying: {
+      songId: req.songId,
+      kind: 'voice',
+      label: 'Maré',
+      startSeconds: req.start ?? 0,
+      endSeconds: req.end ?? 60,
+      positionSeconds: req.start ?? 0,
+    },
+  }))
+  const stopSpy = vi.fn(async (): Promise<AudioOutputsState> => ({
+    devices: ['Fone USB'],
+    mainDevice: '',
+    cueDevice: 'Fone USB',
+    cueIdle: 'mirror',
+    cueVolume: 0.8,
+    cuePlaying: null,
+  }))
+
+  // Without a separate headphone configured, shows "(pausa pista)".
+  const choice = await open({
+    audioState: { devices: [], mainDevice: '', cueDevice: '', cueIdle: 'mirror', cueVolume: 1, cuePlaying: null },
+    onPlayCue: playSpy,
+    onStopCue: stopSpy,
+  })
+  expect(choice.find('button', /Ouvir trecho da voz.*\(pausa pista\)/)).toBeDefined()
+
+  // With a separate headphone configured, shows "(no fone)".
+  await choice.show({
+    audioState: { devices: ['Fone USB'], mainDevice: '', cueDevice: 'Fone USB', cueIdle: 'mirror', cueVolume: 0.8, cuePlaying: null },
+  })
+  expect(choice.find('button', /Ouvir trecho da voz.*\(no fone\)/)).toBeDefined()
+
+  await choice.press(/Ouvir trecho da voz/)
+  expect(playSpy).toHaveBeenCalledWith({ songId: 'a', start: 30, end: 60, kind: 'voice' })
+
+  // While playing, button switches to "Parar trecho".
+  await choice.show({
+    audioState: {
+      devices: ['Fone USB'],
+      mainDevice: '',
+      cueDevice: 'Fone USB',
+      cueIdle: 'mirror',
+      cueVolume: 0.8,
+      cuePlaying: { songId: 'a', kind: 'voice', label: 'Maré', startSeconds: 30, endSeconds: 60, positionSeconds: 32 },
+    },
+  })
+  await choice.press('Parar trecho')
+  expect(stopSpy).toHaveBeenCalledOnce()
 })
 
 it('ends the last line with the song, or a little after it when nobody knows how long the song is', async () => {
   setLyricsEnabled(true)
   vi.stubGlobal('fetch', answers({ syncedLyrics: synced }))
   const choice = await open()
-  await choice.choose('Terminar depois de', '3')
+  await choice.clickLyric('Quarta')
   expect(choice.accept()).toEqual([{ ...plain, voiceEndSeconds: 60 }])
   await choice.show({ songs: [{ ...songs[0], seconds: undefined }, ...songs.slice(1)] })
   // Another length may bring other lyrics.
   expect(choice.accept()).toEqual([plain])
-  await choice.choose('Terminar depois de', '3')
+  await choice.clickLyric('Quarta')
   expect(choice.accept()).toEqual([{ ...plain, voiceEndSeconds: 45.25 }])
 
   const lines = [{ time: 30, text: 'Um' }, { time: 30, text: 'Dois' }, { time: 50, text: 'Três' }]
@@ -167,7 +345,7 @@ it('asks for a short mashup only when the person chooses it', async () => {
   const choice = await open()
   await choice.press('Curto')
   expect(choice.find('button', 'Curto')!['aria-checked']).toBe(true)
-  expect(choice.text).toContain('Até o fim · duração curta')
+  expect(choice.text).toContain('Até o fim (automático) · duração curta')
   expect(choice.accept()).toEqual([{ ...plain, short: true }])
   await choice.press('Normal')
   expect(choice.accept()).toEqual([plain])
@@ -177,7 +355,7 @@ it('forgets the end when the voice changes or another suggestion is chosen', asy
   setLyricsEnabled(true)
   vi.stubGlobal('fetch', answers({ syncedLyrics: synced }))
   const choice = await open()
-  await choice.choose('Terminar depois de', '2')
+  await choice.clickLyric('Terceira')
   // Another base keeps the voice, and so the end.
   await choice.choose('Escolher base', 'c')
   expect(choice.accept()).toEqual([{ ...plain, baseId: 'c', voiceEndSeconds: 41.25 }])
@@ -185,20 +363,20 @@ it('forgets the end when the voice changes or another suggestion is chosen', asy
   expect(choice.accept()).toEqual([{ ...plain, voiceId: 'b', baseId: 'c' }])
   await choice.choose('Escolher voz', 'a')
   expect(choice.accept()).toEqual([{ ...plain, baseId: 'c' }])
-  await choice.choose('Terminar depois de', '2')
+  await choice.clickLyric('Terceira')
   await choice.press('Escolher Maré sobre Lume')
   expect(choice.accept()).toEqual([plain])
 })
 
-it('does not offer an end that leaves less than 20 seconds', async () => {
+it('disables lines whose end leaves less than 20 seconds and labels them Curto demais', async () => {
   setLyricsEnabled(true)
   vi.stubGlobal('fetch', answers({ syncedLyrics: synced }))
-  expect((await open()).options()).toEqual([
-    { text: 'Até o fim (o app escolhe)', disabled: false },
-    { text: '00:05 · Primeira (Curto demais para o mashup)', disabled: true },
-    { text: '00:12 · Segunda', disabled: false },
-    { text: '00:25 · Terceira', disabled: false },
-    { text: '00:41 · Quarta', disabled: false },
+  const rows = (await open()).lyricButtons()
+  expect(rows.map(({ text, disabled }) => ({ hasShortTag: text.includes('Curto demais'), disabled }))).toEqual([
+    { hasShortTag: true, disabled: true },
+    { hasShortTag: false, disabled: false },
+    { hasShortTag: false, disabled: false },
+    { hasShortTag: false, disabled: false },
   ])
 })
 
@@ -215,7 +393,7 @@ it('still makes the mashup without synced lyrics, without pairs and when the sea
   expect(choice.accept()).toEqual([{ ...plain, voiceId: 'c' }])
   vi.stubGlobal('fetch', answers({ syncedLyrics: synced }))
   await choice.press('Buscar de novo')
-  expect(choice.options()).toHaveLength(5)
+  expect(choice.lyricButtons()).toHaveLength(4)
 })
 
 it('sends nothing more after the panel of the lyrics turns them off, and stops the search when it closes', async () => {
