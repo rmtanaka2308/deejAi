@@ -880,3 +880,215 @@
   border-color: var(--border-divider);
   cursor: not-allowed;
 }
+/* "Sobre a música" modal dialog backed by public MusicBrainz recording lookup. */
+.song-about-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  display: grid;
+  place-items: center;
+  padding: var(--space-lg);
+  isolation: isolate;
+}
+.song-about-scrim {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: var(--surface-base);
+  opacity: 0.76;
+}
+.song-about-dialog {
+  width: min(56ch, calc(100vw - 2 * var(--space-lg)));
+  max-height: calc(100dvh - 2 * var(--space-lg));
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+  padding: var(--space-lg);
+  background: var(--surface-panel);
+  color: var(--text-primary);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-medium);
+  font: var(--size-body)/1.45 var(--font-body);
+  overflow: hidden;
+  animation: appear var(--motion-fast);
+}
+.song-about-dialog :is(h2, h3, p, ul) { margin: 0; }
+.song-about-dialog button {
+  font: inherit;
+  font-weight: var(--weight-strong);
+  color: var(--text-primary);
+  background: var(--surface-raised);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-small);
+  min-height: var(--height-control);
+  padding: var(--space-xs) var(--space-md);
+  cursor: pointer;
+  transition: border-color var(--motion-fast);
+}
+.song-about-dialog button:hover { border-color: var(--action); }
+.song-about-dialog button.primary {
+  background: var(--action);
+  color: var(--text-on-action);
+  border-color: var(--action);
+}
+.song-about-dialog .icon {
+  display: grid;
+  place-items: center;
+  width: var(--height-control);
+  padding: 0;
+  background: none;
+  border-color: transparent;
+}
+.song-about-dialog .icon:hover { background: var(--surface-raised); border-color: var(--border-control); }
+.song-about-dialog :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.song-about-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+}
+.song-about-note {
+  font-size: var(--size-small);
+  color: var(--text-secondary);
+}
+.song-about-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+}
+.song-about-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-sm);
+}
+.song-about-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+  min-width: 0;
+}
+.song-about-field label {
+  font-size: var(--size-small);
+  color: var(--text-secondary);
+}
+.song-about-field input {
+  width: 100%;
+  min-height: var(--height-control);
+  padding: var(--space-xs) var(--space-sm);
+  font: inherit;
+  color: var(--text-primary);
+  background: var(--surface-base);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-small);
+}
+.song-about-field input:focus-visible {
+  border-color: var(--action);
+}
+.song-about-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-sm);
+  flex-wrap: wrap;
+}
+.song-about-submit {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+}
+.song-about-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-control) transparent;
+}
+.song-about-message {
+  font-size: var(--size-small);
+  color: var(--text-secondary);
+}
+.song-about-error {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-sm);
+}
+.song-about-result {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+  padding-top: var(--space-sm);
+  border-top: 1px solid var(--border-divider);
+}
+.song-about-heading {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+}
+.song-about-song-title {
+  font-size: var(--size-song);
+  font-weight: var(--weight-strong);
+}
+.song-about-label {
+  display: block;
+  font-size: var(--size-small);
+  font-weight: var(--weight-strong);
+  color: var(--text-secondary);
+  margin-bottom: var(--space-xs);
+}
+.song-about-vibe {
+  padding: var(--space-sm) var(--space-md);
+  background: var(--surface-raised);
+  border: 1px solid var(--border-divider);
+  border-radius: var(--radius-small);
+}
+.song-about-section {
+  display: flex;
+  flex-direction: column;
+}
+.song-about-chips {
+  list-style: none;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-xs);
+  max-height: calc(5 * var(--space-xl));
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-control) transparent;
+}
+.song-about-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: var(--space-xs) var(--space-sm);
+  border-radius: var(--space-xl);
+  background: var(--surface-raised);
+  border: 1px solid var(--border-divider);
+  font-size: var(--size-small);
+  color: var(--text-secondary);
+}
+.song-about-chip.genre {
+  color: var(--text-primary);
+  border-color: var(--border-control);
+}
+.song-about-meta {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+}
+.song-about-link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  align-self: flex-start;
+  color: var(--action);
+  font-size: var(--size-small);
+  font-weight: var(--weight-strong);
+  text-decoration: none;
+}
+.song-about-link:hover { text-decoration: underline; }
+@media (max-width: 600px) {
+  .song-about-fields { grid-template-columns: 1fr; }
+}

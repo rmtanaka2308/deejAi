@@ -11,6 +11,7 @@ import type { LiveLyricsState } from './LyricsWindow'
 import { coverSnapshot, getCover, subscribeCovers } from './covers'
 import { allNotices, announcement, changeIsComing, nextSongOf, queueSuggestion, screenKey, songsOf } from './rules'
 import { songColorPairs } from './songColors'
+import { SongAbout } from './SongAbout'
 import type { RoomAction, RoomState } from './state'
 import { mashupWaits } from './texts'
 import { Tip } from './Tip'
@@ -47,11 +48,14 @@ export function Room({ state, act, levels, readSpectrum }: {
   }, [choosingMashups, to, playback?.bridge, song, queue])
   const [spoken, setSpoken] = useState('')
   const [lyricsOpen, setLyricsOpen] = useState(false)
+  const [songAboutOpen, setSongAboutOpen] = useState(false)
   const lastVoiceRef = useRef<{ songId: string, fileTime: number } | undefined>(undefined)
   // Readers skip a text equal to the last one, so a repeated one gains an invisible difference.
   const say = useCallback((text: string) => setSpoken(last => last === text ? text + '\u00a0' : text), [])
   const toggleLyrics = useCallback(() => setLyricsOpen(was => !was), [])
   const closeLyrics = useCallback(() => setLyricsOpen(false), [])
+  const toggleSongAbout = useCallback(() => setSongAboutOpen(was => !was), [])
+  const closeSongAbout = useCallback(() => setSongAboutOpen(false), [])
   const popoutLyrics = useCallback(() => {
     setLyricsOpen(false)
     window.open('/?view=lyrics', '_blank')
@@ -86,6 +90,7 @@ export function Room({ state, act, levels, readSpectrum }: {
     leftSong = voiceSong
     rightSong = baseSong
   }
+  const aboutSong = lyricSong ?? nextSong ?? (queue[0]?.bridge ? { name: queue[0].bridge.voice } : undefined)
   const covers = useSyncExternalStore(subscribeCovers, coverSnapshot, coverSnapshot)
   const position = playback?.mix?.elapsed ?? playback?.position
   const duration = playback?.mix?.total ?? playback?.length ?? playback?.song.seconds
@@ -193,7 +198,8 @@ export function Room({ state, act, levels, readSpectrum }: {
     // Or the browser would leave the app to open a file dropped too soon.
     onDragOver={event => { if (files(event)) event.preventDefault() }}
     onDrop={event => { if (files(event)) event.preventDefault() }}>
-    <Header project={project} blocked={blocked} lyricsOpen={lyricsOpen} onToggleLyrics={toggleLyrics} act={act} />
+    <Header project={project} blocked={blocked} lyricsOpen={lyricsOpen} onToggleLyrics={toggleLyrics}
+      songAboutOpen={songAboutOpen} onToggleSongAbout={toggleSongAbout} act={act} />
     {empty ? <section className="empty stack" aria-label="Começar">
       <Notices notices={notices} canUndo={canUndo} act={act} />
       <MashupProgress act={act} />
@@ -214,6 +220,7 @@ export function Room({ state, act, levels, readSpectrum }: {
         readSpectrum={readSpectrum} coming={coming} change={change} act={act} say={say} />}
     </>}
     <p className="spoken" role="status">{spoken}</p>
+    {songAboutOpen && <SongAbout song={aboutSong} onClose={closeSongAbout} />}
     <Tip />
   </div>
   return <MashupNow value={work}>
